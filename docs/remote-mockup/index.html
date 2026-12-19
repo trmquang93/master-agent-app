@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0b0b0c">
+<title>master-agent remote: mockup</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- desktop stage: screen picker + a phone-sized frame (hidden on a phone, in ?bare, and in screenshots) -->
+<div class="stagebox" id="stage"></div>
+
+<div class="sim-status" aria-hidden="true"><span>9:41</span><i></i><span>5G ▮▮▮ 87%</span></div>
+<div class="sim-home" aria-hidden="true"></div>
+
+<div class="app" id="app">
+
+<!-- ============ 1. PAIR ============ -->
+<section class="screen" id="s-pair" data-screen="pair">
+  <div class="center">
+    <!-- connecting -->
+    <div data-only="connecting">
+      <div class="glyphbig dim" aria-hidden="true"><span class="dot busy" aria-hidden="true"><span class="spin">⠹</span></span></div>
+      <h2>Pairing with quang-mac</h2>
+      <p>You scanned the QR in the master-agent window. This takes a few seconds.</p>
+      <ul class="steps">
+        <li><span class="dot done" aria-hidden="true">✓</span><div>Found the Mac<small>192.168.1.20 · same Wi-Fi · direct</small></div></li>
+        <li><span class="dot done" aria-hidden="true">✓</span><div>Encrypted channel (e2e)<small>key came in the QR, never sent over the network</small></div></li>
+        <li><span class="dot busy" aria-hidden="true"><span class="spin">⠹</span></span><div>Waiting for the Mac to accept this phone<small>one-time code, used once</small></div></li>
+        <li><span class="dot other" aria-hidden="true">◌</span><div>Load workers<small></small></div></li>
+      </ul>
+      <div class="grow"></div>
+      <button class="btn quiet">Cancel</button>
+      <a class="mock" href="#pair/choose">mock: pairing succeeds →</a>
+    </div>
+
+    <!-- choose: read-only vs control -->
+    <div data-only="choose">
+      <h2>Paired with quang-mac</h2>
+      <p>The QR on the Mac allowed <b>control</b>. Pick what this phone may do. You can only go down later, not up.</p>
+      <div role="radiogroup" aria-label="What this phone may do">
+        <button class="choice" role="radio" aria-checked="true" data-radio="mode"><i class="rd"></i><div><b>Control</b><span class="d">Read, type, answer dialogs, press keys.</span></div></button>
+        <button class="choice" role="radio" aria-checked="false" data-radio="mode"><i class="rd"></i><div><b>View only</b><span class="d">Read workers, items and terminals. No input at all: the Mac refuses it, not just this page.</span></div></button>
+      </div>
+      <label class="field"><span>Name of this phone (shown on the Mac)</span><input class="input" value="Quang's iPhone" autocapitalize="words" autocomplete="off"></label>
+      <div class="field"><span>Stay signed in</span>
+        <div class="seg" role="group" aria-label="Session length"><button aria-pressed="false" data-seg="ttl">24 h</button><button aria-pressed="true" data-seg="ttl">7 days</button><button aria-pressed="false" data-seg="ttl">30 days</button></div>
+        <div class="note">Counts from the last time you open the page.</div>
+      </div>
+      <div class="grow"></div>
+      <a class="btn primary" href="#home">Open workers</a>
+    </div>
+
+    <!-- refused: token already used -->
+    <div data-only="refused">
+      <div class="glyphbig" style="color:var(--alert)" aria-hidden="true">✗</div>
+      <h2>This QR was already used</h2>
+      <p>A QR works once, for one phone. Someone may have scanned it before you, or you opened the link twice.</p>
+      <div class="note alert">If it was not you: end the session from the Mac (Settings → Paired phones) before showing a new QR.</div>
+      <div class="grow"></div>
+      <div class="kv"><div><span>Mac</span><span>quang-mac.local</span></div><div><span>Reason</span><span>token used</span></div></div>
+      <p>Show a new QR in the master-agent window and scan it again.</p>
+      <a class="btn primary" href="#pair/connecting">Scan again</a>
+    </div>
+
+    <!-- expired -->
+    <div data-only="expired">
+      <div class="glyphbig" style="color:var(--busy)" aria-hidden="true">◌</div>
+      <h2>This QR expired</h2>
+      <p>QR codes live for 2 minutes so a photo of the screen is worthless later.</p>
+      <div class="grow"></div>
+      <div class="kv"><div><span>Mac</span><span>quang-mac.local</span></div><div><span>Shown</span><span>4 min ago</span></div></div>
+      <p>Show a new QR in the master-agent window and scan it again.</p>
+      <a class="btn primary" href="#pair/connecting">Scan again</a>
+    </div>
+
+    <!-- locked -->
+    <div data-only="locked">
+      <div class="glyphbig" style="color:var(--alert)" aria-hidden="true">!</div>
+      <h2>Too many wrong tries</h2>
+      <p>The Mac stopped answering new pairings for a minute. The owner's own phone is not affected.</p>
+      <div class="countdown mono">0:42</div>
+      <div class="grow"></div>
+      <button class="btn quiet" disabled>Try again in 42 s</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2. HOME ============ -->
+<section class="screen" id="s-home" data-screen="home">
+  <header class="bar">
+    <h1>master-agent <span class="chip view" data-only="view">VIEW ONLY</span></h1>
+    <div class="conn" data-inject="conn"></div>
+  </header>
+  <div class="scroll">
+    <a class="card master" href="#worker">
+      <div class="r1"><span class="dot idle" aria-hidden="true">○</span><span class="name">master</span><span class="age">3m</span></div>
+      <div class="r2">Waiting for you: 2 workers have a dialog open, 1 crashed. Next up: release 0.5.5 notes.</div>
+      <div class="tags"><span class="chip ask">6 open items</span><span class="chip red">1 overdue</span></div>
+    </a>
+
+    <div class="lane needs"><span>Needs you</span><span class="n">3</span></div>
+    <a class="card needs" href="#dialog/permission">
+      <div class="r1"><span class="dot dialog" aria-hidden="true">!</span><span class="name">ios-checkout</span><span class="age">40s</span></div>
+      <div class="r2">Do you want to proceed? git push origin fix/receipt-crash</div>
+      <div class="tags"><span class="chip red">permission</span></div>
+    </a>
+    <a class="card needs" href="#dialog/trust">
+      <div class="r1"><span class="dot dialog" aria-hidden="true">!</span><span class="name">api-auth</span><span class="age">2m</span></div>
+      <div class="r2">Do you trust the files in this folder?</div>
+      <div class="tags"><span class="chip red">trust</span></div>
+    </a>
+    <a class="card needs" href="#worker">
+      <div class="r1"><span class="dot dead" aria-hidden="true">✗</span><span class="name">crash-test</span><span class="age">8m</span></div>
+      <div class="r2">ended (status 1)</div>
+    </a>
+
+    <div class="lane working"><span>Working</span><span class="n">3</span></div>
+    <a class="card" href="#worker/busy">
+      <div class="r1"><span class="dot busy" aria-hidden="true"><span class="spin">⠹</span></span><span class="name">remote-web</span><span class="age">2s</span></div>
+      <div class="r2">test result: ok. 41 passed; 0 failed; finished in 3.12s</div>
+    </a>
+    <a class="card" href="#worker/busy">
+      <div class="r1"><span class="dot busy" aria-hidden="true"><span class="spin">⠹</span></span><span class="name">docs-sweep</span><span class="age">5s</span></div>
+      <div class="r2">Reading crates/ma-docs/src/lib.rs</div>
+    </a>
+    <a class="card" href="#worker/busy">
+      <div class="r1"><span class="dot other" aria-hidden="true">◌</span><span class="name">checkout-ui</span><span class="age">9s</span></div>
+      <div class="r2">starting…</div>
+    </a>
+
+    <div class="lane idle"><span>Idle</span><span class="n">2</span></div>
+    <a class="card" href="#worker">
+      <div class="r1"><span class="dot idle" aria-hidden="true">○</span><span class="name">landing-page</span><span class="age">3m</span></div>
+      <div class="r2">Added the yearly plan card. Tests: 31 passed. Committed on pricing-yearly (a4c19e2).</div>
+      <div class="tags"><span class="chip">✎ unsent text</span></div>
+    </a>
+    <a class="card" href="#worker">
+      <div class="r1"><span class="dot idle" aria-hidden="true">○</span><span class="name">pivo-web</span><span class="age">14m</span></div>
+      <div class="r2">Pushed the branch, CI is green.</div>
+      <div class="tags"><span class="chip ask">2 items</span></div>
+    </a>
+
+    <div class="lane done"><span>Done</span><span class="n">1</span></div>
+    <a class="card dimmed" href="#worker">
+      <div class="r1"><span class="dot done" aria-hidden="true">✓</span><span class="name">release-0-5-4</span><span class="age">1h</span></div>
+      <div class="r2">stopped: shipped 0.5.4, tag pushed.</div>
+    </a>
+  </div>
+  <div data-inject="tabs"></div>
+</section>
+
+<!-- ============ 3. WORKER DETAIL ============ -->
+<section class="screen" id="s-worker" data-screen="worker">
+  <header class="bar">
+    <a class="ibtn back" href="#home" aria-label="Back to workers">←</a>
+    <h1><span data-not="busy"><span class="dot idle" aria-hidden="true">○</span></span><span data-only="busy"><span class="dot busy" aria-hidden="true"><span class="spin">⠹</span></span></span>landing-page<small data-not="busy">idle · 3m</small><small data-only="busy" style="color:var(--busy-t)">busy · 1m 12s</small></h1>
+    <a class="ibtn" href="#terminal" aria-label="Open the terminal">⌗ Term</a>
+  </header>
+  <div class="banner warn" data-only="view"><span aria-hidden="true">🔒</span><div class="grow">View only. This phone can read, not type.</div></div>
+  <div class="banner" data-not="view busy"><span class="dim mono path">~/Projects/landing-page</span><span class="dim mono br">⎇ pricing-yearly</span></div>
+  <div class="scroll chat" id="chat">
+    <div class="turn user"><div class="who">master <i>09:12</i></div><div class="msg">Update the pricing section: add the yearly plan at $39.99 and keep the monthly at $4.99. Run the site tests, then commit on a branch.</div></div>
+    <div class="turn"><div class="who">claude <i>09:12</i></div><div class="msg"><p>I'll read the pricing component first.</p></div>
+      <details class="tool"><summary><span class="tn">Read</span><span class="ta">src/components/Pricing.tsx</span><span class="ts">✓ 0.1s</span></summary><pre>182 lines · 6 KB</pre></details>
+      <details class="tool" open><summary><span class="tn">Edit</span><span class="ta">src/components/Pricing.tsx +14 −3</span><span class="ts">✓</span></summary><pre><span class="hunk">@@ -38,7 +38,18 @@</span>
+   const plans = [
+-    { id: 'monthly', price: 4.99 },
++    { id: 'monthly', price: 4.99, per: 'month' },
++    { id: 'yearly',  price: 39.99, per: 'year',
++      badge: 'Save 33%' },
+   ]</pre></details>
+      <details class="tool"><summary><span class="tn">Bash</span><span class="ta">pnpm test</span><span class="ts">✓ 12s</span></summary><pre>Test Files  6 passed (6)
+     Tests  31 passed (31)</pre></details>
+    </div>
+    <div class="turn" data-not="busy"><div class="who">claude <i>09:21</i></div><div class="msg"><p>Added the yearly plan card next to monthly, with a “Save 33%” badge. Tests: 31 passed.</p><p>Committed on <code>pricing-yearly</code> (a4c19e2). Not pushed.</p></div></div>
+    <div class="turn" data-only="busy"><div class="who">claude <i>09:22</i></div><div class="msg"><p>Tests pass. Now checking that the production build still works.</p></div>
+      <details class="tool"><summary><span class="tn">Bash</span><span class="ta">pnpm build</span><span class="ts" style="color:var(--busy-t)">running</span></summary><pre>vite v5.4 building for production…
+✓ 112 modules transformed.</pre></details>
+      <div class="working-line"><span class="dot busy"><span class="spin">⠹</span></span>working · 1m 12s · esc to interrupt</div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <!-- control: keys + compose -->
+  <div class="dock" data-not="view">
+    <div class="guard" data-only="refused"><span class="dot dialog">!</span><div class="grow"><b>Not sent.</b> There is unsent text in this pane, typed on the Mac. Sending now would glue the two together.</div><a href="#worker/typing">Clear it</a></div>
+    <div class="keys" data-inject="keys" data-not="typing"></div>
+    <div class="keys compact" data-inject="keys-compact" data-only="typing"></div>
+    <div class="compose">
+      <textarea rows="1" aria-label="Message to landing-page" data-not="busy typing" placeholder="Message landing-page"></textarea>
+      <textarea rows="2" aria-label="Message to landing-page" data-only="typing">Also run the iPad snapshot tests before you push</textarea>
+      <textarea rows="1" aria-label="Message to landing-page" data-only="busy" disabled placeholder="Busy: send waits for idle"></textarea>
+      <button class="send" aria-label="Send" data-not="busy" data-send>↑</button>
+      <button class="send" aria-label="Send" data-only="busy" disabled>↑</button>
+    </div>
+  </div>
+  <!-- view only -->
+  <div class="dock" data-only="view">
+    <div class="lock"><span aria-hidden="true">🔒</span><span>View only. No keys, no text. The Mac refuses input from this phone.</span></div>
+    <a class="btn quiet" href="#terminal">Open terminal (read only)</a>
+  </div>
+  <div class="kbd" data-only="typing" aria-hidden="true"><div><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div><i class="sp"></i></div></div>
+</section>
+
+<!-- ============ 4. DIALOG ============ -->
+<section class="screen" id="s-dialog" data-screen="dialog">
+  <header class="bar">
+    <a class="ibtn back" href="#home" aria-label="Back to workers">←</a>
+    <h1><span data-only="permission view sent"><span class="dot dialog" aria-hidden="true">!</span>ios-checkout</span><span data-only="trust"><span class="dot dialog" aria-hidden="true">!</span>api-auth</span><small data-only="permission view trust">needs you</small><small data-only="sent">answered</small></h1>
+    <a class="ibtn" href="#terminal" aria-label="Open the terminal">⌗ Term</a>
+  </header>
+  <div class="banner warn" data-only="view"><span aria-hidden="true">🔒</span><div class="grow">View only. Answer on the Mac.</div></div>
+  <div class="scroll chat">
+    <div class="turn" data-not="trust"><div class="who">claude <i>09:31</i></div><div class="msg"><p>Tests pass on the iPad simulator. Pushing the branch so CI can run.</p></div>
+      <details class="tool"><summary><span class="tn">Update</span><span class="ta">ReceiptView.swift +6 −2</span><span class="ts">✓</span></summary><pre>…</pre></details></div>
+    <div class="turn" data-only="trust"><div class="who">claude <i>09:40</i></div><div class="msg"><p>Starting in <code>~/Projects/api-auth</code>. Claude asks once per folder before it reads files here.</p></div></div>
+    <div class="working-line" data-only="sent"><span class="dot busy"><span class="spin">⠹</span></span>sent “1”: waiting for claude…</div>
+  </div>
+
+  <div class="answer" data-not="sent">
+    <div class="q"><span class="dot dialog" aria-hidden="true">!</span><span data-only="permission view">Do you want to proceed?</span><span data-only="trust">Do you trust the files in this folder?</span></div>
+    <pre class="cmd" data-only="permission view"><b>Bash command</b>
+git push origin fix/receipt-crash
+<span class="dim">Push the fix branch</span></pre>
+    <pre class="cmd" data-only="trust">/Users/quangtran/Projects/api-auth</pre>
+    <div class="lock" data-only="view"><span aria-hidden="true">🔒</span><span>View only: buttons are off.</span></div>
+    <div data-only="permission view" class="opts-land">
+      <button class="opt sel" data-answer="1" data-view-off><span class="num">1</span><span>Yes</span></button>
+      <button class="opt" data-answer="2" data-view-off><span class="num">2</span><span>Yes, and don't ask again for git push commands in ~/Projects/ios-checkout</span></button>
+      <button class="opt" data-answer="3" data-view-off><span class="num">3</span><span>No, and tell Claude what to do differently<small>esc</small></span></button>
+    </div>
+    <div data-only="trust" class="opts-land">
+      <button class="opt sel" data-answer="1"><span class="num">1</span><span>Yes, I trust this folder</span></button>
+      <button class="opt" data-answer="2"><span class="num">2</span><span>No, exit</span></button>
+    </div>
+    <div class="alt"><a class="btn quiet sm" href="#terminal">See it in the terminal</a><button class="btn quiet sm" data-answer="esc" data-view-off>Esc</button></div>
+  </div>
+  <div class="answer" data-only="sent">
+    <div class="q"><span class="dot idle">✓</span><span>Answered “1. Yes” from this phone</span></div>
+    <p class="dim mono" style="font-size:13px;margin:0 0 10px">The dialog closed on the Mac too. If both of you answered, the first one counts.</p>
+    <a class="btn primary" href="#home">Back to workers</a>
+  </div>
+</section>
+
+<!-- ============ 5. TERMINAL ============ -->
+<section class="screen term" id="s-terminal" data-screen="terminal">
+  <header class="bar">
+    <a class="ibtn back" href="#dialog/permission" aria-label="Back">←</a>
+    <h1>ios-checkout<small>100×34</small></h1>
+    <button class="ibtn" data-zoom="-1" aria-label="Smaller text">A−</button>
+    <button class="ibtn" data-zoom="1" aria-label="Larger text">A+</button>
+  </header>
+  <div class="term-wrap">
+    <nav class="term-rail" aria-label="Terminal tools">
+      <a class="ibtn" href="#dialog/permission" aria-label="Back">←</a>
+      <button class="ibtn" data-zoom="1" aria-label="Larger text">A+</button>
+      <button class="ibtn" data-zoom="-1" aria-label="Smaller text">A−</button>
+      <button class="ibtn" data-zoom="0" aria-label="Fit width">⤢</button>
+    </nav>
+    <div class="term-scroll" tabindex="0" aria-label="Terminal output, scrolls both ways"><pre class="xterm" data-inject="term"></pre></div>
+    <div class="term-hint" data-only-portrait>Drag to scroll · pinch to zoom · the pane keeps its size</div>
+  </div>
+  <div class="term-keys" data-inject="termkeys"></div>
+</section>
+
+<!-- ============ 6. ITEMS ============ -->
+<section class="screen" id="s-items" data-screen="items">
+  <header class="bar"><h1>Open items <small data-not="empty">6</small></h1><div class="conn" data-inject="conn"></div></header>
+  <div class="filters" role="group" aria-label="Filter by kind" data-not="empty">
+    <button aria-pressed="true" data-seg="kind">All 6</button><button aria-pressed="false" data-seg="kind">ask 2</button><button aria-pressed="false" data-seg="kind">wait 2</button><button aria-pressed="false" data-seg="kind">later 2</button>
+  </div>
+  <div class="scroll" data-not="empty">
+    <div class="lane needs"><span>Overdue</span><span class="n">1</span></div>
+    <button class="item" data-item><div class="r1"><span>i11</span><span class="chip ask">ask</span><span class="grow"></span><span class="due over">09:30</span></div>
+      <p class="t">Confirm the receipt screen copy with legal before the build goes out.</p>
+      <div class="ft"><a class="btn sm quiet" href="#worker">Open ios-checkout</a></div></button>
+    <div class="lane items"><span>Today</span><span class="n">2</span></div>
+    <button class="item" data-item><div class="r1"><span>i14</span><span class="chip ask">ask</span><span class="grow"></span><span class="due">17:00</span></div>
+      <p class="t">Which lifetime for refresh tokens: 30 or 90 days?</p>
+      <div class="ft"><a class="btn sm quiet" href="#dialog/trust">Open api-auth</a></div></button>
+    <button class="item" data-item><div class="r1"><span>i12</span><span class="chip wait">wait</span><span class="grow"></span><span class="due">18:30</span></div>
+      <p class="t">CI on PR #41 (docs-sweep).</p>
+      <div class="ft"><a class="btn sm quiet" href="#worker/busy">Open docs-sweep</a></div></button>
+    <div class="lane done"><span>Upcoming</span><span class="n">3</span></div>
+    <button class="item" data-item><div class="r1"><span>i9</span><span class="chip wait">wait</span><span class="grow"></span><span class="due">12-21</span></div>
+      <p class="t">App Store review for build 0.5.5, submitted 12-17.</p>
+      <div class="ft"><a class="btn sm quiet" href="#worker">Open landing-page</a></div></button>
+    <button class="item" data-item><div class="r1"><span>i7</span><span class="chip later">later</span><span class="grow"></span><span class="due">12-28</span></div>
+      <p class="t">Retire the old matrix runner.</p>
+      <div class="ft"><a class="btn sm quiet" href="#worker">Open master</a></div></button>
+    <button class="item" data-item><div class="r1"><span>i15</span><span class="chip later">later</span><span class="grow"></span><span class="dim">no due</span></div>
+      <p class="t">Move the staging database to the new region.</p>
+      <div class="ft"><a class="btn sm quiet" href="#worker">Open pivo-web</a></div></button>
+  </div>
+  <div class="scroll" data-only="empty"><div class="empty"><div class="glyphbig">○</div>No open items.<br>The master adds one when it waits for you or for something outside.</div></div>
+  <div data-inject="tabs"></div>
+</section>
+
+<!-- ============ 7. SETTINGS ============ -->
+<section class="screen" id="s-settings" data-screen="settings">
+  <header class="bar"><h1>Settings</h1><div class="conn" data-inject="conn"></div></header>
+  <div class="scroll">
+    <div class="sec">This phone</div>
+    <div class="group">
+      <div class="row"><div class="tx"><b>Quang's iPhone<span class="this">THIS</span></b><span>Control · signed in 2 days ago · expires in 5 days</span></div></div>
+      <div class="row"><div class="tx"><b>Read-only</b><span>Turn the phone into a viewer. Going back to control needs a new QR from the Mac.</span></div><button class="sw" role="switch" aria-checked="false" aria-label="Read-only"></button></div>
+      <div class="sub"><div class="dim mono" style="font-size:12px;margin-bottom:6px">Stay signed in</div>
+        <div class="seg" role="group" aria-label="Session length"><button aria-pressed="false" data-seg="ttl2">24 h</button><button aria-pressed="true" data-seg="ttl2">7 days</button><button aria-pressed="false" data-seg="ttl2">30 days</button></div></div>
+    </div>
+
+    <div class="sec">Paired phones</div>
+    <div class="group devs">
+      <div class="row"><div class="tx"><b>Quang's iPhone<span class="this">THIS</span></b><span>Control · LAN · now</span></div><button class="revoke" data-revoke="this">Sign out</button></div>
+      <div class="row"><div class="tx"><b>iPad mini</b><span>View only · relay · 3 days ago</span></div><a class="revoke" href="#settings/revoke" style="display:inline-flex;align-items:center">Revoke</a></div>
+      <div class="row"><div class="tx"><b>Pixel 8</b><span>Control · relay · 12 days ago, expires in 18 h</span></div><a class="revoke" href="#settings/revoke" style="display:inline-flex;align-items:center">Revoke</a></div>
+    </div>
+    <div class="note">Revoking ends the session on that device within a second. A revoked phone needs a new QR.</div>
+
+    <div class="sec">Notifications</div>
+    <div class="group">
+      <div class="row"><div class="tx"><b>Tell me when a worker needs me</b><span data-not="relay">Not available on this connection.</span><span data-only="relay">Push goes through the relay. You can turn it off any time.</span></div>
+        <button class="sw" role="switch" aria-checked="false" aria-label="Notifications" data-not="relay" disabled></button>
+        <button class="sw" role="switch" aria-checked="true" aria-label="Notifications" data-only="relay"></button></div>
+      <div class="sub">
+        <div class="dim mono" style="font-size:12px">Why, in two lines</div>
+        <ul class="req">
+          <li><span data-not="relay" class="no">✗</span><span data-only="relay" class="ok">✓</span><span><b>Secure page (https).</b> The LAN link is plain http, so the browser blocks push. The relay address is https.</span></li>
+          <li><span data-not="relay" class="no">✗</span><span data-only="relay" class="ok">✓</span><span><b>Added to the Home Screen.</b> iOS only allows push for an installed web app (iOS 16.4+), not for a Safari tab.</span></li>
+        </ul>
+        <div class="note" data-not="relay">Over LAN, the page only updates while it is open. Open it over the relay and use Share → Add to Home Screen.</div>
+      </div>
+    </div>
+
+    <div class="sec">Connection</div>
+    <div class="kv"><div><span>Route</span><span data-not="relay">LAN direct · 192.168.1.20</span><span data-only="relay">relay · tokyo</span></div><div><span>Latency</span><span data-not="relay">38 ms</span><span data-only="relay">96 ms</span></div><div><span>Encryption</span><span>e2e · key ends 7f3a</span></div></div>
+    <button class="btn danger" data-revoke="this">Sign out of this phone</button>
+    <div class="mock" style="margin-bottom:20px">mock: tap Revoke on a row</div>
+  </div>
+  <div data-inject="tabs"></div>
+
+  <div class="sheet-bg" data-only="revoke">
+    <div class="sheet" role="dialog" aria-label="Revoke iPad mini">
+      <div class="grab"></div>
+      <h3>Revoke “iPad mini”?</h3>
+      <p>It loses access to the workers right away and needs a new QR to come back. Panes and items are not touched.</p>
+      <button class="btn danger">Revoke iPad mini</button>
+      <a class="btn quiet" href="#settings">Keep it</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 8. OFFLINE ============ -->
+<section class="screen" id="s-offline" data-screen="offline">
+  <header class="bar"><h1>master-agent</h1><div class="conn" data-inject="conn"></div></header>
+
+  <div class="offbar" data-only="reconnecting"><span class="dot busy"><span class="spin">⠹</span></span><div class="grow"><b>Reconnecting…</b>Lost the connection 9 s ago. Attempt 3, next try in 4 s.</div><button class="btn sm quiet" style="min-height:44px">Retry now</button></div>
+  <div class="scroll" data-only="reconnecting">
+    <div class="note">Phones sleep and switch networks; the page reconnects by itself and shows the live screen again. What you see below is the last state received.</div>
+    <div class="stale-list" aria-label="Last known workers">
+      <div class="lane needs"><span>Needs you</span><span class="n">2</span></div>
+      <div class="card needs"><div class="r1"><span class="dot dialog" aria-hidden="true">!</span><span class="name">ios-checkout</span><span class="age">40s</span></div><div class="r2">Do you want to proceed? git push origin fix/receipt-crash</div></div>
+      <div class="card needs"><div class="r1"><span class="dot dialog" aria-hidden="true">!</span><span class="name">api-auth</span><span class="age">2m</span></div><div class="r2">Do you trust the files in this folder?</div></div>
+      <div class="lane working"><span>Working</span><span class="n">2</span></div>
+      <div class="card"><div class="r1"><span class="dot busy" aria-hidden="true">●</span><span class="name">remote-web</span><span class="age">2s</span></div><div class="r2">test result: ok. 41 passed; 0 failed</div></div>
+    </div>
+    <div class="note">Answering and typing are off until it is back, so a tap can never go to a screen that has moved on.</div>
+  </div>
+
+  <div class="center" data-only="relay-down">
+    <div class="glyphbig" style="color:var(--alert)" aria-hidden="true">✗</div>
+    <h2>The relay is not answering</h2>
+    <p>Your phone is online. The service that connects it to the Mac is down. <b>Your workers keep running.</b></p>
+    <ul class="checks">
+      <li><span class="ok">✓</span><div>This phone → internet<small>5G, 96 ms to the web</small></div></li>
+      <li><span class="no">✗</span><div>This phone → relay<small>timed out 3 times · last 8 s ago</small></div></li>
+      <li><span class="q">?</span><div>Mac → relay<small>unknown while the relay is down</small></div></li>
+    </ul>
+    <div class="stack">
+      <button class="btn primary">Try again</button>
+      <button class="btn quiet">On the same Wi-Fi? Use the LAN link</button>
+    </div>
+    <div class="note">The LAN link is 192.168.1.20 and works only at home. It asks you to scan a new QR.</div>
+  </div>
+
+  <div class="center" data-only="mac-away">
+    <div class="glyphbig dim" aria-hidden="true">◌</div>
+    <h2>The Mac is not connected</h2>
+    <p>The relay is fine, but quang-mac stopped talking to it <b>4 minutes ago</b>. It may be asleep, offline, or the window was closed.</p>
+    <ul class="checks">
+      <li><span class="ok">✓</span><div>This phone → relay<small>74 ms</small></div></li>
+      <li><span class="no">✗</span><div>quang-mac → relay<small>last seen 09:37</small></div></li>
+    </ul>
+    <div class="stack"><button class="btn primary">Check again</button></div>
+    <div class="note">This page reconnects by itself when the Mac is back. Nothing is queued: nothing you type is sent later by surprise.</div>
+  </div>
+
+  <div class="center" data-only="revoked">
+    <div class="glyphbig" style="color:var(--alert)" aria-hidden="true">✗</div>
+    <h2>This phone was signed out</h2>
+    <p>The Mac ended this session, or it expired after 7 days. No data stays on the phone except this page.</p>
+    <div class="kv"><div><span>Mac</span><span>quang-mac.local</span></div><div><span>Reason</span><span>revoked on the Mac</span></div></div>
+    <div class="grow"></div>
+    <p>Show a QR in the master-agent window to pair again.</p>
+    <a class="btn primary" href="#pair/connecting">Scan a new QR</a>
+  </div>
+</section>
+
+</div><!-- /app -->
+<script src="mock.js"></script>
+</body>
+</html>
