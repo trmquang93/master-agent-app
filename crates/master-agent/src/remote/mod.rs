@@ -331,6 +331,16 @@ mod tests {
         (m, p.id)
     }
 
+    /// A 120x40 pane showing the permission dialog of a real claude (the recorded screen).
+    fn dialog_pane(m: &Arc<Manager>) -> u32 {
+        let p = m
+            .spawn(ma_proto::SpawnReq { name: "dlg".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: Some(40), cols: Some(120), on_exit: None })
+            .unwrap();
+        let fixture = std::fs::read(format!("{}/../../fixtures/screens/permission.ansi", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        p.feed(&fixture);
+        p.id
+    }
+
     fn until(ms: u64, mut f: impl FnMut() -> bool) -> bool {
         let t = std::time::Instant::now();
         while t.elapsed() < Duration::from_millis(ms) {
@@ -519,6 +529,37 @@ mod tests {
         assert_eq!(p.recv_until(|v| v["ev"] == "mode").unwrap()["mode"], "control", "the phone hears it at once");
         p.send(json!({"t": "input", "pane": pane, "b64": B64.encode(b"now\n")}));
         assert!(until(3000, || m.pane(pane).unwrap().screen_text(10, false).join("\n").contains("now")));
+    }
+
+    #[test]
+    fn a_phone_answers_the_dialog_it_saw_and_is_refused_for_one_it_did_not() {
+        let (r, m, _cat, addr) = started(Mode::Control);
+        let pane = dialog_pane(&m);
+        let (mut p, _, _) = pair(&r, addr, "x");
+        let st = m.pane(pane).unwrap().state();
+        assert_eq!(st["ui"], "permission");
+        let title = st["dialog_title"].as_str().unwrap();
+        let text = st["dialog_options"][1]["text"].as_str().unwrap();
+        // the state the phone gets carries the choices
+        let init = p.recv_until(|v| v["t"] == "init").unwrap();
+        let shown = init["panes"].as_array().unwrap().iter().find(|x| x["pane"] == pane).unwrap();
+        assert_eq!(shown["state"]["dialog_options"].as_array().unwrap().len(), 4);
+        p.send(json!({"t": "answer", "pane": pane, "title": title, "choice": 1, "text": text}));
+        let a = p.recv_until(|v| v["ev"] == "answered").unwrap();
+        assert_eq!((a["ok"].as_bool(), a["text"].as_str()), (Some(true), Some(text)));
+        p.send(json!({"t": "answer", "pane": pane, "title": title, "choice": 1, "text": "Yes, but another question"}));
+        let a = p.recv_until(|v| v["ev"] == "answered").unwrap();
+        assert_eq!((a["ok"].as_bool(), a["code"].as_str()), (Some(false), Some("dialog")), "a button of another screen types nothing");
+    }
+
+    #[test]
+    fn a_view_only_phone_cannot_answer() {
+        let (r, m, _cat, addr) = started(Mode::View);
+        let pane = dialog_pane(&m);
+        let (mut p, _, _) = pair(&r, addr, "x");
+        let st = m.pane(pane).unwrap().state();
+        p.send(json!({"t": "answer", "pane": pane, "title": st["dialog_title"], "choice": 0, "text": "Yes"}));
+        assert_eq!(p.recv_until(|v| v["ev"] == "error").unwrap()["error"], "view only");
     }
 
     #[test]

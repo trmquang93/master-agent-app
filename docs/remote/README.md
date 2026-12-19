@@ -34,7 +34,7 @@ Scan the QR (or open the URL) and the browser pairs, then shows the same board a
 | Pairing | steps while it connects; then a choice of control or view only (it can only go down), and a name for the phone; clear screens for a QR that was used or expired, too many wrong tries, and a phone the Mac signed out |
 | Workers | the board's lanes (Needs you, Working, Idle, Done) as cards: state dot, last line, the dialog's question, an unsent-text marker, the worker's open items; the master first |
 | Worker | the pane's screen as text, a key bar (Esc, Tab, ⇧⏎, ⌫, arrows, ⏎; ^C and ^D need a half-second hold) and a message box that sends through the same guarded send the master uses (a busy pane, a dialog or typed text on the Mac refuses it, and the page says so) |
-| Dialog | opens by itself for a worker that needs you; plain keys for the highlighted choice |
+| Dialog | opens by itself for a worker that needs you: what it asks about, and its choices as big buttons, the highlighted one marked. A tap moves the highlight to that choice and confirms; it is refused, and nothing is typed, if the screen is no longer the dialog the phone showed. The choices are read from the screen for tool permissions and the folder-trust question (both recorded from a real claude); for any dialog whose options cannot be read, the page offers plain keys (↑ ↓ ⏎ Esc) instead |
 | Terminal | the pane as a real terminal (xterm.js) you scroll both ways and zoom; it never resizes the pane on the Mac |
 | Items | the master's open items by due date and kind |
 | Settings | this phone (name, read-only), every paired phone with revoke, the connection (route, latency, key fingerprint), sign out |

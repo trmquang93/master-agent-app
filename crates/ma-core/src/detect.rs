@@ -116,6 +116,63 @@ pub fn permission_title(rows: &[String]) -> String {
     String::new()
 }
 
+/// One choice of a dialog: `n` is its number when the dialog numbers them, `cursor` whether the highlight is on it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogOption {
+    pub n: Option<u32>,
+    pub text: String,
+    pub cursor: bool,
+}
+
+fn numbered_option() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"^([❯>]\s*)?(\d+)\.\s+(\S.*)$")
+}
+
+/// The choices of the dialog on screen, in order, for the phone's buttons: the numbered list of a permission question or of a dialog that numbers
+/// its choices, or the two unnumbered trust choices. A long choice that wraps onto indented lines is one choice. Empty (never a guess) when the
+/// screen is not one of those, the list is not 1..n, or the highlight is not on exactly one choice: the page then offers plain keys.
+pub fn dialog_options(rows: &[String], ui: Ui) -> Vec<DialogOption> {
+    let raw = tail_of(rows, LIVE_LINES);
+    let lines: Vec<(&str, usize)> = raw
+        .iter()
+        .map(|l| {
+            let inner = l.trim_start_matches(|c| c == '│' || c == '|');
+            (strip_box(l), inner.len() - inner.trim_start().len())
+        })
+        .collect();
+    let title = match ui {
+        Ui::Permission => permission_titles(),
+        Ui::Trust => trust_titles(),
+        Ui::Dialog | Ui::Held => dialog_titles(),
+        Ui::Starting | Ui::Idle | Ui::Busy => return vec![],
+    };
+    // the options come after the title; a trust dialog without its title line is found by its options alone
+    let start = lines.iter().position(|(l, _)| title.is_match(l)).map(|i| i + 1).or_else(|| (ui == Ui::Trust).then(|| lines.iter().position(|(l, _)| trust_option_line().is_match(l))).flatten());
+    let Some(start) = start else { return vec![] };
+    let mut out: Vec<DialogOption> = vec![];
+    for (l, indent) in &lines[start..] {
+        if let Some(c) = numbered_option().captures(l) {
+            out.push(DialogOption { n: c[2].parse().ok(), text: c[3].trim().to_string(), cursor: c.get(1).is_some() });
+        } else if let Some(c) = trust_option_line().captures(l) {
+            out.push(DialogOption { n: None, text: c[2].to_string(), cursor: c.get(1).is_some() });
+        } else if !out.is_empty() {
+            if list_or_footer().is_match(l) || *indent < 3 {
+                break; // the footer ("enter to confirm · esc to cancel"), or something that is not part of the list
+            }
+            let last = out.last_mut().unwrap();
+            last.text.push(' ');
+            last.text.push_str(l);
+        }
+    }
+    let numbered = out.iter().all(|o| o.n.is_some());
+    let in_order = out.iter().enumerate().all(|(i, o)| !numbered || o.n == Some(i as u32 + 1));
+    if out.len() < 2 || out.iter().filter(|o| o.cursor).count() != 1 || !in_order || out.iter().any(|o| o.n.is_some() != numbered) {
+        return vec![];
+    }
+    out
+}
+
 pub fn permission_shown(rows: &[String]) -> bool {
     !permission_title(rows).is_empty()
 }

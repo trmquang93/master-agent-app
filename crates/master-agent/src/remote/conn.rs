@@ -362,7 +362,7 @@ impl Conn {
                 sh.auth.revoke(id);
                 return id != own && self.link.put(&devices_event(&sh, own));
             }
-            "input" | "keys" | "send" => {}
+            "input" | "keys" | "send" | "answer" => {}
             _ => return true,
         }
         if mode != Mode::Control {
@@ -378,6 +378,15 @@ impl Conn {
                 Some(b) if b.len() <= MAX_INPUT => pane.user_input(&b),
                 _ => reply(t, "bad or too long input".into()),
             },
+            // a button of the dialog the phone showed: the pane moves its highlight there and confirms, unless the screen has moved on
+            "answer" => {
+                let (title, text) = (v["title"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
+                let ev = match pane.answer_dialog(title, v["choice"].as_u64().unwrap_or(u64::MAX) as usize, text) {
+                    Ok(_) => json!({"ev": "answered", "pane": pane.id, "ok": true, "text": text}),
+                    Err(e) => json!({"ev": "answered", "pane": pane.id, "ok": false, "code": e.code, "error": e.msg}),
+                };
+                tap.send(Frame::Json(ev));
+            }
             "keys" => {
                 let keys: Vec<String> = v["keys"].as_array().map(|a| a.iter().filter_map(|k| k.as_str().map(String::from)).collect()).unwrap_or_default();
                 if let Err(e) = pane.send_keys(&keys) {

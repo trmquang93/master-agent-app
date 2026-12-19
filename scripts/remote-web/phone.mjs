@@ -118,14 +118,27 @@ async function tour(cfg) {
   await shot('worker-busy');
   check(cfg + ' a busy worker takes no text from the phone (compose disabled)', await page.$eval('#w-msg', (e) => e.disabled));
   // 6. dialogs: both open on the dialog screen, the keys answer
-  await go('#d/' + ids.perm); await page.waitForSelector('.answer .opt');
+  await go('#d/' + ids.perm); await page.waitForSelector('.answer .opt[data-choice]');
   await shot('dialog-permission');
-  await go('#d/' + ids.trust); await page.waitForSelector('.answer .opt');
+  {
+    const o = await page.$$eval('.answer .opt', (b) => b.map((x) => (x.classList.contains('sel') ? '>' : ' ') + x.querySelector('.num').textContent + ' ' + x.querySelector('span:last-child').textContent));
+    log('permission buttons: ' + JSON.stringify(o));
+    check(cfg + ' the permission dialog shows the four choices of the screen, the highlighted one marked', o.length === 4 && o[0].startsWith('>1 Yes') && /^ 2 Yes, and always allow access to/.test(o[1]) && o[3] === ' 4 No', JSON.stringify(o));
+    check(cfg + ' the permission dialog shows what it asks about', /Bash command/.test(await page.textContent('.answer .cmd')) && /push it/.test(await page.textContent('.answer .cmd')), await page.textContent('.answer .cmd'));
+  }
+  await go('#d/' + ids.trust); await page.waitForSelector('.answer .opt[data-choice]');
   await shot('dialog-trust');
-  await page.click('.answer [data-answer="Down"]'); await page.waitForTimeout(300);
-  await page.click('.answer [data-answer="Enter"]');
+  // no options read (what a dialog nobody has a recording of would look like): plain keys
+  await page.evaluate((i) => { const p = __ma.panes.get(i); p.state = { ...p.state, dialog_options: [] }; __ma.render(); }, ids.trust);
+  await page.waitForSelector('.answer [data-answer="Enter"]');
+  await shot('dialog-fallback-keys');
+  await page.evaluate(() => { for (const p of __ma.panes.values()) p.at = performance.now(); });
+  await go('#home'); await go('#d/' + ids.trust);
+  await page.waitForFunction((i) => (__ma.panes.get(i).state.dialog_options || []).length === 2 || true, ids.trust);
+  await page.evaluate((i) => { const p = __ma.panes.get(i); p.state = { ...p.state, dialog_options: [{ n: null, text: 'No, exit', cursor: true }, { n: null, text: 'Yes, I trust this folder', cursor: false }] }; __ma.render(); }, ids.trust);
+  await page.click('.answer .opt[data-choice="1"]');
   const trustGone = await until(async () => (await state(ids.trust)) !== 'trust', 6000);
-  check(cfg + ' answering the trust dialog from the phone closes it on the Mac', !!trustGone, 'ui now ' + (await state(ids.trust)));
+  check(cfg + ' answering the trust dialog from the phone (second choice: from the highlight on "No, exit") closes it on the Mac', !!trustGone, 'ui now ' + (await state(ids.trust)));
   await page.waitForSelector('#answer .btn.primary', { timeout: 4000 }).catch(() => {});
   await shot('dialog-answered');
   // crashed pane
@@ -147,6 +160,12 @@ async function tour(cfg) {
   await go('#w/' + ids.idle); await shot('worker-landscape');
   await go('#d/' + ids.perm); await shot('dialog-landscape');
   await page.setViewportSize({ width: P.w, height: P.h });
+  // answer the permission dialog with its second choice: the highlight moves from 1 to 2 and Enter confirms
+  await page.click('.answer .opt[data-choice="1"]');
+  const chose = await until(() => { try { return fs.readFileSync(path.join(ma.dir, 'fake-ios-checkout.jsonl'), 'utf8').includes('"choice": 2'); } catch { return false; } }, 6000);
+  check(cfg + ' tapping the second choice answers the dialog with 2 (fake claude logged it)', !!chose);
+  await page.waitForTimeout(300); await shot('dialog-permission-sent');
+  check(cfg + ' after the answer the dialog is gone from the Mac', (await until(async () => (await state(ids.perm)) !== 'permission', 6000)) !== null);
   // 8. items (the window cannot make items without a notes folder: the real shape is fed in)
   await page.evaluate(() => { __ma.items = { focus: 'f', done: [{ name: 'release-0-5-4', summary: 'shipped 0.5.4, tag pushed.', ended_ms: Date.now() - 3600e3, how: 'stopped' }], items: [
     { id: 'i11', kind: 'ask', text: 'Confirm the receipt screen copy with legal before the build goes out.', worker: 'ios-checkout', due: '2020-01-01 09:30' },

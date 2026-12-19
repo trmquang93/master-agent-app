@@ -65,6 +65,74 @@ fn fixtures_match_tmux_heuristics() {
     }
 }
 
+fn options_of(name: &str) -> Vec<(Option<u32>, String, bool)> {
+    let rows = load(name).rows();
+    let kind = detect::dialog_kind(&rows).expect("a dialog");
+    detect::dialog_options(&rows, kind).into_iter().map(|o| (o.n, o.text, o.cursor)).collect()
+}
+
+#[test]
+fn the_permission_fixture_gives_four_numbered_choices_with_the_cursor_on_the_first() {
+    let o = options_of("permission");
+    assert_eq!(o.len(), 4);
+    assert_eq!(o[0], (Some(1), "Yes".to_string(), true));
+    assert_eq!(o[1], (Some(2), "Yes, and always allow access to /private/tmp/ma-p0/proj-F2 from this project".to_string(), false));
+    assert_eq!(o[2].1, "Yes, and switch to auto mode · auto mode handles these prompts for you");
+    assert_eq!(o[3], (Some(4), "No".to_string(), false));
+}
+
+#[test]
+fn the_trust_fixtures_give_the_two_unnumbered_choices_wherever_the_cursor_is() {
+    // (fixture, which choice the cursor is on): the order is always "No, exit" then "Yes, I trust this folder"
+    for (name, at) in [("trust", 0), ("trust_2_1_352_no", 0), ("trust_2_1_352_yes", 1), ("trust_2_1_353_no", 0), ("trust_2_1_353_yes", 1)] {
+        let o = options_of(name);
+        assert_eq!(o.len(), 2, "{name}");
+        assert_eq!((o[0].0, o[0].1.as_str()), (None, "No, exit"), "{name}");
+        assert_eq!((o[1].0, o[1].1.as_str()), (None, "Yes, I trust this folder"), "{name}");
+        assert_eq!(o.iter().position(|x| x.2), Some(at), "{name}: cursor");
+    }
+}
+
+#[test]
+fn a_choice_that_wraps_in_a_narrow_pane_is_still_one_choice() {
+    // the permission fixture with its second choice cut over two lines, as a narrow pane shows it
+    let rows: Vec<String> = load("permission").rows().into_iter().flat_map(|l| {
+        if l.contains("2. Yes, and always allow") {
+            let (a, b) = l.split_at(l.find(" from this project").unwrap());
+            vec![a.to_string(), format!("      {}", b.trim())]
+        } else {
+            vec![l]
+        }
+    }).collect();
+    let o = detect::dialog_options(&rows, Ui::Permission);
+    assert_eq!(o.len(), 4);
+    assert_eq!(o[1].text, "Yes, and always allow access to /private/tmp/ma-p0/proj-F2 from this project");
+    assert_eq!(o[3].text, "No");
+}
+
+#[test]
+fn a_list_that_is_not_one_to_n_or_has_no_single_cursor_is_not_guessed() {
+    let mut rows = load("permission").rows();
+    // two cursors
+    let two: Vec<String> = rows.iter().map(|l| l.replacen("   2. Yes, and always", " ❯ 2. Yes, and always", 1)).collect();
+    assert!(detect::dialog_options(&two, Ui::Permission).is_empty());
+    // a gap in the numbers
+    rows = rows.iter().map(|l| l.replacen("3. Yes, and switch", "7. Yes, and switch", 1)).collect();
+    assert!(detect::dialog_options(&rows, Ui::Permission).is_empty());
+}
+
+#[test]
+fn a_screen_with_no_dialog_has_no_choices() {
+    for n in names() {
+        let rows = load(&n).rows();
+        if detect::dialog_kind(&rows).is_none() {
+            for ui in [Ui::Trust, Ui::Dialog, Ui::Held, Ui::Permission, Ui::Idle, Ui::Busy] {
+                assert!(detect::dialog_options(&rows, ui).is_empty(), "{n} as {ui:?}");
+            }
+        }
+    }
+}
+
 fn verdict(name: &str, s1: &S1, quiet_ms: u64) -> (Ui, bool, bool) {
     let s = load(name);
     let rows = s.rows();

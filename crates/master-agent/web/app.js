@@ -154,6 +154,9 @@
       case 'sent':
         if (m.ok) { S.guard = null; const t = $('#w-msg'); if (t && S.sentText != null && t.value === S.sentText) t.value = ''; toast('Sent'); } else { S.guard = { pane: m.pane, text: m.error || 'The Mac refused it.' }; }
         render(); break;
+      case 'answered':
+        if (!m.ok) { S.answered = null; S.dlgErr = m.code === 'dialog' ? 'The dialog changed while you tapped. Nothing was sent: look at the options again.' : (m.error || 'The Mac refused it.'); }
+        render(); break;
       case 'error': S.guard = { pane: S.route.id, text: (m.for || '') + ': ' + (m.error || 'refused') }; render(); break;
       case 'quit': S.final = true; signedOut('The master-agent window was closed.'); break;
     }
@@ -229,6 +232,7 @@
     const screen = { home: 's-home', w: 's-worker', d: 's-dialog', t: 's-terminal', items: 's-items', settings: 's-settings' }[r.v];
     show(screen);
     const rk = r.v + '/' + r.id; S.fresh = rk !== S.rk; S.rk = rk;
+    if (S.fresh) S.dlgErr = null;
     renderTabs(); renderConn();
     ({ home: renderHome, w: renderWorker, d: renderDialog, t: renderTerminal, items: renderItems, settings: renderSettings })[r.v]();
     S.fresh = false;
@@ -361,13 +365,44 @@
       return;
     }
     const title = p.state.dialog_title || 'The session waits for you';
+    const opts = p.state.dialog_options || [];
     const off = view ? ' disabled' : '';
     const key = (k, label, cls) => '<button class="' + (cls || 'opt') + '" data-answer="' + esc(k) + '"' + off + '>' + label + '</button>';
-    // the options are not read from the screen here (the next step does): plain keys for the highlighted choice
-    el.innerHTML = '<div class="q"><span class="dot dialog" aria-hidden="true">!</span><span>' + esc(title) + '</span></div>' + (view ? '<div class="lock"><span aria-hidden="true">🔒</span><span>View only: buttons are off.</span></div>' : '<p class="dim mono" style="font-size:13px;margin:0 0 10px">The options are in the terminal: move to one, then confirm.</p>') +
-      '<div class="opts-land">' + key('Up', '<span class="num">↑</span><span>Up</span>') + key('Down', '<span class="num">↓</span><span>Down</span>') + key('Enter', '<span class="num">⏎</span><span>Enter: confirm the highlighted choice</span>') + '</div>' +
-      (k === 'permission' || k === 'dialog' ? '<div class="alt" style="margin-bottom:8px">' + ['1', '2', '3', '4'].map((n) => key(n, n, 'btn quiet sm')).join('') + '</div>' : '') +
-      '<div class="alt"><a class="btn quiet sm" href="#t/' + p.id + '">See it in the terminal</a>' + key('Esc', 'Esc', 'btn quiet sm') + '</div>';
+    const ctx = dialogContext(p);
+    let h = '<div class="q"><span class="dot dialog" aria-hidden="true">!</span><span>' + esc(title) + '</span></div>' + (ctx ? '<pre class="cmd">' + esc(ctx) + '</pre>' : '') +
+      (view ? '<div class="lock"><span aria-hidden="true">🔒</span><span>View only: buttons are off.</span></div>' : '') + (S.dlgErr ? '<div class="guard"><span class="dot dialog">!</span><div class="grow">' + esc(S.dlgErr) + '</div></div>' : '');
+    if (a) { // answered, and the dialog is still there: claude has not moved on yet
+      h += '<div class="working-line"><span class="dot busy"><span class="spin">⠹</span></span>sent “' + esc(a.key) + '”: waiting for claude…</div>';
+    } else if (opts.length >= 2) {
+      // the choices as the screen shows them: the one with the highlight is the dialog's own default
+      h += '<div class="opts-land">' + opts.map((o, i) => '<button class="opt' + (o.cursor ? ' sel' : '') + '" data-choice="' + i + '"' + off + '><span class="num">' + esc(o.n ?? i + 1) + '</span><span>' + esc(o.text) + '</span></button>').join('') + '</div>';
+    } else {
+      // the options could not be read from the screen: plain keys for the highlighted choice
+      h += (view ? '' : '<p class="dim mono" style="font-size:13px;margin:0 0 10px">The options are in the terminal: move to one, then confirm.</p>') +
+        '<div class="opts-land">' + key('Up', '<span class="num">↑</span><span>Up</span>') + key('Down', '<span class="num">↓</span><span>Down</span>') + key('Enter', '<span class="num">⏎</span><span>Enter: confirm the highlighted choice</span>') + '</div>' +
+        (k === 'permission' || k === 'dialog' ? '<div class="alt" style="margin-bottom:8px">' + ['1', '2', '3', '4'].map((n) => key(n, n, 'btn quiet sm')).join('') + '</div>' : '');
+    }
+    h += '<div class="alt"><a class="btn quiet sm" href="#t/' + p.id + '">See it in the terminal</a>' + key('Esc', 'Esc', 'btn quiet sm') + '</div>';
+    el.innerHTML = h;
+  }
+  // what a tool permission asks about (the command, the file): the lines above the question, back to the rule that opens the box
+  function dialogContext(p) {
+    const t = (p.state.dialog_title || '').trim(); if (!t || kindOf(p) !== 'permission') return '';
+    const r = rows(p, 60).map((l) => l.replace(/^[│|\s]+|[│|\s]+$/g, ''));
+    let i = r.length - 1; while (i >= 0 && !r[i].startsWith(t)) i--;
+    if (i < 0) return '';
+    const out = [];
+    for (let j = i - 1; j >= 0 && out.length < 10; j--) { if (/^─{8,}$/.test(r[j])) break; if (/^[╌─]+$/.test(r[j])) continue; out.unshift(r[j]); }
+    return out.join('\n').replace(/^\n+|\n+$/g, '').replace(/\n{2,}/g, '\n');
+  }
+  function choose(i) {
+    const p = S.panes.get(S.route.id), o = p && (p.state.dialog_options || [])[i];
+    if (!o || S.mode !== 'control') return;
+    S.dlgErr = null; S.answered = { pane: p.id, key: o.text };
+    tx({ t: 'answer', pane: p.id, title: p.state.dialog_title || '', choice: i, text: o.text });
+    const id = p.id;
+    setTimeout(() => { if (S.answered && S.answered.pane === id) { S.answered = null; render(); } }, 8000);
+    render();
   }
   function answer(key) {
     const id = S.route.id;
@@ -474,6 +509,7 @@
     else if (t.dataset.revoke) { S.sheet = { id: +t.dataset.revoke, label: t.dataset.label }; renderSheet(); }
     else if (t.hasAttribute('data-revoke-yes')) { tx({ t: 'revoke', device: S.sheet.id }); S.sheet = null; renderSheet(); }
     else if (t.hasAttribute('data-sheet-no')) { S.sheet = null; renderSheet(); }
+    else if (t.dataset.choice !== undefined && !t.disabled) choose(+t.dataset.choice);
     else if (t.dataset.answer && !t.disabled) answer(t.dataset.answer);
     else if (t.hasAttribute('data-send')) { /* the send button has its own id */ }
     else if (t.id === 'w-send') sendText();

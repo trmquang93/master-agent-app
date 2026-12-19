@@ -614,6 +614,7 @@ impl Pane {
             "pane": self.id, "name": self.name, "proc": st.proc, "ui": ui, "size": [st.screen.size().0, st.screen.size().1],
             "since_ms": st.ui_last.1.elapsed().as_millis() as u64,
             "dialog_title": detect::attention_title(&rows, ui),
+            "dialog_options": detect::dialog_options(&rows, ui).iter().map(|o| json!({"n": o.n, "text": o.text, "cursor": o.cursor})).collect::<Vec<_>>(),
             "ended_ms": st.ended_at.map(|t| t.elapsed().as_millis() as u64),
             "exit_status": st.exit_status, "pid": st.pid,
             "session_id": st.s1.session_id, "transcript": st.s1.transcript,
@@ -659,6 +660,30 @@ impl Pane {
         };
         self.write_internal(&bytes);
         Ok(bytes.len())
+    }
+
+    /// Answer the dialog on screen by moving the highlight to choice `choice` and pressing Enter (arrows work whether or not the dialog takes digits).
+    /// `title` and `text` are what the asker saw: when the screen shows another dialog, other options, or another text at that place, nothing is typed
+    /// (a button tapped on a screen that has moved on must not answer a different question). Returns how many keys were sent.
+    pub fn answer_dialog(&self, title: &str, choice: usize, text: &str) -> Result<usize, ApiErr> {
+        let keys = {
+            let st = self.st.lock().unwrap();
+            if st.proc != Proc::Alive {
+                return Err(ApiErr::new(code::DEAD, format!("pane {} is not running", self.id)));
+            }
+            let rows = st.screen.rows();
+            let gone = || ApiErr::new(code::DIALOG, "the dialog changed: look again before answering".to_string());
+            let Some(kind) = detect::dialog_kind(&rows) else { return Err(gone()) };
+            let opts = detect::dialog_options(&rows, kind);
+            let (Some(want), Some(at)) = (opts.get(choice), opts.iter().position(|o| o.cursor)) else { return Err(gone()) };
+            if detect::attention_title(&rows, kind) != title || want.text != text {
+                return Err(gone());
+            }
+            let mut keys: Vec<String> = vec![(if choice > at { "Down" } else { "Up" }).to_string(); choice.abs_diff(at)];
+            keys.push("Enter".into());
+            keys
+        };
+        self.send_keys(&keys)
     }
 
     // ---- send ------------------------------------------------------------------------------------------------
@@ -931,6 +956,39 @@ mod tests {
         assert_eq!(s["proc"], "dead");
         assert_eq!(s["exit_status"], 3);
         assert!(s["ended_ms"].as_u64().unwrap() >= 30);
+    }
+
+    #[test]
+    fn a_dialog_is_answered_by_moving_the_highlight_and_only_when_the_screen_is_still_the_one_that_was_seen() {
+        let p = local();
+        p.st.lock().unwrap().proc = super::Proc::Alive; // no child behind it: the keys go nowhere, the count of bytes is what is checked
+        p.feed(&fixture("permission"));
+        let s = p.state();
+        let opts = s["dialog_options"].as_array().unwrap();
+        assert_eq!(opts.len(), 4);
+        assert_eq!((opts[0]["cursor"].as_bool(), opts[0]["n"].as_u64(), opts[0]["text"].as_str()), (Some(true), Some(1), Some("Yes")));
+        let title = s["dialog_title"].as_str().unwrap().to_string();
+        let text = |i: usize| opts[i]["text"].as_str().unwrap().to_string();
+        // the cursor is on 1: choice 3 is two Downs and Enter, choice 1 is just Enter
+        assert_eq!(p.answer_dialog(&title, 2, &text(2)).unwrap(), b"\x1b[B\x1b[B\r".len());
+        assert_eq!(p.answer_dialog(&title, 0, &text(0)).unwrap(), 1);
+        // a button of another screen: nothing is typed
+        assert_eq!(p.answer_dialog("Do you want to delete everything?", 0, "Yes").unwrap_err().code, ma_proto::code::DIALOG);
+        assert_eq!(p.answer_dialog(&title, 0, "Yes, and wipe the disk").unwrap_err().code, ma_proto::code::DIALOG);
+        assert_eq!(p.answer_dialog(&title, 9, "Yes").unwrap_err().code, ma_proto::code::DIALOG);
+        // the highlight on the last choice: choice 1 is three Ups and Enter
+        p.feed(b"\x1b[2J\x1b[H");
+        p.feed(&fixture("trust_2_1_353_yes"));
+        let s = p.state();
+        assert_eq!(s["ui"], "trust");
+        let o = s["dialog_options"].as_array().unwrap();
+        assert_eq!((o[0]["text"].as_str(), o[1]["cursor"].as_bool()), (Some("No, exit"), Some(true)));
+        assert_eq!(p.answer_dialog(s["dialog_title"].as_str().unwrap(), 0, "No, exit").unwrap(), b"\x1b[A\r".len());
+        // no dialog on screen: refused
+        p.feed(b"\x1b[2J\x1b[H");
+        p.feed(&fixture("idle"));
+        assert_eq!(p.answer_dialog("x", 0, "Yes").unwrap_err().code, ma_proto::code::DIALOG);
+        assert_eq!(p.state()["dialog_options"].as_array().unwrap().len(), 0);
     }
 
     fn local() -> std::sync::Arc<super::Pane> {
