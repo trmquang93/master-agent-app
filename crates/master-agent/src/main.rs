@@ -6,8 +6,7 @@ mod restart;
 mod restore;
 mod resume;
 mod update;
-#[cfg(feature = "remote-web")]
-mod remote_web;
+mod remote;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -43,31 +42,16 @@ struct Cli {
     /// no update check, download or install in this run (the same as MASTER_AGENT_NO_UPDATE=1)
     #[arg(long, global = true)]
     no_auto_update: bool,
-    /// SPIKE: serve this window to a phone's browser (HTTP + WebSocket) at BIND, e.g. 0.0.0.0:7788 (port 0: any), and print a one-time pairing QR. Off unless given.
-    #[cfg(feature = "remote-web")]
-    #[arg(long, global = true, value_name = "BIND", env = "MASTER_AGENT_REMOTE_WEB")]
+    /// serve this window to a phone's browser on the LAN (HTTP + WebSocket, nothing to install on the phone). Off unless given. No value: this Mac's LAN
+    /// address; or an IP[:port] (127.0.0.1 for a test). The pairing QR is shown on demand in the window (prefix m), never printed.
+    #[arg(long, global = true, value_name = "ADDR", num_args = 0..=1, default_missing_value = "", env = "MASTER_AGENT_REMOTE_WEB")]
     remote_web: Option<String>,
-    /// SPIKE: view (the page cannot type) or control
-    #[cfg(feature = "remote-web")]
-    #[arg(long, global = true, default_value = "control")]
+    /// what the first pairing allows: control (type into panes) or view (watch only)
+    #[arg(long, global = true, default_value = "control", requires = "remote_web")]
     remote_web_mode: String,
-    /// SPIKE: seconds the pairing token lives
-    #[cfg(feature = "remote-web")]
-    #[arg(long, global = true, default_value_t = 120)]
+    /// seconds the pairing token lives
+    #[arg(long, global = true, default_value_t = 120, hide = true, requires = "remote_web")]
     remote_web_ttl: u64,
-    /// SPIKE, INSECURE (debugging only): no end-to-end layer. By default every message is sealed with a key only the QR carries, because the
-    /// pairing token and the session secret would otherwise cross the Wi-Fi in clear.
-    #[cfg(feature = "remote-web")]
-    #[arg(long, global = true)]
-    remote_web_plain: bool,
-    /// SPIKE: dial out to this relay (ws://host:port) instead of listening; the relay sees ciphertext only
-    #[cfg(feature = "remote-web")]
-    #[arg(long, global = true, value_name = "URL")]
-    remote_web_relay: Option<String>,
-    /// SPIKE: the host the QR shows (default: this Mac's LAN address)
-    #[cfg(feature = "remote-web")]
-    #[arg(long, global = true)]
-    remote_web_host: Option<String>,
     /// the master pane's command (default: the home screen, where you pick a saved start command); everything after --
     #[arg(last = true)]
     claude: Vec<String>,
@@ -124,13 +108,6 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// SPIKE: a local stand-in for the relay (pairs a window's outgoing leg with a browser, forwards text frames, serves the page)
-    #[cfg(feature = "remote-web")]
-    #[command(hide = true)]
-    FakeRelay {
-        #[arg(long, default_value = "127.0.0.1:0")]
-        listen: String,
-    },
     /// Run by claude's hooks: forward the event (stdin JSON) to the pane's master-agent; never fails
     Hook { event: String },
     /// The MCP server (stdio) a claude of this window is configured with: the master or worker tools, by the pane it runs in
@@ -145,6 +122,28 @@ enum Cmd {
         #[arg(long)]
         sock: Option<PathBuf>,
     },
+}
+
+/// --remote-web: where to listen (None: the LAN address), the first pairing's mode and its lifetime. Absent: remote is off until the window's key starts it.
+static REMOTE_FLAG: std::sync::OnceLock<(Option<String>, remote::Mode, Duration)> = std::sync::OnceLock::new();
+
+/// The window's remote control (off until started), started at once when --remote-web was given. A failure is said on stderr and the window goes on.
+fn remote_for(m: &std::sync::Arc<Manager>, show: bool) -> std::sync::Arc<remote::Remote> {
+    let ttl = REMOTE_FLAG.get().map_or(remote::PAIRING_TTL, |f| f.2);
+    let r = remote::Remote::new(m.clone(), ttl);
+    if let Some((addr, mode, _)) = REMOTE_FLAG.get() {
+        match r.start(addr.as_deref(), *mode) {
+            // a headless server has no window to show the QR in: this is the one place it is printed
+            Ok(()) if show => {
+                if let (Some(s), Some(p)) = (r.status().addr, r.pairing()) {
+                    println!("REMOTE-WEB listening on {s}\nREMOTE-WEB pairing ({} mode, one use, {}s): {}\n{}", p.mode.name(), p.expires_in_s, p.url, p.qr.join("\n"));
+                }
+            }
+            Ok(()) => {}
+            Err(e) => eprintln!("remote-web: {e}"),
+        }
+    }
+    r
 }
 
 pub(crate) static STOP: AtomicBool = AtomicBool::new(false);
@@ -193,12 +192,6 @@ fn boot_with(sock: Option<PathBuf>, state_file: &Option<PathBuf>, base: Config) 
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&tmp, f)?;
     }
-    #[cfg(feature = "remote-web")]
-    if let Some(o) = remote_web::opts() {
-        if let Err(e) = remote_web::start(m.clone(), o) {
-            eprintln!("remote-web: cannot start: {e}");
-        }
-    }
     Ok((m, sock, token))
 }
 
@@ -221,7 +214,8 @@ fn serve(sock: Option<PathBuf>, state_file: Option<PathBuf>) -> Result<()> {
         libc::signal(libc::SIGTERM, on_term as *const () as usize);
         libc::signal(libc::SIGINT, on_term as *const () as usize);
     }
-    let (_m, sock, _token) = boot(sock, &state_file, true)?;
+    let (m, sock, _token) = boot(sock, &state_file, true)?;
+    let _remote = remote_for(&m, true);
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -338,27 +332,15 @@ fn main() -> Result<()> {
         claude_shim(&raw[2], &raw[3..]);
     }
     let cli = Cli::parse();
-    #[cfg(feature = "remote-web")]
-    if cli.remote_web.is_some() || cli.remote_web_relay.is_some() {
-        let mode = match remote_web::Mode::parse(&cli.remote_web_mode) {
+    if let Some(addr) = &cli.remote_web {
+        let mode = match remote::Mode::parse(&cli.remote_web_mode) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!("--remote-web-mode: {e}");
                 std::process::exit(2);
             }
         };
-        remote_web::set_opts(remote_web::Opts {
-            bind: cli.remote_web.clone().unwrap_or_else(|| "127.0.0.1:0".into()),
-            mode,
-            token_ttl: Duration::from_secs(cli.remote_web_ttl),
-            e2e: !cli.remote_web_plain,
-            relay: cli.remote_web_relay.clone(),
-            host: cli.remote_web_host.clone(),
-        });
-        unsafe {
-            libc::signal(libc::SIGUSR1, remote_web::on_usr1 as *const () as usize);
-            libc::signal(libc::SIGUSR2, remote_web::on_usr2 as *const () as usize);
-        }
+        let _ = REMOTE_FLAG.set((Some(addr.clone()).filter(|a| !a.is_empty()), mode, Duration::from_secs(cli.remote_web_ttl)));
     }
     reap::start_from_env();
     if cli.guard_master {
@@ -385,8 +367,6 @@ fn main() -> Result<()> {
                 daemon(claude, cli.no_auto_update)
             }
         }
-        #[cfg(feature = "remote-web")]
-        Some(Cmd::FakeRelay { listen }) => Ok(remote_web::fake_relay(&listen).map(|_| ())?),
         Some(Cmd::Adopt { fd }) => handoff::adopt_cmd(fd),
         Some(Cmd::Attach { prefix, master_pct, claude }) => attach_cmd(prefix, master_pct, claude, cli.no_auto_update),
         Some(Cmd::Hook { event }) => std::process::exit(hook(event)),
@@ -565,6 +545,7 @@ fn ui(cli: Cli) -> Result<()> {
     let prefix = parse_prefix(&cli.prefix)?;
     let base = child_term_config(&caps, &|k| std::env::var(k).ok());
     let (m, sock, token) = boot_with(None, &cli.state_file, Config { colors: shared_colors(ma_ui::termprobe::probe()), ..base })?;
+    let _remote = remote_for(&m, false);
     let size = ratatui::crossterm::terminal::size().map(|(c, r)| (r.saturating_sub(2).max(5), c)).unwrap_or((24, 80));
     let restarted = restart::take_from_env();
     let restore_ui = restart::take_ui_from_env();

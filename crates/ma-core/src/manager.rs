@@ -342,6 +342,14 @@ impl Manager {
         }
     }
 
+    /// An event for the extra viewers only (the remote page's own state ticker: the attached UI has its own).
+    pub fn broadcast_watchers(&self, v: Value) {
+        let mut w = self.watchers.lock().unwrap();
+        if !w.is_empty() {
+            w.retain(|t| t.send(Frame::Json(v.clone())));
+        }
+    }
+
     /// An extra viewer (the remote web page): every pane's snapshot, then frames until it is cut. The attached UI is not touched.
     pub fn watch(&self, tap: Arc<Tap>) -> Vec<(Snap, Value)> {
         let panes = self.panes.lock().unwrap();
@@ -373,7 +381,7 @@ impl Manager {
             if m.shutdown.load(Ordering::SeqCst) {
                 return;
             }
-            if m.attached() || m.watched() {
+            if m.attached() {
                 let states: Vec<Value> = m.panes().iter().map(|p| p.state()).collect();
                 m.broadcast(json!({"ev": "state", "panes": states}));
             }

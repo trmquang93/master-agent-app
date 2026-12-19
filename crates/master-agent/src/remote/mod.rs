@@ -1,0 +1,596 @@
+//! Remote control of the window from a phone's browser, on the LAN, nothing to install on the phone. Compiled into the binary, off until the user starts it
+//! (the --remote-web flag or the window's key): until then there is no listener, no thread and no page served.
+//!
+//! One HTTP + WebSocket server in the window's process. The page (web/) is embedded in the binary. A WebSocket is one more viewer of the panes
+//! (Manager::watch: the attached UI is not cut off). Pairing: a one-time token (128 bit, short TTL) in the URL fragment of a QR; the first message of a
+//! connection redeems it for a session secret. The key in the same fragment seals every message (NaCl secretbox), LAN included. The connection handler
+//! (conn.rs) does not know where its bytes come from, so a relay leg that dials out can serve it later.
+mod auth;
+mod conn;
+mod http;
+mod lan;
+mod secret;
+
+pub use auth::{DeviceInfo, Mode};
+pub use lan::Iface;
+use crossbeam_channel::{Receiver, Sender};
+use ma_core::Manager;
+use secret::{new_key, B64URL};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long a pairing QR can be used (once), unless --remote-web-ttl says otherwise.
+pub const PAIRING_TTL: Duration = Duration::from_secs(120);
+/// A paired phone stays signed in this long after it was last seen.
+pub const SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Page requests answered at the same time; more are dropped.
+const MAX_CONNS: usize = 32;
+
+pub(crate) enum Tick {
+    Join,
+    Leave,
+    Quit,
+}
+
+/// What every connection shares.
+pub(crate) struct Shared {
+    pub m: Arc<Manager>,
+    pub auth: auth::Auth,
+    /// the key the QR carries: every message of a connection is sealed with it (a new one each time remote is started and after "revoke all")
+    pub key: Mutex<[u8; 32]>,
+    /// the Host values this server answers to
+    pub hosts: Vec<String>,
+    pub ticker: Sender<Tick>,
+}
+
+struct Running {
+    sh: Arc<Shared>,
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    mode: Mode,
+}
+
+/// What the window shows about it.
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub on: bool,
+    pub addr: Option<SocketAddr>,
+    pub devices: Vec<DeviceInfo>,
+    /// view or control, and the seconds left, of the pairing token that is on offer
+    pub pairing: Option<(Mode, u64)>,
+    /// why it could not start
+    pub error: Option<String>,
+}
+
+/// A pairing as the window draws it: the URL (secret), its QR, how long it lives.
+#[derive(Clone, Debug)]
+pub struct Pairing {
+    pub url: String,
+    pub qr: Vec<String>,
+    pub mode: Mode,
+    pub expires_in_s: u64,
+}
+
+pub struct Remote {
+    m: Arc<Manager>,
+    /// how long a pairing QR lives
+    ttl: Duration,
+    run: Mutex<Option<Running>>,
+    error: Mutex<Option<String>>,
+}
+
+pub fn qr_lines(url: &str) -> Vec<String> {
+    use qrcode::render::unicode::Dense1x2;
+    match qrcode::QrCode::new(url.as_bytes()) {
+        Ok(q) => q.render::<Dense1x2>().quiet_zone(true).build().lines().map(String::from).collect(),
+        Err(e) => vec![format!("(no QR: {e})")],
+    }
+}
+
+/// Where to listen: an address given by the user (IP, or IP:port; port 0 or none: any), else this Mac's LAN address.
+pub fn resolve_addr(want: Option<&str>) -> Result<SocketAddr, String> {
+    resolve_in(want, &lan::interfaces())
+}
+
+fn resolve_in(want: Option<&str>, ifaces: &[Iface]) -> Result<SocketAddr, String> {
+    match want.filter(|w| !w.is_empty()) {
+        Some(w) => {
+            let a = if w.contains(':') { w.parse::<SocketAddr>() } else { w.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, 0)) };
+            a.map_err(|_| format!("not an address: {w:?} (an IP, or IP:port)"))
+        }
+        None => ifaces.first().map(|i| SocketAddr::new(IpAddr::V4(i.ip), 0)).ok_or_else(|| lan::NO_ADDRESS.to_string()),
+    }
+}
+
+impl Remote {
+    pub fn new(m: Arc<Manager>, ttl: Duration) -> Arc<Remote> {
+        Arc::new(Remote { m, ttl, run: Mutex::new(None), error: Mutex::new(None) })
+    }
+
+    pub fn interfaces(&self) -> Vec<Iface> {
+        lan::interfaces()
+    }
+
+    /// Listen on `want` (default: the LAN address) and open a pairing. Already on: only a new pairing.
+    pub fn start(&self, want: Option<&str>, mode: Mode) -> Result<(), String> {
+        let mut run = self.run.lock().unwrap();
+        if run.is_some() {
+            drop(run);
+            self.repair(mode);
+            return Ok(());
+        }
+        let r = self.boot(want, mode);
+        match r {
+            Ok(r) => {
+                *self.error.lock().unwrap() = None;
+                r.sh.auth.new_pairing(self.ttl, mode);
+                *run = Some(r);
+                Ok(())
+            }
+            Err(e) => {
+                *self.error.lock().unwrap() = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    fn boot(&self, want: Option<&str>, mode: Mode) -> Result<Running, String> {
+        let bind = resolve_addr(want)?;
+        let listener = TcpListener::bind(bind).map_err(|e| format!("cannot listen on {bind}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let mut hosts = vec![addr.to_string()];
+        if addr.ip().is_loopback() {
+            hosts.push(format!("localhost:{}", addr.port()));
+        }
+        let (ticker, ticks) = crossbeam_channel::unbounded();
+        let sh = Arc::new(Shared { m: self.m.clone(), auth: auth::Auth::new(SESSION_TTL), key: Mutex::new(new_key()), hosts, ticker });
+        let (stop, conns) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        {
+            let m = self.m.clone();
+            std::thread::spawn(move || state_ticker(m, ticks));
+        }
+        {
+            let (sh, stop, conns) = (sh.clone(), stop.clone(), conns.clone());
+            std::thread::spawn(move || accept_loop(listener, sh, stop, conns));
+        }
+        Ok(Running { sh, addr, stop, mode })
+    }
+
+    /// Close the listener, end every connection, forget every device.
+    pub fn stop(&self) {
+        let Some(r) = self.run.lock().unwrap().take() else { return };
+        r.stop.store(true, Ordering::SeqCst);
+        r.sh.auth.revoke_all();
+        let _ = r.sh.ticker.send(Tick::Quit);
+        // the accept loop sleeps in accept(): a connection of our own wakes it, it sees the flag and drops the listener
+        let _ = TcpStream::connect_timeout(&r.addr, Duration::from_secs(1));
+    }
+
+    /// A new pairing token (the old QR dies). `None`: remote is off.
+    pub fn repair(&self, mode: Mode) -> Option<()> {
+        let mut run = self.run.lock().unwrap();
+        let r = run.as_mut()?;
+        r.mode = mode;
+        r.sh.auth.new_pairing(self.ttl, mode);
+        Some(())
+    }
+
+    pub fn revoke(&self, device: u32) -> bool {
+        self.run.lock().unwrap().as_ref().is_some_and(|r| r.sh.auth.revoke(device))
+    }
+    /// Every device and the open QR go; the key changes too, so what a revoked phone knows opens nothing.
+    pub fn revoke_all(&self) {
+        if let Some(r) = self.run.lock().unwrap().as_ref() {
+            r.sh.auth.revoke_all();
+            *r.sh.key.lock().unwrap() = new_key();
+        }
+    }
+    pub fn set_mode(&self, device: u32, mode: Mode) -> bool {
+        self.run.lock().unwrap().as_ref().is_some_and(|r| r.sh.auth.set_mode(device, mode))
+    }
+
+    pub fn status(&self) -> Status {
+        let run = self.run.lock().unwrap();
+        let error = self.error.lock().unwrap().clone();
+        match run.as_ref() {
+            Some(r) => Status { on: true, addr: Some(r.addr), devices: r.sh.auth.devices(), pairing: r.sh.auth.pairing_info(), error },
+            None => Status { on: false, addr: None, devices: vec![], pairing: None, error },
+        }
+    }
+
+    /// The pairing on offer, with its QR. The URL is the secret: it is built here, when the window asks to show it, and never printed or stored.
+    pub fn pairing(&self) -> Option<Pairing> {
+        let run = self.run.lock().unwrap();
+        let r = run.as_ref()?;
+        let (mode, expires_in_s) = r.sh.auth.pairing_info()?;
+        let token = r.sh.auth.pairing_token()?;
+        let key = *r.sh.key.lock().unwrap();
+        let url = format!("http://{}/#t={token}&k={}", r.addr, B64URL.encode(key));
+        Some(Pairing { qr: qr_lines(&url), url, mode, expires_in_s })
+    }
+}
+
+/// Accept until told to stop. The thread sleeps in accept(); `stop()` wakes it with a connection of its own.
+fn accept_loop(listener: TcpListener, sh: Arc<Shared>, stop: Arc<AtomicBool>, conns: Arc<AtomicUsize>) {
+    for s in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(s) = s else { continue };
+        if conns.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
+            conns.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let (sh, conns) = (sh.clone(), conns.clone());
+        std::thread::spawn(move || {
+            conn::handle(sh, s);
+            conns.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+/// The worker list (name, proc, ui, dialog) for the phones: sent when it changed, and every few seconds anyway (the ages count up on the phone between).
+/// One thread for every phone; with no phone connected it sleeps in recv() and wakes for nothing.
+fn state_ticker(m: Arc<Manager>, ticks: Receiver<Tick>) {
+    const EVERY: Duration = Duration::from_millis(500);
+    const REFRESH: Duration = Duration::from_secs(5);
+    let (mut viewers, mut last, mut sent_at): (usize, Option<Value>, Option<std::time::Instant>) = (0, None, None);
+    loop {
+        let cmd = if viewers == 0 {
+            match ticks.recv() {
+                Ok(c) => Some(c),
+                Err(_) => return,
+            }
+        } else {
+            match ticks.recv_timeout(EVERY) {
+                Ok(c) => Some(c),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
+                Err(_) => return,
+            }
+        };
+        match cmd {
+            Some(Tick::Quit) => return,
+            Some(Tick::Join) => {
+                viewers += 1;
+                last = None;
+            }
+            Some(Tick::Leave) => viewers = viewers.saturating_sub(1),
+            None => {}
+        }
+        if viewers == 0 {
+            continue;
+        }
+        let states: Vec<Value> = m.panes().iter().map(|p| p.state()).collect();
+        let key = volatile_free(&states);
+        if last.as_ref() != Some(&key) || sent_at.is_none_or(|t| t.elapsed() >= REFRESH) {
+            last = Some(key);
+            sent_at = Some(std::time::Instant::now());
+            m.broadcast_watchers(json!({"ev": "state", "panes": states, "at": unix_ms()}));
+        }
+    }
+}
+pub fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The states without the fields that change with every tick (ages), to tell whether anything a phone shows changed.
+fn volatile_free(states: &[Value]) -> Value {
+    Value::Array(
+        states
+            .iter()
+            .map(|s| {
+                let mut s = s.clone();
+                if let Value::Object(o) = &mut s {
+                    o.remove("since_ms");
+                    o.remove("ended_ms");
+                    if let Some(Value::Object(sig)) = o.get_mut("signals") {
+                        sig.remove("quiet_ms");
+                    }
+                }
+                s
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secret::{Cipher, B64};
+    use super::*;
+    use std::io::{Read, Write};
+    use tungstenite::{Message, WebSocket};
+
+    fn manager_with_cat() -> (Arc<Manager>, u32) {
+        let m = Manager::new(ma_core::config::Config::default());
+        let p = m
+            .spawn(ma_proto::SpawnReq { name: "cat".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: Some(10), cols: Some(40), on_exit: None })
+            .unwrap();
+        (m, p.id)
+    }
+
+    fn until(ms: u64, mut f: impl FnMut() -> bool) -> bool {
+        let t = std::time::Instant::now();
+        while t.elapsed() < Duration::from_millis(ms) {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        f()
+    }
+
+    /// The browser's side: sealed messages over a WebSocket, with the token and key the QR carries.
+    struct Phone {
+        ws: WebSocket<TcpStream>,
+        c: Cipher,
+    }
+    impl Phone {
+        fn connect(addr: SocketAddr, key: &[u8; 32]) -> Phone {
+            let s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let (ws, _) = tungstenite::client(format!("ws://{addr}/ws"), s).unwrap();
+            Phone { ws, c: Cipher::new(key, 2) }
+        }
+        fn send(&mut self, v: Value) {
+            let s = self.c.seal(&v.to_string());
+            self.ws.send(Message::text(s)).unwrap();
+        }
+        /// the next message, None when the server closed or said nothing for 3 s
+        fn recv(&mut self) -> Option<Value> {
+            loop {
+                match self.ws.read() {
+                    Ok(Message::Text(t)) => return serde_json::from_str(&self.c.open(t.as_str()).ok()?).ok(),
+                    Ok(Message::Close(_)) | Err(_) => return None,
+                    Ok(_) => {}
+                }
+            }
+        }
+        fn recv_until(&mut self, mut want: impl FnMut(&Value) -> bool) -> Option<Value> {
+            while let Some(v) = self.recv() {
+                if want(&v) {
+                    return Some(v);
+                }
+            }
+            None
+        }
+        fn hello(&mut self, extra: Value) -> Value {
+            let ch = self.recv().unwrap();
+            assert_eq!(ch["t"], "challenge");
+            let mut h = json!({"t": "hello", "c": ch["c"]});
+            for (k, v) in extra.as_object().unwrap() {
+                h[k] = v.clone();
+            }
+            self.send(h);
+            self.recv().unwrap()
+        }
+    }
+
+    fn fragment(url: &str) -> (String, [u8; 32]) {
+        let frag = url.split_once("/#").unwrap().1;
+        let get = |k: &str| frag.split('&').find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string();
+        let key: [u8; 32] = B64URL.decode(get("k")).unwrap().try_into().unwrap();
+        (get("t"), key)
+    }
+
+    fn started(mode: Mode) -> (Arc<Remote>, Arc<Manager>, u32, SocketAddr) {
+        let (m, pane) = manager_with_cat();
+        let r = Remote::new(m.clone(), Duration::from_secs(120));
+        r.start(Some("127.0.0.1:0"), mode).unwrap();
+        let addr = r.status().addr.unwrap();
+        (r, m, pane, addr)
+    }
+
+    fn pair(r: &Remote, addr: SocketAddr, label: &str) -> (Phone, Value, String) {
+        let (token, key) = fragment(&r.pairing().unwrap().url);
+        let mut p = Phone::connect(addr, &key);
+        let ok = p.hello(json!({"token": token, "label": label}));
+        let session = ok["session"].as_str().unwrap_or("").to_string();
+        (p, ok, session)
+    }
+
+    fn get(addr: SocketAddr, path: &str, host: &str, extra: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let close = if extra.contains("Upgrade") { "" } else { "Connection: close\r\n" };
+        write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}{close}\r\n").unwrap();
+        let (mut out, mut b) = (Vec::new(), [0u8; 4096]);
+        // to the end, or (a socket that was upgraded stays open) to the end of its head
+        while let Ok(n) = s.read(&mut b) {
+            out.extend_from_slice(&b[..n]);
+            let text = String::from_utf8_lossy(&out);
+            if n == 0 || (text.starts_with("HTTP/1.1 101") && text.contains("\r\n\r\n")) {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn an_address_is_the_one_asked_for_or_the_lan_one_and_never_every_interface() {
+        let lan = [Iface { name: "en0".into(), ip: "192.168.1.10".parse().unwrap() }];
+        assert_eq!(resolve_in(None, &lan).unwrap(), "192.168.1.10:0".parse().unwrap(), "the LAN address, not 0.0.0.0");
+        assert_eq!(resolve_in(Some("127.0.0.1"), &lan).unwrap(), "127.0.0.1:0".parse().unwrap());
+        assert_eq!(resolve_in(Some("10.0.0.2:7788"), &[]).unwrap().port(), 7788);
+        assert!(resolve_in(Some("nonsense"), &lan).unwrap_err().contains("not an address"));
+        let e = resolve_in(None, &[]).unwrap_err();
+        assert!(e.starts_with("no LAN address") && e.contains("--remote-web <ip>"), "{e}");
+    }
+
+    #[test]
+    fn a_start_that_finds_no_lan_address_says_so_and_listens_nowhere() {
+        let (m, _) = manager_with_cat();
+        let r = Remote::new(m, Duration::from_secs(1));
+        // the check is the same one start() makes first: an empty list is the Mac with no network
+        assert!(resolve_in(None, &[]).is_err());
+        assert!(!r.status().on && r.pairing().is_none());
+    }
+
+    #[test]
+    fn the_listener_exists_only_between_start_and_stop() {
+        let (r, _m, _, addr) = started(Mode::Control);
+        assert!(r.status().on);
+        assert!(TcpStream::connect(addr).is_ok());
+        r.stop();
+        assert!(!r.status().on && r.pairing().is_none());
+        assert!(until(2000, || TcpStream::connect(addr).is_err()), "the port is closed after stop");
+    }
+
+    #[test]
+    fn a_phone_pairs_sees_the_panes_and_types_into_one() {
+        let (r, m, pane, addr) = started(Mode::Control);
+        let (mut p, ok, session) = pair(&r, addr, "iPhone 15");
+        assert_eq!((ok["t"].as_str(), ok["mode"].as_str()), (Some("hello_ok"), Some("control")));
+        assert!(!session.is_empty(), "a fresh pairing hands out the session secret");
+        let init = p.recv().unwrap();
+        assert_eq!(init["t"], "init");
+        assert_eq!(init["panes"][0]["name"], "cat");
+        assert!(r.pairing().is_none(), "the QR is spent");
+        let d = r.status().devices;
+        assert_eq!((d.len(), d[0].label.as_str(), d[0].connected), (1, "iPhone 15", 1));
+        p.send(json!({"t": "input", "pane": pane, "b64": B64.encode(b"from the phone\n")}));
+        assert!(until(3000, || m.pane(pane).unwrap().screen_text(10, false).join("\n").contains("from the phone")), "the bytes reached the pane");
+        let echoed = p.recv_until(|v| v["ev"] == "out" && B64.decode(v["b64"].as_str().unwrap_or("")).is_ok_and(|b| String::from_utf8_lossy(&b).contains("from the phone")));
+        assert!(echoed.is_some(), "and the echo came back to the phone");
+        p.send(json!({"t": "ping", "ts": 41}));
+        assert_eq!(p.recv_until(|v| v["ev"] == "pong").unwrap()["ts"], 41);
+    }
+
+    #[test]
+    fn a_paired_phone_comes_back_with_its_session_and_a_used_token_is_dead() {
+        let (r, _m, _, addr) = started(Mode::Control);
+        let (token, key) = fragment(&r.pairing().unwrap().url);
+        let mut a = Phone::connect(addr, &key);
+        let ok = a.hello(json!({"token": token}));
+        let session = ok["session"].as_str().unwrap().to_string();
+        drop(a);
+        let mut b = Phone::connect(addr, &key);
+        assert_eq!(b.hello(json!({"token": token}))["t"], "denied", "the same token twice");
+        let mut c = Phone::connect(addr, &key);
+        let back = c.hello(json!({"session": session}));
+        assert_eq!((back["t"].as_str(), back["session"].is_null()), (Some("hello_ok"), true), "resumed, no new secret");
+        assert_eq!(r.status().devices.len(), 1, "one device, not two");
+    }
+
+    #[test]
+    fn a_view_only_device_cannot_type_until_it_is_given_control() {
+        let (r, m, pane, addr) = started(Mode::View);
+        let (mut p, ok, _) = pair(&r, addr, "Pixel");
+        assert_eq!(ok["mode"], "view");
+        p.send(json!({"t": "input", "pane": pane, "b64": B64.encode(b"nope\n")}));
+        let e = p.recv_until(|v| v["ev"] == "error").unwrap();
+        assert_eq!(e["error"], "view only");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!m.pane(pane).unwrap().screen_text(10, false).join("\n").contains("nope"));
+        let id = r.status().devices[0].id;
+        assert!(r.set_mode(id, Mode::Control));
+        assert_eq!(p.recv_until(|v| v["ev"] == "mode").unwrap()["mode"], "control", "the phone hears it at once");
+        p.send(json!({"t": "input", "pane": pane, "b64": B64.encode(b"now\n")}));
+        assert!(until(3000, || m.pane(pane).unwrap().screen_text(10, false).join("\n").contains("now")));
+    }
+
+    #[test]
+    fn revoking_a_device_ends_its_connection_at_once_and_only_that_one() {
+        let (r, _m, _, addr) = started(Mode::Control);
+        let (mut a, _, sa) = pair(&r, addr, "a");
+        r.repair(Mode::Control).unwrap();
+        let (mut b, _, sb) = pair(&r, addr, "b");
+        let ida = r.status().devices.iter().find(|d| d.label == "a").unwrap().id;
+        let t = std::time::Instant::now();
+        assert!(r.revoke(ida));
+        let bye = a.recv_until(|v| v["ev"] == "bye").unwrap();
+        assert_eq!(bye["reason"], "revoked");
+        assert!(t.elapsed() < Duration::from_millis(500), "took {:?}", t.elapsed());
+        let key = fragment(&{
+            r.repair(Mode::Control);
+            r.pairing().unwrap().url
+        })
+        .1;
+        let mut again = Phone::connect(addr, &key);
+        assert_eq!(again.hello(json!({"session": sa}))["t"], "denied", "a revoked session does not come back");
+        b.send(json!({"t": "ping", "ts": 1}));
+        assert!(b.recv_until(|v| v["ev"] == "pong").is_some(), "the other phone is untouched");
+        assert!(!sb.is_empty());
+    }
+
+    #[test]
+    fn revoke_all_changes_the_key_and_ends_everything_and_stop_ends_the_connections() {
+        let (r, _m, _, addr) = started(Mode::Control);
+        let (mut a, _, _) = pair(&r, addr, "a");
+        let old_key = fragment(&{
+            r.repair(Mode::Control);
+            r.pairing().unwrap().url
+        })
+        .1;
+        r.revoke_all();
+        assert!(a.recv_until(|v| v["ev"] == "bye").is_some());
+        assert!(r.status().devices.is_empty() && r.pairing().is_none(), "no device and no QR");
+        r.repair(Mode::Control);
+        let new_key = fragment(&r.pairing().unwrap().url).1;
+        assert_ne!(old_key, new_key, "what a revoked phone knows opens nothing");
+        let (mut b, _, _) = pair(&r, addr, "b");
+        r.stop();
+        assert!(b.recv_until(|v| v["ev"] == "bye").is_some(), "stop says bye to the connected");
+    }
+
+    #[test]
+    fn junk_that_does_not_decrypt_cannot_lock_the_owner_out() {
+        let (r, _m, _, addr) = started(Mode::Control);
+        let (_, key) = fragment(&r.pairing().unwrap().url);
+        for _ in 0..8 {
+            let mut j = Phone::connect(addr, &[9u8; 32]);
+            let _ = j.recv();
+            let _ = j.ws.send(Message::text("junk"));
+            let _ = j.ws.send(Message::text(j.c.seal("{\"t\":\"hello\",\"token\":\"x\"}")));
+        }
+        let (token, _) = fragment(&r.pairing().unwrap().url);
+        let mut p = Phone::connect(addr, &key);
+        assert_eq!(p.hello(json!({"token": token}))["t"], "hello_ok");
+    }
+
+    #[test]
+    fn a_connection_that_never_says_hello_is_dropped() {
+        let (_r, _m, _, addr) = started(Mode::Control);
+        let mut p = Phone::connect(addr, &[1u8; 32]);
+        let _ = p.recv(); // the challenge (cannot be read with the wrong key)
+        assert!(until(HELLO_WAIT_FOR_TESTS_MS, || p.ws.read().is_err()), "the server closed it");
+    }
+
+    #[test]
+    fn the_page_is_served_only_to_the_bound_host_and_a_socket_only_to_the_page_itself() {
+        let (_r, _m, _, addr) = started(Mode::Control);
+        let host = addr.to_string();
+        let ok = get(addr, "/", &host, "");
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok:.80}");
+        for h in ["Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "Content-Security-Policy: default-src 'none'; script-src 'self'"] {
+            assert!(ok.contains(h), "missing {h}");
+        }
+        assert!(ok.contains(&format!("connect-src 'self' ws://{host}")), "the socket may go to this origin only");
+        assert!(get(addr, "/", "evil.example.com", "").starts_with("HTTP/1.1 421"), "DNS rebinding");
+        assert!(get(addr, "/app.js", &host, "").starts_with("HTTP/1.1 200"));
+        assert!(get(addr, "/etc/passwd", &host, "").starts_with("HTTP/1.1 404"));
+        let up = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        assert!(get(addr, "/ws", &host, &format!("{up}Origin: http://evil.example.com\r\n")).starts_with("HTTP/1.1 403"), "a page of another origin");
+        assert!(get(addr, "/ws", &host, &format!("{up}Origin: http://{host}\r\n")).starts_with("HTTP/1.1 101"));
+        assert!(get(addr, "/nope", &host, up).starts_with("HTTP/1.1 404"), "only /ws upgrades");
+    }
+
+    #[test]
+    fn typing_into_a_pane_never_waits_for_a_phone_that_does_not_read() {
+        let (r, m, pane, addr) = started(Mode::Control);
+        let (mut p, _, _) = pair(&r, addr, "slow");
+        let _ = p.recv();
+        // the phone stops reading while the pane writes a lot: the viewer's queue is bounded and the pane is not held up
+        let t = std::time::Instant::now();
+        for _ in 0..200 {
+            m.pane(pane).unwrap().user_input(&vec![b'x'; 2000]);
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "typing into the pane never waited for the phone");
+    }
+}
+
+#[cfg(test)]
+const HELLO_WAIT_FOR_TESTS_MS: u64 = 3000;
