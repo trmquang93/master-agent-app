@@ -1,0 +1,27 @@
+import fs from 'node:fs'; import { spawn } from 'node:child_process';
+const [REPO, BIN, EV] = process.argv.slice(2);
+const out = EV + '/tui-pty-output.bin';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const host = spawn('python3', [REPO + '/scripts/spike-remote-web/tui_host.py', BIN, REPO, out, '25']);
+let url = null;
+for (let i = 0; i < 100 && !url; i++) { await sleep(200); try { const t = fs.readFileSync(out, 'latin1'); const m = t.match(/REMOTE-WEB pairing[^:]*: (http\S+)/); if (m) url = m[1]; } catch {} }
+const lines = [];
+const check = (n, ok, x = '') => { lines.push((ok ? 'PASS ' : 'FAIL ') + n + (x ? '  [' + x + ']' : '')); };
+check('the standalone TUI (real window in a PTY) prints the pairing URL/QR at start', !!url, url);
+const port = +new URL(url).port; const token = new URLSearchParams(new URL(url).hash.slice(1)).get('t');
+const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws'); const msgs = [];
+ws.onmessage = (e) => msgs.push(JSON.parse(e.data));
+const wait = async (p, ms = 6000) => { for (let t = 0; t < ms; t += 50) { const m = msgs.find(p); if (m) return m; await sleep(50); } return null; };
+const ch = await wait((m) => m.t === 'challenge'); ws.send(JSON.stringify({ t: 'hello', c: ch.c, token }));
+const ok = await wait((m) => m.t === 'hello_ok'); const init = await wait((m) => m.t === 'init');
+check('web client pairs with the TUI process', !!ok);
+check('init shows the TUI master pane (the fake claude screen) with its snapshot', init && init.panes.length >= 1 && Buffer.from(init.panes[0].snap, 'base64').toString().includes('Claude Code'), init && init.panes.map((p) => p.name + ' ' + p.rows + 'x' + p.cols).join(','));
+check('the master id is in init', init && init.master >= 1, init && 'master=' + init.master);
+ws.send(JSON.stringify({ t: 'input', pane: init.panes[0].pane, b64: Buffer.from('from-phone-into-tui').toString('base64') }));
+await sleep(1500);
+const tuiText = fs.readFileSync(out, 'latin1').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+check('keystrokes from the phone show up in the real TUI window (its PTY output, escapes stripped)', tuiText.includes('from-phone-into-tui'), 'TUI drew ' + tuiText.length + ' chars');
+const echo = await wait((m) => m.ev === 'out' && Buffer.from(m.b64, 'base64').toString().includes('from-phone-into-tui'));
+check('and echo back to the phone', !!echo);
+fs.writeFileSync(EV + '/tui-mode-output.txt', lines.join('\n') + '\n'); console.log(lines.join('\n'));
+ws.close(); host.kill('SIGTERM'); await sleep(300); process.exit(lines.some((l) => l.startsWith('FAIL')) ? 1 : 0);

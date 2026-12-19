@@ -67,6 +67,8 @@ pub struct Pane {
     ctl: Mutex<Option<Box<dyn PtyCtl>>>,
     /// daemon side: the attached UI's queue (lock order: st, then tap)
     tap: Mutex<Option<Arc<Tap>>>,
+    /// daemon side: extra read-mostly viewers (the remote web page); any number, none of them cuts the attached UI off (lock order: st, tap, watchers)
+    watchers: Mutex<Vec<Arc<Tap>>>,
     /// UI side: this pane lives in a daemon; keys and resizes go there, the screen is fed from its stream
     remote: Option<Arc<dyn Remote>>,
     /// the daemon's last state() and when it arrived (its ages are counted on from there)
@@ -150,6 +152,7 @@ impl Pane {
             writer: Mutex::new(None),
             ctl: Mutex::new(None),
             tap: Mutex::new(tap),
+            watchers: Mutex::new(vec![]),
             remote,
             cached: Mutex::new((json!({}), Instant::now())),
             mcp: AtomicBool::new(false),
@@ -178,6 +181,30 @@ impl Pane {
 
     pub fn untap(&self) {
         *self.tap.lock().unwrap() = None;
+    }
+
+    /// Like [attach], but an extra viewer: the attached UI keeps its tap. Snapshot and registration happen under the screen lock.
+    pub fn watch(&self, tap: Arc<Tap>) -> Snap {
+        let mut st = self.st.lock().unwrap();
+        let (rows, cols) = st.screen.size();
+        let mut ansi = st.screen.scrollback_ansi();
+        ansi.extend(st.screen.state_ansi());
+        ansi.extend_from_slice(&st.partial);
+        let info = json!({"pane": self.id, "name": self.name, "argv": st.spec.argv, "rows": rows, "cols": cols});
+        self.watchers.lock().unwrap().push(tap);
+        Snap { info, ansi }
+    }
+
+    pub fn unwatch(&self, tap: &Arc<Tap>) {
+        self.watchers.lock().unwrap().retain(|t| !Arc::ptr_eq(t, tap));
+    }
+
+    /// Send one frame to every watcher; a watcher that is gone or too slow is dropped (it re-attaches and gets a fresh snapshot).
+    fn watch_send(&self, mk: impl Fn() -> Frame) {
+        let mut w = self.watchers.lock().unwrap();
+        if !w.is_empty() {
+            w.retain(|t| t.send(mk()));
+        }
     }
 
     // ---- handoff to another process -----------------------------------------------------------------------------
@@ -361,6 +388,7 @@ impl Pane {
         if let Some(t) = self.tap.lock().unwrap().as_ref() {
             t.send(Frame::Json(json!({"ev": "reset", "pane": self.id, "rows": rows, "cols": cols})));
         }
+        self.watch_send(|| Frame::Json(json!({"ev": "reset", "pane": self.id, "rows": rows, "cols": cols})));
         *self.writer.lock().unwrap() = Some(sp.writer);
         *self.ctl.lock().unwrap() = Some(sp.ctl);
         {
@@ -440,6 +468,7 @@ impl Pane {
                     *tap = None;
                 }
             }
+            self.watch_send(|| Frame::Out(self.id, data.to_vec()));
         }
         for r in replies {
             self.write_internal(&r);
@@ -465,6 +494,7 @@ impl Pane {
         if let Some(t) = self.tap.lock().unwrap().as_ref() {
             t.send(Frame::Json(json!({"ev": "exit", "pane": self.id, "status": status})));
         }
+        self.watch_send(|| Frame::Json(json!({"ev": "exit", "pane": self.id, "status": status})));
         let _ = self.tx.try_send(UiEvent::Exit(self.id));
         let _ = self.tx.try_send(UiEvent::Dirty(self.id));
         if let (Some(argv), false) = (on_exit, stopped) {

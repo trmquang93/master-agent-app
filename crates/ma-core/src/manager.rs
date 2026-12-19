@@ -46,6 +46,8 @@ pub struct Manager {
     pub layout: Mutex<Option<LayoutFn>>,
     /// daemon: the attached UI's queue
     attach: Mutex<Option<Arc<Tap>>>,
+    /// extra viewers (the remote web page), next to the attached UI
+    watchers: Mutex<Vec<Arc<Tap>>>,
     /// daemon: layout requests waiting for the attached UI's answer
     pending_layout: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
     next_rid: AtomicU64,
@@ -127,6 +129,7 @@ impl Manager {
             sent: Mutex::new(HashMap::new()),
             layout: Mutex::new(None),
             attach: Mutex::new(None),
+            watchers: Mutex::new(vec![]),
             pending_layout: Mutex::new(HashMap::new()),
             next_rid: AtomicU64::new(1),
             master: AtomicU32::new(0),
@@ -328,9 +331,34 @@ impl Manager {
     }
 
     pub fn broadcast(&self, v: Value) {
+        {
+            let mut w = self.watchers.lock().unwrap();
+            if !w.is_empty() {
+                w.retain(|t| t.send(Frame::Json(v.clone())));
+            }
+        }
         if let Some(t) = self.attach.lock().unwrap().clone() {
             t.send(Frame::Json(v));
         }
+    }
+
+    /// An extra viewer (the remote web page): every pane's snapshot, then frames until it is cut. The attached UI is not touched.
+    pub fn watch(&self, tap: Arc<Tap>) -> Vec<(Snap, Value)> {
+        let panes = self.panes.lock().unwrap();
+        self.watchers.lock().unwrap().push(tap.clone());
+        panes.values().map(|p| (p.watch(tap.clone()), p.state())).collect()
+    }
+
+    pub fn unwatch(&self, tap: &Arc<Tap>) {
+        let panes = self.panes.lock().unwrap();
+        self.watchers.lock().unwrap().retain(|t| !Arc::ptr_eq(t, tap));
+        for p in panes.values() {
+            p.unwatch(tap);
+        }
+    }
+
+    pub fn watched(&self) -> bool {
+        !self.watchers.lock().unwrap().is_empty()
     }
 
     pub fn attached(&self) -> bool {
@@ -345,7 +373,7 @@ impl Manager {
             if m.shutdown.load(Ordering::SeqCst) {
                 return;
             }
-            if m.attached() {
+            if m.attached() || m.watched() {
                 let states: Vec<Value> = m.panes().iter().map(|p| p.state()).collect();
                 m.broadcast(json!({"ev": "state", "panes": states}));
             }
@@ -497,6 +525,14 @@ impl Manager {
         let mut panes = self.panes.lock().unwrap();
         let tap = self.attach.lock().unwrap().clone();
         let pane = Pane::new(id, spec, self.cfg.clone(), self.tx.clone(), tap)?;
+        // the extra viewers get the pane's snapshot with its "added", taken as they are registered: no byte lost or doubled
+        for w in self.watchers.lock().unwrap().iter() {
+            let snap = pane.watch(w.clone());
+            let mut i = snap.info;
+            i["ev"] = "added".into();
+            i["snap"] = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &snap.ansi).into();
+            w.send(Frame::Json(i));
+        }
         panes.insert(id, pane.clone());
         drop(panes);
         let _ = self.tx.try_send(UiEvent::Added(id));

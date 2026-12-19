@@ -6,6 +6,8 @@ mod restart;
 mod restore;
 mod resume;
 mod update;
+#[cfg(feature = "remote-web")]
+mod remote_web;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -41,6 +43,30 @@ struct Cli {
     /// no update check, download or install in this run (the same as MASTER_AGENT_NO_UPDATE=1)
     #[arg(long, global = true)]
     no_auto_update: bool,
+    /// SPIKE: serve this window to a phone's browser (HTTP + WebSocket) at BIND, e.g. 0.0.0.0:7788 (port 0: any), and print a one-time pairing QR. Off unless given.
+    #[cfg(feature = "remote-web")]
+    #[arg(long, global = true, value_name = "BIND", env = "MASTER_AGENT_REMOTE_WEB")]
+    remote_web: Option<String>,
+    /// SPIKE: view (the page cannot type) or control
+    #[cfg(feature = "remote-web")]
+    #[arg(long, global = true, default_value = "control")]
+    remote_web_mode: String,
+    /// SPIKE: seconds the pairing token lives
+    #[cfg(feature = "remote-web")]
+    #[arg(long, global = true, default_value_t = 120)]
+    remote_web_ttl: u64,
+    /// SPIKE: seal every message with a key only the QR carries
+    #[cfg(feature = "remote-web")]
+    #[arg(long, global = true)]
+    remote_web_e2e: bool,
+    /// SPIKE: dial out to this relay (ws://host:port) instead of listening; the relay sees ciphertext only
+    #[cfg(feature = "remote-web")]
+    #[arg(long, global = true, value_name = "URL")]
+    remote_web_relay: Option<String>,
+    /// SPIKE: the host the QR shows (default: this Mac's LAN address)
+    #[cfg(feature = "remote-web")]
+    #[arg(long, global = true)]
+    remote_web_host: Option<String>,
     /// the master pane's command (default: the home screen, where you pick a saved start command); everything after --
     #[arg(last = true)]
     claude: Vec<String>,
@@ -96,6 +122,13 @@ enum Cmd {
     Home {
         #[arg(long)]
         out: PathBuf,
+    },
+    /// SPIKE: a local stand-in for the relay (pairs a window's outgoing leg with a browser, forwards text frames, serves the page)
+    #[cfg(feature = "remote-web")]
+    #[command(hide = true)]
+    FakeRelay {
+        #[arg(long, default_value = "127.0.0.1:0")]
+        listen: String,
     },
     /// Run by claude's hooks: forward the event (stdin JSON) to the pane's master-agent; never fails
     Hook { event: String },
@@ -158,6 +191,12 @@ fn boot_with(sock: Option<PathBuf>, state_file: &Option<PathBuf>, base: Config) 
         std::fs::write(&tmp, json!({"sock": sock, "token": token, "pid": std::process::id()}).to_string())?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&tmp, f)?;
+    }
+    #[cfg(feature = "remote-web")]
+    if let Some(o) = remote_web::opts() {
+        if let Err(e) = remote_web::start(m.clone(), o) {
+            eprintln!("remote-web: cannot start: {e}");
+        }
     }
     Ok((m, sock, token))
 }
@@ -298,6 +337,28 @@ fn main() -> Result<()> {
         claude_shim(&raw[2], &raw[3..]);
     }
     let cli = Cli::parse();
+    #[cfg(feature = "remote-web")]
+    if cli.remote_web.is_some() || cli.remote_web_relay.is_some() {
+        let mode = match remote_web::Mode::parse(&cli.remote_web_mode) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("--remote-web-mode: {e}");
+                std::process::exit(2);
+            }
+        };
+        remote_web::set_opts(remote_web::Opts {
+            bind: cli.remote_web.clone().unwrap_or_else(|| "127.0.0.1:0".into()),
+            mode,
+            token_ttl: Duration::from_secs(cli.remote_web_ttl),
+            e2e: cli.remote_web_e2e,
+            relay: cli.remote_web_relay.clone(),
+            host: cli.remote_web_host.clone(),
+        });
+        unsafe {
+            libc::signal(libc::SIGUSR1, remote_web::on_usr1 as *const () as usize);
+            libc::signal(libc::SIGUSR2, remote_web::on_usr2 as *const () as usize);
+        }
+    }
     reap::start_from_env();
     if cli.guard_master {
         // the shim and spawn_master read the variable, and the daemon and the master pane inherit it
@@ -323,6 +384,8 @@ fn main() -> Result<()> {
                 daemon(claude, cli.no_auto_update)
             }
         }
+        #[cfg(feature = "remote-web")]
+        Some(Cmd::FakeRelay { listen }) => Ok(remote_web::fake_relay(&listen).map(|_| ())?),
         Some(Cmd::Adopt { fd }) => handoff::adopt_cmd(fd),
         Some(Cmd::Attach { prefix, master_pct, claude }) => attach_cmd(prefix, master_pct, claude, cli.no_auto_update),
         Some(Cmd::Hook { event }) => std::process::exit(hook(event)),
