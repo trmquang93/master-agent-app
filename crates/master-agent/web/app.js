@@ -362,7 +362,10 @@
   const feedAt = new Map();
   function askFeed(id) {
     const f = S.feed.get(id) || { items: [], offset: null, state: 'loading', gen: -1, more: false };
-    f.gen = S.feedGen; f.asked = performance.now(); S.feed.set(id, f);
+    // another session file (a /clear, a resume, a restart): its records are not a continuation of what the phone has
+    const src = S.panes.get(id)?.state.transcript || '';
+    if (f.src !== undefined && f.src !== src) { f.items = []; f.offset = null; f.more = false; }
+    f.src = src; f.gen = S.feedGen; f.asked = performance.now(); S.feed.set(id, f);
     tx(f.offset == null ? { t: 'feed', pane: id } : { t: 'feed', pane: id, after: f.offset });
   }
   // the pane printed or changed state: ask what the transcript has added, at most about once a second (a worker with no transcript, every 3 s)

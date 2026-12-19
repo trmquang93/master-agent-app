@@ -137,6 +137,16 @@ async function tour(cfg) {
   await page.evaluate(() => __ma.render());
   check(cfg + ' an opened tool call stays open when the chat redraws', await page.$eval('#chat details.tool', (d) => d.open));
   check(cfg + ' the chat is at its newest line', await page.$eval('#chat', (e) => e.scrollHeight - e.scrollTop - e.clientHeight < 60));
+  // a new session file for the same worker (/clear, resume, restart): longer than the offset the phone holds, and the chat shows only the new one
+  const t2 = path.join(ma.dir, 'chat2.jsonl');
+  fs.writeFileSync(t2, Array.from({ length: 40 }, (_, i) => JSON.stringify({ type: 'user', message: { content: i === 39 ? 'second session prompt' : 'earlier prompt ' + i } })).join('\n') + '\n');
+  const old = await page.evaluate((i) => __ma.feed.get(i).offset, ids.chat);
+  check(cfg + ' the new session file is longer than the offset the phone holds (the case that used to mix the files)', fs.statSync(t2).size > old, fs.statSync(t2).size + ' > ' + old);
+  ma.ctl({ op: 'hook', pane: ids.chat, event: 'SessionStart', payload: { session_id: 'chat-2', transcript_path: t2 } });
+  await page.waitForFunction(() => /second session prompt/.test(document.querySelector('#chat').textContent), null, { timeout: 8000 });
+  const chat2 = await page.textContent('#chat');
+  check(cfg + ' after a new session file the chat shows that session from its start and none of the old one', /earlier prompt 0/.test(chat2) && !/List the source files/.test(chat2) && !/Let me look at the folder/.test(chat2), chat2.slice(0, 120));
+  await shot('worker-chat-new-session');
   // 5. busy worker: compose is off, Esc is the hot key
   await go('#w/' + ids.busy);
   await page.waitForSelector('#w-msg[disabled]');
@@ -159,7 +169,6 @@ async function tour(cfg) {
   await shot('dialog-fallback-keys');
   await page.evaluate(() => { for (const p of __ma.panes.values()) p.at = performance.now(); });
   await go('#home'); await go('#d/' + ids.trust);
-  await page.waitForFunction((i) => (__ma.panes.get(i).state.dialog_options || []).length === 2 || true, ids.trust);
   await page.evaluate((i) => { const p = __ma.panes.get(i); p.state = { ...p.state, dialog_options: [{ n: null, text: 'No, exit', cursor: true }, { n: null, text: 'Yes, I trust this folder', cursor: false }] }; __ma.render(); }, ids.trust);
   await page.click('.answer .opt[data-choice="1"]');
   const trustGone = await until(async () => (await state(ids.trust)) !== 'trust', 6000);

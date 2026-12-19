@@ -148,8 +148,9 @@ check('GET / serves the page (200); an unknown path is 404', (await rawGet(A.por
   await c.wait((m) => m.t === 'init');
   c.send({ t: 'input', pane: p, b64: Buffer.from('should-not-appear').toString('base64') });
   c.send({ t: 'answer', pane: p, title: 'x', choice: 0, text: 'x' });
-  const e = await c.wait((m) => m.ev === 'error'); await sleep(400);
-  check('view mode: input and answer are refused by the server and never reach the pane', r.mode === 'view' && e && /view only/.test(e.error) && !/should-not-appear/.test(screen(B, p)));
+  await c.wait((m) => m.ev === 'error'); await sleep(400);
+  const errs = c.msgs.filter((m) => m.ev === 'error');
+  check('view mode: input and answer are both refused by the server and never reach the pane', r.mode === 'view' && errs.length === 2 && errs.every((e) => /view only/.test(e.error)) && !/should-not-appear/.test(screen(B, p)), errs.map((e) => e.for).join(','));
   c.send({ t: 'feed', pane: p }); check('view mode may still read the feed', !!(await c.wait((m) => m.ev === 'feed')));
   c.send({ t: 'me', mode: 'control' }); await sleep(300);
   c.send({ t: 'input', pane: p, b64: Buffer.from('still-not').toString('base64') }); await sleep(400);
