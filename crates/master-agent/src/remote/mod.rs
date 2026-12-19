@@ -7,6 +7,7 @@
 //! (conn.rs) does not know where its bytes come from, so a relay leg that dials out can serve it later.
 mod auth;
 mod conn;
+mod feed;
 mod http;
 mod lan;
 mod secret;
@@ -550,6 +551,41 @@ mod tests {
         p.send(json!({"t": "answer", "pane": pane, "title": title, "choice": 1, "text": "Yes, but another question"}));
         let a = p.recv_until(|v| v["ev"] == "answered").unwrap();
         assert_eq!((a["ok"].as_bool(), a["code"].as_str()), (Some(false), Some("dialog")), "a button of another screen types nothing");
+    }
+
+    #[test]
+    fn a_phone_reads_the_chat_of_a_worker_from_its_transcript_and_only_what_is_new() {
+        let (r, m, pane, addr) = started(Mode::View); // reading is allowed to a view-only phone
+        let dir = std::env::temp_dir().join(format!("ma-chat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let (mut p, _, _) = pair(&r, addr, "x");
+        // no transcript known yet: the page falls back to the screen
+        p.send(json!({"t": "feed", "pane": pane}));
+        assert_eq!(p.recv_until(|v| v["ev"] == "feed").unwrap()["none"], true);
+        m.pane(pane).unwrap().on_hook("SessionStart", &json!({"session_id": "s", "transcript_path": path.to_str().unwrap()}));
+        p.send(json!({"t": "feed", "pane": pane}));
+        assert_eq!(p.recv_until(|v| v["ev"] == "feed").unwrap()["none"], true, "a path with no file yet");
+        std::fs::write(&path, concat!(
+            r#"{"type":"user","message":{"content":"fix the build"}}"#, "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"On it."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]}}"#, "\n",
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"error: TOKEN=abcdef123456 not found"}]}}"#, "\n",
+        )).unwrap();
+        p.send(json!({"t": "feed", "pane": pane}));
+        let f = p.recv_until(|v| v["ev"] == "feed").unwrap();
+        let kinds: Vec<&str> = f["items"].as_array().unwrap().iter().map(|i| i["k"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["user", "assistant", "tool", "result"]);
+        assert_eq!(f["reset"], true);
+        assert!(!f["items"][3]["text"].as_str().unwrap().contains("abcdef123456"), "redacted on the way out");
+        let offset = f["offset"].as_u64().unwrap();
+        // up to date: no answer; then one more answer arrives as the only item
+        p.send(json!({"t": "feed", "pane": pane, "after": offset}));
+        use std::io::Write;
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), r#"{{"type":"assistant","message":{{"stop_reason":"end_turn","content":[{{"type":"text","text":"Fixed."}}]}}}}"#).unwrap();
+        p.send(json!({"t": "feed", "pane": pane, "after": offset}));
+        let f = p.recv_until(|v| v["ev"] == "feed").unwrap();
+        assert_eq!((f["items"].as_array().unwrap().len(), f["items"][0]["text"].as_str(), f["items"][0]["end"].as_bool(), f["reset"].as_bool()), (1, Some("Fixed."), Some(true), Some(false)));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

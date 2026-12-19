@@ -245,8 +245,12 @@ def answer_permission():
 def finish_turn():
     state["busy_until"] = 0.0
     state["last"].append("⏺ answered %d lines" % state.pop("pending_answer", 1))
-    if TRANSCRIPT and os.environ.get("FAKE_SESSIONS"):
+    if TRANSCRIPT and (os.environ.get("FAKE_SESSIONS") or os.environ.get("FAKE_TOOLS")):
         with open(TRANSCRIPT, "a") as f:
+            if os.environ.get("FAKE_TOOLS"):  # a turn as claude writes it: some words and a tool call, the tool's result, then the answer
+                tid = "toolu_" + uuid.uuid4().hex[:12]
+                f.write(json.dumps({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "plan"}, {"type": "text", "text": "Let me look at the folder."}, {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": "ls -la src", "description": "list the sources"}}]}}) + "\n")
+                f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "total 8\nmain.rs\nlib.rs\nAPI_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]}}) + "\n")
             f.write(json.dumps({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}}) + "\n")
     hook("Stop")
 

@@ -9,7 +9,7 @@
     ws: null, authed: false, everAuthed: false, cipher: null, mode: 'control', device: 0, final: false,
     panes: new Map(), master: null, items: { items: [], done: [] }, devices: [], you: 0,
     net: { attempt: 0, lostAt: 0, nextAt: 0, latency: null, timer: 0, ping: 0, lastRx: 0 },
-    pair: { state: 'none' }, answered: null, guard: null, kind: 'all', open: new Set(), fontSize: 11,
+    feed: new Map(), feedGen: 0, tools: new Set(), pair: { state: 'none' }, answered: null, guard: null, kind: 'all', open: new Set(), fontSize: 11,
   };
   window.__ma = S; // test hook: the headless browser reads this (and S.render() after it sets state the window could not make in a test)
 
@@ -96,7 +96,7 @@
     } else if (m.t === 'hello_ok') {
       const fresh = !!m.session;
       S.authed = true; S.everAuthed = true; S.mode = m.mode; S.device = m.device; token = null;
-      S.net.attempt = 0; S.net.lostAt = 0;
+      S.net.attempt = 0; S.net.lostAt = 0; S.feedGen++;
       if (m.session) { S.session = m.session; localStorage.setItem('ma-remote', JSON.stringify({ session: m.session, k: keyB64 })); }
       S.net.ping = setInterval(ping, 5000); ping();
       S.pair = fresh ? { state: 'choose', grant: m.mode } : { state: 'done' };
@@ -137,13 +137,14 @@
   function onEvent(m) {
     const p = S.panes.get(m.pane);
     switch (m.ev) {
-      case 'out': if (p) { p.term.write(s2b(m.b64)); dirty(); } break;
+      case 'out': if (p) { p.term.write(s2b(m.b64)); dirty(); feedSoon(p.id); } break;
       case 'added': addPane(m); render(); break;
       case 'removed': if (p) { p.term.dispose(); p.el?.remove(); S.panes.delete(m.pane); render(); } break;
       case 'exit': if (p) { p.exited = true; render(); } break;
       case 'reset': if (p) { p.term.reset(); p.term.resize(m.cols, m.rows); p.rows = m.rows; p.cols = m.cols; p.exited = false; dirty(); } break;
-      case 'state': for (const st of m.panes) { const q = S.panes.get(st.pane); if (q) { q.state = st; q.at = performance.now(); } } dirty(); break;
+      case 'state': for (const st of m.panes) { const q = S.panes.get(st.pane); if (q) { q.state = st; q.at = performance.now(); feedSoon(q.id); } } dirty(); break;
       case 'items': S.items = m; render(); break;
+      case 'feed': gotFeed(m); break;
       case 'mode': S.mode = m.mode; render(); break;
       case 'pong': S.net.latency = Math.max(1, Math.round(performance.now() - m.ts)); renderConn(); break;
       case 'devices': S.devices = m.devices; S.you = m.you; render(); break;
@@ -347,10 +348,66 @@
     $('#w-send').disabled = busy || ended;
     const keys = $('#w-keys'); if (!keys.dataset.on) { keys.dataset.on = 1; keys.innerHTML = KEYS.map(([l, , a, h]) => keyBtn(l, a, h)).join('') + '<button class="key x" aria-label="Fewer keys" data-collapse>▾</button>'; }
     $$('.key', keys).forEach((b) => { b.disabled = ended; b.classList.toggle('hot', busy && b.dataset.key === 'Esc'); });
-    // the structured history is the next step's; until then the pane's own screen, as plain text
-    const txt = plain(p);
-    keep($('#chat'), () => { $('#chat').innerHTML = '<div class="plain-h"><span>What the pane shows now</span><a href="#t/' + p.id + '">Open terminal</a></div><pre class="plain">' + (esc(txt) || '<span class="dim">(nothing on the screen yet)</span>') + '</pre>'; });
+    // the conversation from the worker's transcript; the pane's own screen as text when there is none (or nothing in it yet)
+    const f = S.feed.get(p.id);
+    if (!f || f.gen !== S.feedGen) askFeed(p.id);
+    const chat = f && f.items.length ? chatHtml(p, f) : plainHtml(p, f);
+    keep($('#chat'), () => { if (S.chatHtml !== chat) { $('#chat').innerHTML = chat; S.chatHtml = chat; } });
   }
+  function plainHtml(p, f) {
+    const txt = plain(p), why = !f || f.state === 'loading' ? 'Loading the conversation…' : 'No transcript for this worker (yet): the pane’s screen';
+    return '<div class="plain-h"><span>' + why + '</span><a href="#t/' + p.id + '">Open terminal</a></div><pre class="plain">' + (esc(txt) || '<span class="dim">(nothing on the screen yet)</span>') + '</pre>';
+  }
+  // --- the chat: turns from the transcript feed; a tool call is one collapsed line with its result inside ---
+  const feedAt = new Map();
+  function askFeed(id) {
+    const f = S.feed.get(id) || { items: [], offset: null, state: 'loading', gen: -1, more: false };
+    f.gen = S.feedGen; f.asked = performance.now(); S.feed.set(id, f);
+    tx(f.offset == null ? { t: 'feed', pane: id } : { t: 'feed', pane: id, after: f.offset });
+  }
+  // the pane printed or changed state: ask what the transcript has added, at most about once a second (a worker with no transcript, every 3 s)
+  function feedSoon(id) {
+    if (S.route?.v !== 'w' || S.route.id !== id || !S.authed || feedAt.get(id)) return;
+    const f = S.feed.get(id); if (f && f.state === 'none' && performance.now() - f.asked < 3000) return;
+    feedAt.set(id, setTimeout(() => { feedAt.delete(id); if (S.route?.v === 'w' && S.route.id === id && S.authed) askFeed(id); }, 800));
+  }
+  function gotFeed(m) {
+    const f = S.feed.get(m.pane) || { items: [], offset: null, state: 'loading', gen: S.feedGen, more: false };
+    S.feed.set(m.pane, f);
+    if (m.none) { f.state = 'none'; f.items = []; f.offset = null; } else {
+      f.state = 'ok'; f.offset = m.offset;
+      if (m.reset) { f.items = m.items; f.more = !!m.more; } else f.items = f.items.concat(m.items).slice(-400);
+    }
+    if (S.route?.v === 'w' && S.route.id === m.pane) render();
+  }
+  const para = (t) => t.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>') + '</p>').join('');
+  function chatHtml(p, f) {
+    const res = new Map(); for (const i of f.items) if (i.k === 'result') res.set(i.id, i);
+    const turns = []; let cur = null;
+    for (const i of f.items) {
+      if (i.k === 'result') continue;
+      if (i.k === 'user') { turns.push({ user: true, items: [i] }); cur = null; continue; }
+      if (i.k === 'note') { turns.push({ note: i.text, items: [] }); cur = null; continue; }
+      if (!cur) { cur = { items: [] }; turns.push(cur); }
+      cur.items.push(i);
+    }
+    let h = f.more ? '<div class="dim mono" style="font-size:12px;text-align:center;margin:0 0 12px">Earlier turns are in the terminal</div>' : '';
+    for (const t of turns) {
+      if (t.note) { h += '<div class="dim mono" style="font-size:12px;text-align:center;margin:0 0 14px">' + esc(t.note) + '</div>'; continue; }
+      h += '<div class="turn' + (t.user ? ' user' : '') + '"><div class="who">' + (t.user ? 'you' : 'claude') + '</div>';
+      for (const i of t.items) {
+        if (i.k === 'tool') {
+          const r = res.get(i.id), key = i.o + '.' + i.i;
+          const st = !r ? '<span class="ts">…</span>' : r.err ? '<span class="ts bad">✗ error</span>' : '<span class="ts">✓</span>';
+          h += '<details class="tool" data-k="' + key + '"' + (S.tools.has(key) ? ' open' : '') + '><summary><span class="tn">' + esc(i.name) + '</span><span class="ta">' + esc(i.input) + '</span>' + st + '</summary><pre>' + (r ? esc(r.text || '(no output)') + (r.cut ? '\n…' : '') : 'running…') + '</pre></details>';
+        } else h += '<div class="msg">' + para(i.text) + (i.cut ? '<p class="dim">…</p>' : '') + '</div>';
+      }
+      h += '</div>';
+    }
+    if (kindOf(p) === 'busy') h += '<div class="working-line"><span class="dot busy"><span class="spin">⠹</span></span>working…</div>';
+    return h;
+  }
+  document.addEventListener('toggle', (e) => { const d = e.target; if (d.matches && d.matches('details.tool[data-k]')) { if (d.open) S.tools.add(d.dataset.k); else S.tools.delete(d.dataset.k); } }, true);
   function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 1400); }
 
   // dialog

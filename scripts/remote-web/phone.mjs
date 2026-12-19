@@ -112,6 +112,31 @@ async function tour(cfg) {
   const sent = await until(() => { try { return fs.readFileSync(path.join(ma.dir, 'fake-landing-page.jsonl'), 'utf8').includes('iPad snapshot'); } catch { return false; } }, 6000);
   check(cfg + ' a message typed on the phone reaches the idle pane (fake claude logged it)', !!sent);
   await page.waitForFunction(() => document.querySelector('#w-msg').value === '');
+  // 4b. the chat: a worker whose transcript the window knows shows its turns; one without shows the screen
+  const tpath = path.join(ma.dir, 'chat.jsonl');
+  ids.chat = spawnPane(ma, 'docs-site', { FAKE_TOOLS: '1', FAKE_TRANSCRIPT: tpath });
+  await until(() => ma.ctl({ op: 'list' }).panes.find((p) => p.pane === ids.chat)?.ui === 'idle', 10000);
+  await go('#w/' + ids.chat);
+  check(cfg + ' a worker with no transcript shows its screen, and says so', !!(await until(async () => /No transcript for this worker/.test(await page.textContent('#chat')), 4000)), await page.textContent('#chat'));
+  await shot('worker-chat-no-transcript');
+  ma.ctl({ op: 'hook', pane: ids.chat, event: 'SessionStart', payload: { session_id: 'chat-1', transcript_path: tpath } });
+  await page.fill('#w-msg', 'List the source files');
+  await page.click('#w-send');
+  await page.waitForSelector('#chat details.tool', { timeout: 15000 });
+  await page.waitForFunction(() => /done/.test(document.querySelector('#chat').textContent) && document.querySelector('#chat .working-line') === null, null, { timeout: 15000 });
+  const chatText = await page.textContent('#chat');
+  check(cfg + ' the chat shows the prompt typed on the phone, claude\'s words, the tool call and the answer', /List the source files/.test(chatText) && /Let me look at the folder/.test(chatText) && /Bash/.test(chatText) && /ls -la src/.test(chatText) && /done/.test(chatText), chatText);
+  check(cfg + ' the chat leaves out claude\'s thinking', !/\bplan\b/.test(chatText));
+  await shot('worker-chat');
+  check(cfg + ' a tool call is one collapsed line until tapped', await page.$eval('#chat details.tool', (d) => !d.open));
+  await page.click('#chat details.tool summary');
+  const toolOut = await page.textContent('#chat details.tool pre');
+  check(cfg + ' the tool result shows, with the secret in it redacted', /main\.rs/.test(toolOut) && !/ghp_/.test(toolOut) && /\[redacted\]/.test(toolOut), toolOut);
+  await shot('worker-chat-tool-open');
+  // a re-render (new bytes) keeps the call open
+  await page.evaluate(() => __ma.render());
+  check(cfg + ' an opened tool call stays open when the chat redraws', await page.$eval('#chat details.tool', (d) => d.open));
+  check(cfg + ' the chat is at its newest line', await page.$eval('#chat', (e) => e.scrollHeight - e.scrollTop - e.clientHeight < 60));
   // 5. busy worker: compose is off, Esc is the hot key
   await go('#w/' + ids.busy);
   await page.waitForSelector('#w-msg[disabled]');

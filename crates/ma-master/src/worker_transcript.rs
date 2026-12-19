@@ -136,7 +136,7 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn summary(block: &Value) -> String {
+pub fn summary(block: &Value) -> String {
     let inp = &block["input"];
     for key in ["command", "file_path", "path", "pattern", "url", "description", "prompt"] {
         if let Some(s) = inp.get(key).and_then(|v| v.as_str()) {
