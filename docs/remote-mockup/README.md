@@ -1,6 +1,6 @@
 # Remote control, phone mockup
 
-Static clickable mockup of the phone page for master-agent remote control (see `RESEARCH-remote-web.md`: structured first, terminal as drill-down). Fake data, no backend, no build step.
+Static clickable mockup of the phone page for master-agent remote control (see `RESEARCH-remote-web.md` in the worktree, local and untracked: structured first, terminal as drill-down). Fake data, no backend, no build step.
 
 Open `index.html` in a browser. On a desktop it shows a screen picker and a phone-sized frame; on a phone (or with `?bare`) it is the app itself.
 
@@ -11,6 +11,8 @@ Open `index.html` in a browser. On a desktop it shows a screen picker and a phon
 | `?sim` | fake iPhone safe areas (status bar, island, home indicator) |
 | `?still` | no animation (fixed spinner frame, no blink) |
 | `?clean` | hide the dashed "mock:" helpers |
+
+Numbers on screen: QR life 2 min and the 60 s lockout are the spike's (`remote_web_ttl` 120, `LOCKOUT`); "7 days" signed in is the research recommendation (§8 #5), the spike itself uses a fixed 24 h.
 
 Routes are hashes, `#screen/state`: the full list is `ROUTES` in `mock.js`.
 
