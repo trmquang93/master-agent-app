@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 const INDEX: &str = include_str!("../../web/index.html");
 const APP_JS: &str = include_str!("../../web/app.js");
+const MD_JS: &str = include_str!("../../web/md.js");
 const XTERM_JS: &str = include_str!("../../web/xterm.js");
 const XTERM_CSS: &str = include_str!("../../web/xterm.css");
 const NACL_JS: &str = include_str!("../../web/nacl.js");
@@ -15,6 +16,7 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static str)> {
         "/" | "/index.html" => ("text/html; charset=utf-8", INDEX),
         "/app.css" => ("text/css; charset=utf-8", APP_CSS),
         "/app.js" => ("application/javascript; charset=utf-8", APP_JS),
+        "/md.js" => ("application/javascript; charset=utf-8", MD_JS),
         "/xterm.js" => ("application/javascript; charset=utf-8", XTERM_JS),
         "/xterm.css" => ("text/css; charset=utf-8", XTERM_CSS),
         "/nacl.js" => ("application/javascript; charset=utf-8", NACL_JS),
@@ -131,7 +133,7 @@ mod tests {
     #[test]
     fn the_csp_allows_no_script_but_our_own() {
         // built by respond(); the assets it serves must not need more
-        for (_, body) in ["/", "/app.js"].iter().filter_map(|p| asset(p)) {
+        for (_, body) in ["/", "/app.js", "/md.js"].iter().filter_map(|p| asset(p)) {
             assert!(!body.contains("eval("), "no eval");
         }
         let (_, index) = asset("/").unwrap();
@@ -158,7 +160,7 @@ mod tests {
             assert!(asset(&r).is_some(), "{r} is not embedded");
         }
         assert_eq!(asset("/app.css").unwrap().0, "text/css; charset=utf-8");
-        for (_, body) in ["/app.js", "/app.css"].iter().filter_map(|p| asset(p)) {
+        for (_, body) in ["/app.js", "/md.js", "/app.css"].iter().filter_map(|p| asset(p)) {
             assert!(!body.contains("https://"), "nothing is fetched from the internet");
         }
     }

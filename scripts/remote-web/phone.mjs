@@ -1,10 +1,10 @@
 // The phone page against a real headless window: pairing, home, worker, dialog, terminal, items, settings, offline, signed out.
-// usage: node phone.mjs <evidence-dir> [config ...]   config = 390x844-light | 390x844-dark | 430x932-light | 430x932-dark (default: all four)
+// usage: node phone.mjs <evidence-dir> [config ...]   config = 375x812-light | 390x844-light | 390x844-dark | 430x932-light | 430x932-dark (default: all five)
 import fs from 'node:fs';
 import path from 'node:path';
-import { startMA, spawnPane, chromium, until, sleep, sealer } from './harness.mjs';
+import { startMA, spawnPane, chromium, until, sleep, sealer, png } from './harness.mjs';
 const OUT = path.resolve(process.argv[2] || '.local/qa-evidence/remote-web-lan/phone');
-const CONFIGS = process.argv.slice(3).length ? process.argv.slice(3) : ['390x844-light', '390x844-dark', '430x932-light', '430x932-dark'];
+const CONFIGS = process.argv.slice(3).length ? process.argv.slice(3) : ['375x812-light', '390x844-light', '390x844-dark', '430x932-light', '430x932-dark'];
 fs.mkdirSync(OUT, { recursive: true });
 const logf = fs.createWriteStream(path.join(OUT, 'phone-output.txt'));
 const log = (...a) => { const s = a.join(' '); console.log(s); logf.write(s + '\n'); };
@@ -21,11 +21,11 @@ const pageChecks = () => {
     const r = el.getBoundingClientRect();
     if (r.width < 43.5 || r.height < 43.5) small.push(describe(el) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && parseFloat(getComputedStyle(el).fontSize) < 16) tiny.push(describe(el));
-    const vScroll = el.closest('.scroll, .center, .answer, .sheet'), hScroll = el.closest('.keys.compact, .term-keys, .filters');
+    const vScroll = el.closest('.scroll, .center, .answer, .sheet'), hScroll = el.closest('.keys.compact, .term-keys, .filters, .thumbs');
     if ((!vScroll && (r.top < -0.5 || r.bottom > H + 0.5)) || (!hScroll && (r.left < -0.5 || r.right > W + 0.5))) outside.push(describe(el) + ' ' + [r.left, r.top, r.right, r.bottom].map(Math.round).join(','));
   }
   for (const el of document.querySelectorAll('.screen.on *')) {
-    if (!vis(el) || el.closest('.term-scroll, .keys.compact, .filters, .term-keys, .plain')) continue;
+    if (!vis(el) || el.closest('.term-scroll, .keys.compact, .filters, .term-keys, .plain, .tbl, pre.code, .thumbs')) continue; // a table, a code block and the thumbnails scroll inside their own box
     const r = el.getBoundingClientRect(); if (r.right > W + 0.5 || r.left < -0.5) wide.push(describe(el) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
   }
   return { small, tiny, outside, wide, docOverflow: document.scrollingElement.scrollWidth > W };
@@ -137,6 +137,15 @@ async function tour(cfg) {
   await page.evaluate(() => __ma.render());
   check(cfg + ' an opened tool call stays open when the chat redraws', await page.$eval('#chat details.tool', (d) => d.open));
   check(cfg + ' the chat is at its newest line', await page.$eval('#chat', (e) => e.scrollHeight - e.scrollTop - e.clientHeight < 60));
+  // claude's words are markdown: a table of six columns with long cells sits inside the screen, and the page does not widen
+  fs.appendFileSync(tpath, JSON.stringify({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '## Result\n\nSix columns, **long** cells:\n\n| Service | Owner | Region | p95 | Errors | Notes |\n|:--|:-:|--|--:|--:|---|\n| api-gateway | platform | eu-west-1 | 142 ms | 0.02% | Rolled out to every region on Tuesday after the canary stayed clean for two days and nobody had to roll back. |\n| billing | payments | us-east-1 | 1,204 ms | 1.40% | Retries spike when the ledger lock is held for more than thirty seconds. |\n\n- one\n- two with `code`\n' }] } }) + '\n');
+  await page.waitForFunction((i) => { __ma.askFeed(i); return !!document.querySelector('#chat table'); }, ids.chat, { timeout: 9000 });
+  await page.waitForTimeout(400);
+  await shot('worker-chat-markdown');
+  check(cfg + ' a markdown table in claude\'s words is a real table in a box that fits the screen', await page.$eval('#chat .tbl', (b) => { const r = b.getBoundingClientRect(); return r.right <= innerWidth + 0.5 && r.left >= -0.5 && getComputedStyle(b).overflowX === 'auto'; }));
+  // a picture on the message: thumbnail and remove button, laid out inside the screen with 44 pt targets
+  { const pf = path.join(dir, 'attach.png'); fs.writeFileSync(pf, png(120, 80, [30, 120, 220])); await page.setInputFiles('#w-file', [pf, pf]); await page.waitForFunction(() => document.querySelectorAll('#w-thumbs .th img').length === 2, null, { timeout: 8000 }); await shot('worker-attached');
+    await page.evaluate((i) => { __ma.att.delete(i); __ma.render(); }, ids.chat); }
   // a new session file for the same worker (/clear, resume, restart): longer than the offset the phone holds, and the chat shows only the new one
   const t2 = path.join(ma.dir, 'chat2.jsonl');
   fs.writeFileSync(t2, Array.from({ length: 40 }, (_, i) => JSON.stringify({ type: 'user', message: { content: i === 39 ? 'second session prompt' : 'earlier prompt ' + i } })).join('\n') + '\n');

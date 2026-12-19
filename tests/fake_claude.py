@@ -24,9 +24,12 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      FAKE_BUSY_FOOTER=1 while a turn runs, "esc to interrupt" opens the footer line (a narrow pane would cut it off and read as idle)
      FAKE_LINKS=1    lines of links under the header: an OSC 8 link, an OSC 8 file: link to the cwd and one to /etc/hosts, a plain URL, and one URL claude-style (an OSC 8 per row, the same id and the whole URI on each)
      FAKE_MOUSE=1    ask for mouse reports (1003 + 1006) like claude does
+     FAKE_IMAGES=1   like claude with an image path in the prompt: every absolute path to a png / jpg / gif / webp in a submitted message is opened and described
+                     ({"images": [{path, bytes, kind, size}]} on that message's FAKE_LOG line; the transcript record gets an image block; the answer says what it saw)
      FAKE_CFG_DIR    a folder with <basename of the cwd>.json = {"mode": ..., "work_s": ...}: one fake claude per folder behaves differently"""
 import fcntl
 import json
+import re
 import os
 import select
 import signal
@@ -208,16 +211,51 @@ def draw():
     sys.stdout.flush()
 
 
+IMAGE_PATH = re.compile(r"(/(?:\\ |[^\s\\])+\.(?:png|jpe?g|gif|webp))", re.I)
+
+
+def describe_image(path):
+    """What the file at an image path is, from its own bytes: kind, size in bytes and, for a png or a gif, its pixels."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return {"path": path, "error": str(e)}
+    kind, size = "unknown", None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        kind, size = "png", list(struct.unpack(">II", data[16:24]))
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        kind, size = "gif", list(struct.unpack("<HH", data[6:10]))
+    elif data.startswith(b"\xff\xd8\xff"):
+        kind = "jpeg"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        kind = "webp"
+    return {"path": path, "bytes": len(data), "kind": kind, "size": size, "mode": oct(os.stat(path).st_mode & 0o777)}
+
+
 def submit():
     global draft
     raw = draft
     draft = b""
     text = raw.decode("utf-8", "replace").replace("\r", "\n")
+    images = []
+    if os.environ.get("FAKE_IMAGES"):
+        images = [describe_image(m.group(1).replace("\\ ", " ")) for m in IMAGE_PATH.finditer(text)]
+        state["pending_images"] = images
+    entry = {"text": text, "nbytes": len(raw), "sid": SID}
+    if images:
+        entry["images"] = images
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
-        f.write(json.dumps({"text": text, "nbytes": len(raw), "sid": SID}, ensure_ascii=False) + "\n")
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     if TRANSCRIPT:
+        content = text
+        if images:  # the path becomes a chip and the picture a block of the message, as claude records a pasted image
+            shown = text
+            for n, im in enumerate(images, 1):
+                shown = shown.replace(im["path"].replace(" ", "\\ "), "[Image #%d]" % n)
+            content = [{"type": "text", "text": shown}] + [{"type": "image", "source": {"type": "base64", "media_type": "image/" + im.get("kind", "png")}} for im in images]
         with open(TRANSCRIPT, "a") as f:
-            f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "len": len(raw), "message": {"role": "user", "content": text}}) + "\n")
+            f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "len": len(raw), "message": {"role": "user", "content": content}}) + "\n")
     if text.strip() == "/exit":
         hook("SessionEnd")
         sys.exit(int(os.environ.get("FAKE_EXIT_CODE", "0")))
@@ -245,13 +283,16 @@ def answer_permission():
 def finish_turn():
     state["busy_until"] = 0.0
     state["last"].append("⏺ answered %d lines" % state.pop("pending_answer", 1))
+    seen = [("%s %s %dB" % (im["kind"], "x".join(map(str, im["size"])) if im.get("size") else "?", im["bytes"])) for im in state.pop("pending_images", []) if "bytes" in im]
+    if seen:
+        state["last"].append("⏺ I see: " + "; ".join(seen))
     if TRANSCRIPT and (os.environ.get("FAKE_SESSIONS") or os.environ.get("FAKE_TOOLS")):
         with open(TRANSCRIPT, "a") as f:
             if os.environ.get("FAKE_TOOLS"):  # a turn as claude writes it: some words and a tool call, the tool's result, then the answer
                 tid = "toolu_" + uuid.uuid4().hex[:12]
                 f.write(json.dumps({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "plan"}, {"type": "text", "text": "Let me look at the folder."}, {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": "ls -la src", "description": "list the sources"}}]}}) + "\n")
                 f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "total 8\nmain.rs\nlib.rs\nAPI_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]}}) + "\n")
-            f.write(json.dumps({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}}) + "\n")
+            f.write(json.dumps({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done" + (" (I see: " + "; ".join(seen) + ")" if seen else "")}]}}) + "\n")
     hook("Stop")
 
 

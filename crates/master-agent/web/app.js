@@ -9,7 +9,7 @@
     ws: null, authed: false, everAuthed: false, cipher: null, mode: 'control', device: 0, final: false,
     panes: new Map(), master: null, items: { items: [], done: [] }, devices: [], you: 0,
     net: { attempt: 0, lostAt: 0, nextAt: 0, latency: null, timer: 0, ping: 0, lastRx: 0 },
-    feed: new Map(), feedGen: 0, tools: new Set(), pair: { state: 'none' }, answered: null, guard: null, kind: 'all', open: new Set(), fontSize: 11,
+    feed: new Map(), feedGen: 0, follow: new Map(), unseen: new Map(), att: new Map(), attBusy: 0, imgErr: '', sending: null, tools: new Set(), pair: { state: 'none' }, answered: null, guard: null, kind: 'all', open: new Set(), fontSize: 11,
   };
   window.__ma = S; // test hook: the headless browser reads this (and S.render() after it sets state the window could not make in a test)
 
@@ -153,12 +153,13 @@
         if (/revoked/.test(m.reason || '')) { signedOut('The Mac ended this session.'); } else { S.final = false; S.ws.close(); }
         break;
       case 'sent':
-        if (m.ok) { S.guard = null; const t = $('#w-msg'); if (t && S.sentText != null && t.value === S.sentText) t.value = ''; toast('Sent'); } else { S.guard = { pane: m.pane, text: m.error || 'The Mac refused it.' }; }
+        S.sending = null;
+        if (m.ok) { S.guard = null; S.att.delete(m.pane); S.imgErr = ''; const t = $('#w-msg'); if (t && S.sentText != null && t.value === S.sentText) { t.value = ''; t.style.height = 'auto'; } toast(m.images ? 'Sent with ' + m.images + (m.images === 1 ? ' picture' : ' pictures') : 'Sent'); } else { S.guard = { pane: m.pane, text: m.error || 'The Mac refused it.' }; }
         render(); break;
       case 'answered':
         if (!m.ok) { S.answered = null; S.dlgErr = m.code === 'dialog' ? 'The dialog changed while you tapped. Nothing was sent: look at the options again.' : (m.error || 'The Mac refused it.'); }
         render(); break;
-      case 'error': S.guard = { pane: S.route.id, text: (m.for || '') + ': ' + (m.error || 'refused') }; render(); break;
+      case 'error': S.sending = null; S.guard = { pane: S.route.id, text: (m.for || '') + ': ' + (m.error || 'refused') }; render(); break;
       case 'quit': S.final = true; signedOut('The master-agent window was closed.'); break;
     }
   }
@@ -233,13 +234,28 @@
     const screen = { home: 's-home', w: 's-worker', d: 's-dialog', t: 's-terminal', items: 's-items', settings: 's-settings' }[r.v];
     show(screen);
     const rk = r.v + '/' + r.id; S.fresh = rk !== S.rk; S.rk = rk;
-    if (S.fresh) S.dlgErr = null;
+    if (S.fresh) { S.dlgErr = null; if (r.v === 'w') { S.follow.set(r.id, true); S.unseen.set(r.id, 0); } }
     renderTabs(); renderConn();
     ({ home: renderHome, w: renderWorker, d: renderDialog, t: renderTerminal, items: renderItems, settings: renderSettings })[r.v]();
     S.fresh = false;
   }
-  // a chat opens on its newest line and stays there while it is at the end; any other list keeps the place the user scrolled to
-  const keep = (el, f) => { const y = el.scrollTop, atEnd = S.fresh || el.scrollHeight - el.scrollTop - el.clientHeight < 40; f(); el.scrollTop = atEnd && el.classList.contains('chat') ? el.scrollHeight : y; };
+  // a chat opens on its newest line and follows the end until the reader scrolls up on purpose (then new items leave the place alone and "jump to latest"
+  // shows); a send always goes back to the end. Any other list keeps the place the user scrolled to.
+  const gap = (el) => el.scrollHeight - el.scrollTop - el.clientHeight;
+  const following = (el) => (el.id === 'chat' && S.route?.v === 'w' ? S.follow.get(S.route.id) !== false : gap(el) < 40);
+  const keep = (el, f) => {
+    const y = el.scrollTop, chat = el.classList.contains('chat'), stick = chat && (S.fresh || following(el));
+    const h0 = el.scrollHeight; f();
+    // touch the scroll position only when it has to move: setting it ends an iOS momentum scroll that is still running
+    if (stick) el.scrollTop = el.scrollHeight; else if (el.scrollHeight !== h0 || el.scrollTop !== y) el.scrollTop = y;
+    if (el.id === 'chat') renderJump();
+  };
+  const toEnd = (id) => { S.follow.set(id, true); S.unseen.set(id, 0); const c = $('#chat'); c.scrollTop = c.scrollHeight; renderJump(); };
+  function renderJump() {
+    const b = $('#w-jump'), id = S.route?.id, c = $('#chat');
+    const off = S.route?.v === 'w' && S.follow.get(id) === false && gap(c) > 60, n = S.unseen.get(id) || 0;
+    b.hidden = !off; if (off) b.textContent = n ? '↓ ' + n + ' new' : '↓ Latest';
+  }
 
   function renderOff() {
     const o = $('#offbar');
@@ -345,14 +361,16 @@
     $('#w-guard').hidden = !g; $('#w-guard-t').innerHTML = g ? '<b>Not sent.</b> ' + esc(g) : '';
     const ta = $('#w-msg'), busy = k === 'busy';
     ta.disabled = busy || ended; ta.placeholder = busy ? 'Busy: the Mac refuses a send until idle' : ended ? 'Ended' : 'Message ' + p.name;
-    $('#w-send').disabled = busy || ended;
+    $('#w-send').disabled = busy || ended || S.sending === p.id;
+    $('#w-attach').disabled = busy || ended || (S.att.get(p.id) || []).length >= MAX_PICS;
+    renderThumbs(p.id);
     const keys = $('#w-keys'); if (!keys.dataset.on) { keys.dataset.on = 1; keys.innerHTML = KEYS.map(([l, , a, h]) => keyBtn(l, a, h)).join('') + '<button class="key x" aria-label="Fewer keys" data-collapse>▾</button>'; }
     $$('.key', keys).forEach((b) => { b.disabled = ended; b.classList.toggle('hot', busy && b.dataset.key === 'Esc'); });
     // the conversation from the worker's transcript; the pane's own screen as text when there is none (or nothing in it yet)
     const f = S.feed.get(p.id);
     if (!f || f.gen !== S.feedGen) askFeed(p.id);
     const chat = f && f.items.length ? chatHtml(p, f) : plainHtml(p, f);
-    keep($('#chat'), () => { if (S.chatHtml !== chat) { $('#chat').innerHTML = chat; S.chatHtml = chat; } });
+    keep($('#chat'), () => { if (S.chatHtml !== chat) { $('#chat').innerHTML = chat; S.chatHtml = chat; hydrate($('#chat')); } });
   }
   function plainHtml(p, f) {
     const txt = plain(p), why = !f || f.state === 'loading' ? 'Loading the conversation…' : 'No transcript for this worker (yet): the pane’s screen';
@@ -379,11 +397,18 @@
     S.feed.set(m.pane, f);
     if (m.none) { f.state = 'none'; f.items = []; f.offset = null; } else {
       f.state = 'ok'; f.offset = m.offset;
-      if (m.reset) { f.items = m.items; f.more = !!m.more; } else f.items = f.items.concat(m.items).slice(-400);
+      if (m.reset) { f.items = m.items; f.more = !!m.more; } else {
+        f.items = f.items.concat(m.items).slice(-400);
+        const fresh = m.items.filter((i) => i.k !== 'result').length;
+        if (fresh && S.follow.get(m.pane) === false) S.unseen.set(m.pane, (S.unseen.get(m.pane) || 0) + fresh);
+      }
     }
     if (S.route?.v === 'w' && S.route.id === m.pane) render();
   }
-  const para = (t) => t.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>') + '</p>').join('');
+  // claude's words are markdown: each one is built as DOM nodes by md.js from the text kept in data-md (the string above is only what tells a change)
+  const hydrate = (root) => { for (const n of $$('.md-src', root)) n.replaceWith(window.mdRender(n.dataset.md)); };
+  const IMG_PATH = /\S*remote-images\/[0-9a-f]{32}\.(?:png|jpg|gif|webp)/g;
+  const para = (t) => t.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(IMG_PATH, '<span class="imgchip">📷 picture</span>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>') + '</p>').join('');
   function chatHtml(p, f) {
     const res = new Map(); for (const i of f.items) if (i.k === 'result') res.set(i.id, i);
     const turns = []; let cur = null;
@@ -403,7 +428,8 @@
           const r = res.get(i.id), key = i.o + '.' + i.i;
           const st = !r ? '<span class="ts">…</span>' : r.err ? '<span class="ts bad">✗ error</span>' : '<span class="ts">✓</span>';
           h += '<details class="tool" data-k="' + key + '"' + (S.tools.has(key) ? ' open' : '') + '><summary><span class="tn">' + esc(i.name) + '</span><span class="ta">' + esc(i.input) + '</span>' + st + '</summary><pre>' + (r ? esc(r.text || '(no output)') + (r.cut ? '\n…' : '') : 'running…') + '</pre></details>';
-        } else h += '<div class="msg">' + para(i.text) + (i.cut ? '<p class="dim">…</p>' : '') + '</div>';
+        } else if (i.k === 'assistant') h += '<div class="msg"><div class="md-src" data-md="' + esc(i.text) + '"></div>' + (i.cut ? '<p class="dim">…</p>' : '') + '</div>';
+        else h += '<div class="msg">' + para(i.text) + (i.cut ? '<p class="dim">…</p>' : '') + '</div>';
       }
       h += '</div>';
     }
@@ -573,16 +599,93 @@
     else if (t.dataset.answer && !t.disabled) answer(t.dataset.answer);
     else if (t.hasAttribute('data-send')) { /* the send button has its own id */ }
     else if (t.id === 'w-send') sendText();
+    else if (t.dataset.rm) { const l = S.att.get(S.route.id) || []; S.att.set(S.route.id, l.filter((x) => String(x.id) !== t.dataset.rm)); S.imgErr = ''; render(); }
     else if (t.hasAttribute('data-collapse')) $('#w-keys').classList.toggle('compact');
     else if (t.dataset.key && !t.classList.contains('hold') && !t.disabled) { const k = KEYS.find((x) => x[0] === t.dataset.key); if (k && S.route.id != null) { t.classList.add('hot'); setTimeout(() => t.classList.remove('hot'), 160); sendKey(S.route.id, k[1]); } }
     else if (t.dataset.zoom !== undefined) { zoom(+t.dataset.zoom); }
   });
   function sendText() {
-    const ta = $('#w-msg'), v = ta.value;
-    if (!v.trim() || S.route.id == null) return toast('Nothing to send');
-    S.sentText = v; S.guard = null;
-    tx({ t: 'send', pane: S.route.id, text: v });
+    const ta = $('#w-msg'), v = ta.value, id = S.route.id, pics = (id != null && S.att.get(id)) || [];
+    if ((!v.trim() && !pics.length) || id == null) return toast('Nothing to send');
+    if (S.attBusy) return toast('Still preparing the pictures');
+    S.sentText = v; S.guard = null; S.imgErr = '';
+    const m = { t: 'send', pane: id, text: v };
+    if (pics.length) { m.images = pics.map((x) => x.b64); S.sending = id; clearTimeout(S.sendT); S.sendT = setTimeout(() => { if (S.sending === id) { S.sending = null; render(); } }, 40000); }
+    if (!tx(m)) { S.sending = null; return toast('Not connected'); }
+    toEnd(id); // whatever the reader was looking at, a send goes back to the end and follows the answer
+    render();
   }
+
+  // --- pictures: picked, pasted or dropped; shrunk and re-encoded here (a photo is a few MB, and a re-encode drops its EXIF: place, camera), sent sealed with the message ---
+  const MAX_PICS = 4, MAX_PIC_BYTES = 5 * 1024 * 1024, MAX_PICS_TOTAL = 8 * 1024 * 1024, MAX_EDGE = 2048;
+  function sniffPic(h) {
+    const at = (i, s) => [...s].every((c, k) => h[i + k] === c.charCodeAt(0));
+    if (h[0] === 0x89 && at(1, 'PNG')) return 'png';
+    if (h[0] === 0xff && h[1] === 0xd8 && h[2] === 0xff) return 'jpeg';
+    if (at(0, 'GIF8')) return 'gif';
+    if (at(0, 'RIFF') && at(8, 'WEBP')) return 'webp';
+    if (at(4, 'ftyp') && ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'].some((b) => at(8, b))) return 'heic';
+    return null;
+  }
+  const canvasBlob = (cv, type, q) => new Promise((res) => cv.toBlob(res, type, q));
+  async function prepPic(file) {
+    const nm = (file.name || 'picture').slice(0, 40);
+    if (file.size > 60 * 1024 * 1024) throw new Error(nm + ' is too big to use (' + Math.round(file.size / 1048576) + ' MB)');
+    const kind = sniffPic(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
+    if (!kind) throw new Error(nm + ' is not a picture the Mac takes (PNG, JPEG, WebP, GIF, or a photo)');
+    let bmp;
+    try { bmp = await createImageBitmap(file); } catch (e) {
+      throw new Error(kind === 'heic' ? nm + ' is a HEIC photo this browser cannot open. Choose it as JPEG (Photos: Share, Options, Most Compatible).' : nm + ' could not be opened as a picture');
+    }
+    if (bmp.width * bmp.height > 120e6) { bmp.close(); throw new Error(nm + ' has too many pixels (' + bmp.width + ' x ' + bmp.height + ')'); }
+    const draw = (edge) => { const k = Math.min(1, edge / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(bmp.width * k)); cv.height = Math.max(1, Math.round(bmp.height * k)); return cv; };
+    let bytes, mime;
+    if ((kind === 'gif' || kind === 'png') && file.size <= MAX_PIC_BYTES && Math.max(bmp.width, bmp.height) <= MAX_EDGE) { bytes = new Uint8Array(await file.arrayBuffer()); mime = 'image/' + kind; } // as it is: an animation stays one, a screenshot stays sharp
+    else {
+      if (kind === 'gif') { bmp.close(); throw new Error(nm + ' is a GIF over ' + (MAX_PIC_BYTES >> 20) + ' MB'); }
+      for (const [edge, type, q] of kind === 'png' ? [[MAX_EDGE, 'image/png'], [MAX_EDGE, 'image/jpeg', .85], [1280, 'image/jpeg', .8]] : [[MAX_EDGE, 'image/jpeg', .85], [1280, 'image/jpeg', .8], [800, 'image/jpeg', .7]]) {
+        const cv = draw(edge), cx = cv.getContext('2d');
+        if (type === 'image/jpeg') { cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); }
+        cx.drawImage(bmp, 0, 0, cv.width, cv.height);
+        const b = await canvasBlob(cv, type, q);
+        if (b && b.size <= MAX_PIC_BYTES) { bytes = new Uint8Array(await b.arrayBuffer()); mime = type; break; }
+      }
+      if (!bytes) { bmp.close(); throw new Error(nm + ' is too big even after shrinking it'); }
+    }
+    const t = document.createElement('canvas'), k = Math.min(1, 96 / Math.max(bmp.width, bmp.height)); t.width = Math.max(1, Math.round(bmp.width * k)); t.height = Math.max(1, Math.round(bmp.height * k));
+    const tx2 = t.getContext('2d'); tx2.fillStyle = '#fff'; tx2.fillRect(0, 0, t.width, t.height); tx2.drawImage(bmp, 0, 0, t.width, t.height); bmp.close();
+    return { id: ++prepPic.n, name: nm, bytes: bytes.length, mime, thumb: t.toDataURL('image/jpeg', 0.7), b64: b2s(bytes) };
+  }
+  prepPic.n = 0;
+  async function addPics(files) {
+    const id = S.route?.id; if (S.route?.v !== 'w' || id == null || S.mode === 'view') return;
+    const list = S.att.get(id) || []; S.att.set(id, list); S.imgErr = '';
+    const room = MAX_PICS - list.length - S.attBusy, picked = [...files].filter((f) => f.type.startsWith('image/') || !f.type || /.(png|jpe?g|gif|webp|heic|heif)$/i.test(f.name || ''));
+    if (!picked.length && files.length) S.imgErr = 'That is not a picture the Mac takes (PNG, JPEG, WebP, GIF, or a photo).';
+    if (picked.length > room) S.imgErr = 'At most ' + MAX_PICS + ' pictures in one message.';
+    for (const f of picked.slice(0, Math.max(0, room))) {
+      S.attBusy++; render();
+      try {
+        const p = await prepPic(f);
+        if (list.reduce((n, x) => n + x.bytes, 0) + p.bytes > MAX_PICS_TOTAL) S.imgErr = 'The pictures are over ' + (MAX_PICS_TOTAL >> 20) + ' MB together; remove one first.';
+        else list.push(p);
+      } catch (e) { S.imgErr = String(e.message || e); }
+      S.attBusy--;
+    }
+    render();
+  }
+  function renderThumbs(id) {
+    const list = S.att.get(id) || [], box = $('#w-thumbs'), err = $('#w-imgerr');
+    box.hidden = !list.length && !S.attBusy;
+    const h = list.map((p, i) => '<div class="th"><img src="' + esc(p.thumb) + '" alt="Picture ' + (i + 1) + ': ' + esc(p.name) + '"><button class="x" data-rm="' + p.id + '" aria-label="Remove picture ' + (i + 1) + '">✕</button></div>').join('') + (S.attBusy ? '<div class="th"><div class="ph"><span class="spin">⠹</span></div></div>' : '');
+    if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; }
+    err.hidden = !S.imgErr; err.textContent = S.imgErr;
+  }
+  $('#w-attach').addEventListener('click', () => { $('#w-file').value = ''; $('#w-file').click(); });
+  $('#w-file').addEventListener('change', (e) => addPics(e.target.files));
+  $('#w-msg').addEventListener('paste', (e) => { const fs = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/')); if (fs.length) { e.preventDefault(); addPics(fs); } });
+  document.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+  document.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addPics(e.dataTransfer.files); } });
   // ^C and ^D are one tap from ending or interrupting a claude session: they only fire after a 0.5 s hold
   let hold;
   document.addEventListener('pointerdown', (e) => {
@@ -619,7 +722,22 @@
   addEventListener('hashchange', () => { S.answered = S.route && parseRoute().v === 'd' ? S.answered : null; render(); });
   setInterval(() => { if (!document.hidden && S.authed && ['home', 'w', 'd'].includes(S.route?.v)) render(); }, 15000); // the ages tick
 
-  S.render = render;
+  S.render = render; S.askFeed = askFeed;
+  // the chat: the reader's own scroll decides whether it follows; a size change (the box grows, the keyboard opens) keeps the end in view while it does
+  $('#chat').addEventListener('scroll', () => {
+    if (S.route?.v !== 'w') return;
+    const at = gap($('#chat')) < 40; S.follow.set(S.route.id, at); if (at) S.unseen.set(S.route.id, 0);
+    renderJump();
+  }, { passive: true });
+  $('#w-jump').addEventListener('click', () => toEnd(S.route.id));
+  const pin = () => { const c = $('#chat'); if (S.route?.v === 'w' && S.follow.get(S.route.id) !== false && c.offsetParent) c.scrollTop = c.scrollHeight; };
+  if (window.ResizeObserver) { new ResizeObserver(pin).observe($('#chat')); new ResizeObserver(() => $('#app').style.setProperty('--dockh', $('#w-dock').offsetHeight + 'px')).observe($('#w-dock')); }
+  // iOS Safari does not shrink the page when the keyboard opens: it covers the bottom of it. The page sizes itself to what is really visible.
+  const vv = window.visualViewport;
+  if (vv) {
+    const fit = () => { const a = $('#app'); a.style.top = vv.offsetTop + 'px'; a.style.height = vv.height + 'px'; a.style.bottom = 'auto'; if (vv.offsetTop) window.scrollTo(0, 0); pin(); };
+    vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit();
+  }
   S.route = parseRoute();
   if (!keyB64) { S.pair = { state: 'none' }; render(); }
   else { S.pair = { state: token ? 'connecting' : 'resume' }; render(); connect(); }

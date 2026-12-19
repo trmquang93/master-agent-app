@@ -9,6 +9,7 @@ mod auth;
 mod conn;
 mod feed;
 mod http;
+mod images;
 mod lan;
 mod secret;
 mod ui;
@@ -47,6 +48,8 @@ pub(crate) struct Shared {
     /// the Host values this server answers to
     pub hosts: Vec<String>,
     pub ticker: Sender<Tick>,
+    /// where the images a phone attaches are saved
+    pub images: images::Store,
 }
 
 struct Running {
@@ -84,6 +87,8 @@ pub struct Remote {
     want: Option<String>,
     run: Mutex<Option<Running>>,
     error: Mutex<Option<String>>,
+    /// where the images a phone attaches are saved
+    images_dir: std::path::PathBuf,
 }
 
 /// The QR's dark modules, quiet zone (4 modules) included. Low error correction: the shortest QR for a URL of ~110 bytes (version 5), which fits a terminal.
@@ -124,7 +129,12 @@ fn resolve_in(want: Option<&str>, ifaces: &[Iface]) -> Result<SocketAddr, String
 
 impl Remote {
     pub fn new(m: Arc<Manager>, ttl: Duration, want: Option<String>) -> Arc<Remote> {
-        Arc::new(Remote { m, ttl, want, run: Mutex::new(None), error: Mutex::new(None) })
+        Remote::new_in(m, ttl, want, ma_core::server::socket_dir().join("remote-images"))
+    }
+
+    /// As new, with the folder the attached images go to (private to this user; tests give a folder of their own).
+    pub fn new_in(m: Arc<Manager>, ttl: Duration, want: Option<String>, images_dir: std::path::PathBuf) -> Arc<Remote> {
+        Arc::new(Remote { m, ttl, want, run: Mutex::new(None), error: Mutex::new(None), images_dir })
     }
 
     pub fn interfaces(&self) -> Vec<Iface> {
@@ -168,7 +178,9 @@ impl Remote {
             hosts.push(format!("localhost:{}", addr.port()));
         }
         let (ticker, ticks) = crossbeam_channel::unbounded();
-        let sh = Arc::new(Shared { m: self.m.clone(), auth: auth::Auth::new(SESSION_TTL), key: Mutex::new(new_key()), hosts, ticker });
+        let images = images::Store::new(self.images_dir.clone());
+        images.sweep(images::KEEP);
+        let sh = Arc::new(Shared { m: self.m.clone(), auth: auth::Auth::new(SESSION_TTL), key: Mutex::new(new_key()), hosts, ticker, images });
         let (stop, conns) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
         {
             let m = self.m.clone();
@@ -186,6 +198,7 @@ impl Remote {
         let Some(r) = self.run.lock().unwrap().take() else { return };
         r.stop.store(true, Ordering::SeqCst);
         r.sh.auth.revoke_all();
+        r.sh.images.clear_mine(); // the images of this run go with it
         let _ = r.sh.ticker.send(Tick::Quit);
         // the accept loop sleeps in accept(): a connection of our own wakes it, it sees the flag and drops the listener
         let _ = TcpStream::connect_timeout(&r.addr, Duration::from_secs(1));
@@ -406,9 +419,18 @@ mod tests {
         (get("t"), key)
     }
 
+    /// A window's remote on loopback. The images go to a folder of this test's own: never the live window's.
     fn started(mode: Mode) -> (Arc<Remote>, Arc<Manager>, u32, SocketAddr) {
-        let (m, pane) = manager_with_cat();
-        let r = Remote::new(m.clone(), Duration::from_secs(120), Some("127.0.0.1".into()));
+        started_with(mode, ma_core::config::Config::default())
+    }
+    fn started_with(mode: Mode, cfg: ma_core::config::Config) -> (Arc<Remote>, Arc<Manager>, u32, SocketAddr) {
+        let m = Manager::new(cfg);
+        let p = m
+            .spawn(ma_proto::SpawnReq { name: "cat".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: Some(10), cols: Some(40), on_exit: None })
+            .unwrap();
+        let (m, pane) = (m, p.id);
+        let dir = tempfile::tempdir().unwrap().keep().join("remote-images");
+        let r = Remote::new_in(m.clone(), Duration::from_secs(120), Some("127.0.0.1".into()), dir);
         r.start(mode).unwrap();
         let addr = r.status().addr.unwrap();
         (r, m, pane, addr)
@@ -727,6 +749,101 @@ mod tests {
         assert!(get(addr, "/ws", &host, &format!("{up}Origin: http://evil.example.com\r\n")).starts_with("HTTP/1.1 403"), "a page of another origin");
         assert!(get(addr, "/ws", &host, &format!("{up}Origin: http://{host}\r\n")).starts_with("HTTP/1.1 101"));
         assert!(get(addr, "/nope", &host, up).starts_with("HTTP/1.1 404"), "only /ws upgrades");
+    }
+
+    const TINY_PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1, 2, 3, 4];
+    fn saved(r: &Remote) -> Vec<String> {
+        std::fs::read_dir(&r.images_dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+    }
+    fn with_images(pane: u32, text: &str, images: Vec<String>) -> Value {
+        json!({"t": "send", "pane": pane, "text": text, "images": images})
+    }
+
+    #[test]
+    fn a_view_only_phone_is_refused_an_image_by_the_server_and_nothing_is_saved() {
+        let (r, _m, pane, addr) = started(Mode::View);
+        let (mut p, ok, _) = pair(&r, addr, "viewer");
+        assert_eq!(ok["mode"], "view");
+        p.send(with_images(pane, "look at this", vec![B64.encode(TINY_PNG)]));
+        let e = p.recv_until(|v| v["ev"] == "error").unwrap();
+        assert_eq!((e["for"].as_str(), e["error"].as_str()), (Some("send"), Some("view only")));
+        assert!(saved(&r).is_empty(), "no file: {:?}", saved(&r));
+    }
+
+    #[test]
+    fn an_image_message_the_guard_refuses_leaves_no_file_behind() {
+        let (r, m, _cat, addr) = started(Mode::Control);
+        let pane = dialog_pane(&m);
+        let (mut p, _, _) = pair(&r, addr, "phone");
+        p.send(with_images(pane, "what is this?", vec![B64.encode(TINY_PNG), B64.encode(TINY_PNG)]));
+        let s = p.recv_until(|v| v["ev"] == "sent").unwrap();
+        assert_eq!((s["ok"].as_bool(), s["code"].as_str()), (Some(false), Some("dialog")), "{s}");
+        assert!(saved(&r).is_empty(), "the pane showed a dialog: nothing was typed and no file stays: {:?}", saved(&r));
+    }
+
+    #[test]
+    fn a_refused_image_refuses_the_whole_message_with_a_reason_the_page_can_show() {
+        let (r, _m, pane, addr) = started(Mode::Control);
+        let (mut p, _, _) = pair(&r, addr, "phone");
+        let cases: Vec<(Vec<String>, &str)> = vec![
+            (vec![B64.encode(TINY_PNG), B64.encode(b"<html><script>alert(1)</script></html>")], "image 2: not a PNG, JPEG, WebP or GIF image"),
+            (vec![B64.encode(b"\0\0\0\x18ftypheic\0\0\0\0abcdefgh")], "HEIC"),
+            (vec![B64.encode(TINY_PNG); 5], "at most 4"),
+            (vec!["%%% not base64".into()], "not valid image data"),
+            (vec![B64.encode(vec![0x89u8; 6 * 1024 * 1024])], "over 5 MB"),
+        ];
+        for (imgs, want) in cases {
+            p.send(with_images(pane, "x", imgs));
+            let s = p.recv_until(|v| v["ev"] == "sent").unwrap();
+            assert_eq!((s["ok"].as_bool(), s["code"].as_str()), (Some(false), Some("image")), "{want}: {s}");
+            assert!(s["error"].as_str().unwrap().contains(want), "{want}: {s}");
+        }
+        assert!(saved(&r).is_empty(), "nothing was written for any of them");
+        p.send(json!({"t": "send", "pane": pane, "text": "x".repeat(images::MAX_TEXT + 1)}));
+        assert!(p.recv_until(|v| v["ev"] == "error").unwrap()["error"].as_str().unwrap().contains("too long"));
+    }
+
+    #[test]
+    fn only_a_phone_that_controls_may_send_a_frame_the_size_of_an_image() {
+        let big = json!({"t": "ping", "ts": 1, "pad": "x".repeat(300 * 1024)});
+        // control: the bigger limit applies after the hello
+        let (r, _m, _pane, addr) = started(Mode::Control);
+        let (mut p, _, _) = pair(&r, addr, "ctl");
+        p.send(big.clone());
+        assert!(p.recv_until(|v| v["ev"] == "pong").is_some(), "a control phone may send it");
+        // view only: the old 256 KB limit, enforced by the server
+        let (r2, _m2, _pane2, addr2) = started(Mode::View);
+        let (mut v, _, _) = pair(&r2, addr2, "view");
+        v.send(big.clone());
+        assert!(v.recv_until(|x| x["ev"] == "pong").is_none(), "a view only phone is cut off");
+        // not paired yet: the same
+        let (r3, _m3, _pane3, addr3) = started(Mode::Control);
+        let (_, key) = fragment(&r3.pairing().unwrap().url);
+        let mut early = Phone::connect(addr3, &key);
+        let _ = early.recv();
+        let _ = early.ws.send(Message::text("x".repeat(300 * 1024)));
+        assert!(until(3000, || early.ws.read().is_err()), "a connection that has not paired cannot send 300 KB");
+        // and a phone that goes down to view only loses the bigger limit at once
+        p.send(json!({"t": "me", "mode": "view"}));
+        assert_eq!(p.recv_until(|x| x["ev"] == "mode").unwrap()["mode"], "view");
+        p.send(big);
+        assert!(p.recv_until(|x| x["ev"] == "pong").is_none());
+    }
+
+    #[test]
+    fn a_message_typed_but_not_started_keeps_its_images_until_remote_stops() {
+        let cfg = ma_core::config::Config { paste_pause_ms: 10, ack_wait_ms: 100, ..ma_core::config::Config::default() };
+        let (r, _m, pane, addr) = started_with(Mode::Control, cfg);
+        let (mut p, _, _) = pair(&r, addr, "phone");
+        p.send(with_images(pane, "see", vec![B64.encode(TINY_PNG)]));
+        // cat is no claude: the text is typed, no turn starts. The text in the box names the file, so the file stays
+        let s = p.recv_until(|v| v["ev"] == "sent").unwrap();
+        assert_eq!(s["code"], "not_submitted", "{s}");
+        let files = saved(&r);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].ends_with(".png") && files[0].len() == 36);
+        r.stop();
+        assert!(saved(&r).is_empty(), "stop removes the images this run saved");
     }
 
     #[test]

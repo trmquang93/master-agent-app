@@ -2,6 +2,7 @@
 //! writes to a stream, so a relay leg that dials out can be served by the same code. Nothing here polls: the thread sleeps in `select!` until bytes arrive,
 //! the viewer's queue has a frame, the window has something to say about the device (revoke, mode), or a deadline passes.
 use super::auth::{Ctl, Grant, Mode};
+use super::images;
 use super::http;
 use super::secret::{hex, random, Cipher, B64};
 use super::{Shared, Tick};
@@ -75,6 +76,14 @@ impl Link {
     }
     fn flush(&mut self) -> bool {
         self.ws.flush().is_ok()
+    }
+    /// Only a phone that may control can send a message of image size; for the rest a frame over 256 KB ends the connection, as before.
+    fn frame_limit(&mut self, mode: Mode) {
+        let n = if mode == Mode::Control { images::MAX_FRAME } else { images::SMALL_FRAME };
+        self.ws.set_config(|c| {
+            c.max_message_size = Some(n);
+            c.max_frame_size = Some(n);
+        });
     }
     fn feed(&mut self, chunk: Vec<u8>) {
         self.ws.get_mut().inbuf.extend(chunk);
@@ -161,7 +170,8 @@ fn serve(sh: Arc<Shared>, tcp: TcpStream, head: Vec<u8>) {
             }
         }
     });
-    let cfg = WebSocketConfig::default().max_message_size(Some(256 * 1024));
+    // 256 KB until the phone is paired with control (then `frame_limit` raises it for images)
+    let cfg = WebSocketConfig::default().max_message_size(Some(images::SMALL_FRAME)).max_frame_size(Some(images::SMALL_FRAME));
     let Ok(ws) = tungstenite::accept_with_config(Pipe { inbuf: head.into(), out }, Some(cfg)) else {
         let _ = tcp.shutdown(Shutdown::Both);
         return;
@@ -192,6 +202,8 @@ impl Conn {
             select! {
                 recv(brx) -> chunk => {
                     let Ok(chunk) = chunk else { return };
+                    // a big message (an image) takes a while on a slow Wi-Fi: bytes arriving are a connection that is alive
+                    last_in = Instant::now();
                     self.link.feed(chunk);
                     loop {
                         match self.link.next() {
@@ -232,6 +244,7 @@ impl Conn {
                         if let Some(l) = &mut self.live {
                             l.mode = m;
                         }
+                        self.link.frame_limit(m);
                         let _ = self.link.put(&json!({"ev": "mode", "mode": m.name()}));
                     }
                     Err(_) => {}
@@ -318,6 +331,7 @@ impl Conn {
             return self.deny("revoked");
         }
         let init = init_message(&self.sh.m, &tap);
+        self.link.frame_limit(mode);
         self.live = Some(live);
         self.link.put(&hello_ok) && self.link.put(&init) && self.link.flush()
     }
@@ -410,19 +424,49 @@ impl Conn {
                 }
             }
             _ => {
-                // the same guarded send the master's tools use (refuses a dialog, a busy pane, a typed draft); it waits for proof, so not on this thread
+                // the same guarded send the master's tools use (refuses a dialog, a busy pane, a typed draft); it waits for proof, so not on this thread.
+                // Images ride in the same message: judged by their bytes, saved, and named in the text; a send the guard refuses leaves no file behind.
                 let text = v["text"].as_str().unwrap_or("").to_string();
+                let images: Vec<Value> = v["images"].as_array().cloned().unwrap_or_default();
                 let (m, tap, id, force) = (sh.m.clone(), tap.clone(), pane.id, v["force"].as_bool().unwrap_or(false));
+                if text.len() > images::MAX_TEXT {
+                    reply(t, "the message is too long".into());
+                    return true;
+                }
                 std::thread::spawn(move || {
-                    let r = match m.send(id, None, text, false, force, false) {
-                        Ok(v) => json!({"ev": "sent", "pane": id, "ok": true, "result": v}),
-                        Err(e) => json!({"ev": "sent", "pane": id, "ok": false, "code": e.code, "error": e.msg}),
-                    };
+                    let r = send_with_images(&m, &sh.images, id, text, &images, force);
                     tap.send(Frame::Json(r));
                 });
             }
         }
         true
+    }
+}
+
+/// One message of the page: its words and its images (checked, saved, named by path), through the guarded send. The reply is the page's "sent" event.
+fn send_with_images(m: &Manager, store: &images::Store, id: u32, text: String, images: &[Value], force: bool) -> Value {
+    let refused = |code: &str, error: String| json!({"ev": "sent", "pane": id, "ok": false, "code": code, "error": error});
+    if images.is_empty() && text.trim().is_empty() {
+        return refused("empty", "nothing to send".into());
+    }
+    let saved = if images.is_empty() {
+        vec![]
+    } else {
+        match images::accept(images).and_then(|ok| store.save_all(&ok)) {
+            Ok(paths) => paths,
+            Err(e) => return refused("image", e),
+        }
+    };
+    match m.send(id, None, images::message(&text, &saved), false, force, false) {
+        Ok(v) => json!({"ev": "sent", "pane": id, "ok": true, "result": v, "images": saved.len()}),
+        Err(e) => {
+            // refused before anything was typed (a dialog, a busy pane, a draft, a dead pane): the files have no message to belong to. Only "typed, but the turn did
+            // not start" keeps them: the text is in the pane's box and names them.
+            if e.code != ma_proto::code::NOT_SUBMITTED {
+                store.forget(&saved);
+            }
+            json!({"ev": "sent", "pane": id, "ok": false, "code": e.code, "error": e.msg})
+        }
     }
 }
 
