@@ -55,10 +55,11 @@ struct Cli {
     #[cfg(feature = "remote-web")]
     #[arg(long, global = true, default_value_t = 120)]
     remote_web_ttl: u64,
-    /// SPIKE: seal every message with a key only the QR carries
+    /// SPIKE, INSECURE (debugging only): no end-to-end layer. By default every message is sealed with a key only the QR carries, because the
+    /// pairing token and the session secret would otherwise cross the Wi-Fi in clear.
     #[cfg(feature = "remote-web")]
     #[arg(long, global = true)]
-    remote_web_e2e: bool,
+    remote_web_plain: bool,
     /// SPIKE: dial out to this relay (ws://host:port) instead of listening; the relay sees ciphertext only
     #[cfg(feature = "remote-web")]
     #[arg(long, global = true, value_name = "URL")]
@@ -350,7 +351,7 @@ fn main() -> Result<()> {
             bind: cli.remote_web.clone().unwrap_or_else(|| "127.0.0.1:0".into()),
             mode,
             token_ttl: Duration::from_secs(cli.remote_web_ttl),
-            e2e: cli.remote_web_e2e,
+            e2e: !cli.remote_web_plain,
             relay: cli.remote_web_relay.clone(),
             host: cli.remote_web_host.clone(),
         });

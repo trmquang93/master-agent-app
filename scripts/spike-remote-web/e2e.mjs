@@ -6,6 +6,7 @@ import net from 'node:net';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { keyOf, sealer } from './lib.mjs';
 const [REPO, BIN, BIN_DEFAULT, EV] = process.argv.slice(2);
 const require = createRequire(import.meta.url);
 const { chromium } = require('/opt/homebrew/lib/node_modules/@playwright/cli/node_modules/playwright-core');
@@ -28,6 +29,7 @@ async function startMA(name, extra = [], env = {}) {
   ma.ctl = (obj) => JSON.parse(execFileSync(BIN, ['ctl', '--sock', sock, JSON.stringify(obj)], { env: { ...process.env, MASTER_AGENT_TOKEN: ma.token } }).toString());
   await until(() => /REMOTE-WEB pairing/.test(stdout));
   ma.url = () => { const ms = [...stdout.matchAll(/REMOTE-WEB pairing[^:]*: (http\S+)/g)]; return ms.length ? ms[ms.length - 1][1] : null; };
+  ma.key = ma.url() ? keyOf(ma.url()) : null;
   ma.listen = (stdout.match(/listening on (\S+)/) || [])[1];
   ma.port = ma.listen ? +ma.listen.split(':').pop() : null;
   ma.stop = () => { try { p.kill('SIGTERM'); } catch {} };
@@ -42,13 +44,15 @@ function spawnPane(ma, name, extraEnv = {}) {
 const screen = (ma, pane) => ma.ctl({ op: 'screen', pane, lines: 40 }).rows.join('\n');
 
 // ---- a node WebSocket client --------------------------------------------------------------------------------
-function client(port, pathName = '/ws') {
+// target: a window (its port and the QR's key: everything is sealed) or a bare port (plaintext, what an outsider without the QR can do)
+function client(target, pathName = '/ws') {
+  const port = typeof target === 'number' ? target : target.port; const cs = typeof target === 'number' || !target.key ? null : sealer(target.key);
   const ws = new WebSocket('ws://127.0.0.1:' + port + pathName);
   const msgs = []; let closed = false;
-  ws.onmessage = (e) => { try { msgs.push(JSON.parse(e.data)); } catch { msgs.push({ raw: e.data }); } };
+  ws.onmessage = (e) => { try { msgs.push(JSON.parse(cs ? cs.open(e.data) : e.data)); } catch { msgs.push({ raw: e.data }); } };
   ws.onclose = () => (closed = true); ws.onerror = () => (closed = true);
   const c = { ws, msgs, get closed() { return closed; },
-    send: (o) => ws.send(JSON.stringify(o)),
+    send: (o) => ws.send(cs ? cs.seal(JSON.stringify(o)) : JSON.stringify(o)),
     wait: (pred, ms = 5000) => until(() => msgs.find(pred), ms),
     waitClosed: (ms = 7000) => until(() => closed, ms),
     async hello(extra) { const ch = await c.wait((m) => m.t === 'challenge'); c.send({ t: 'hello', c: ch.c, ...extra }); return c.wait((m) => m.t === 'hello_ok' || m.t === 'denied'); } };
@@ -81,7 +85,7 @@ log('== 1. LAN path: pairing, screen, input ==');
 const A = await startMA('lan', ['--remote-web', '127.0.0.1:0', '--remote-web-ttl', '60']);
 fs.writeFileSync(path.join(EV, 'qr-and-url.txt'), A.stdout);
 fs.writeFileSync(path.join(EV, 'lsof-feature-build.txt'), listening(A.p.pid));
-check('QR printed with a one-time URL whose token is in the fragment', /#t=[0-9a-f]{32}$/m.test(A.stdout) && /[█▀▄]/.test(A.stdout));
+check('QR printed with a one-time URL whose token AND e2e key are in the fragment (never sent to a server)', /#t=[0-9a-f]{32}&k=[\w-]{43}$/m.test(A.stdout) && /[█▀▄]/.test(A.stdout));
 const master = spawnPane(A, 'master'); const worker = spawnPane(A, 'worker-a');
 const token1 = tokenOf(A.url());
 // an attached UI client (what the TUI is): must survive the web viewer
@@ -94,17 +98,17 @@ const ui = { frames: [], buf: '' };
 }
 
 { // wrong token
-  const c = client(A.port); const r = await c.hello({ token: 'f'.repeat(32) });
+  const c = client(A); const r = await c.hello({ token: 'f'.repeat(32) });
   check('wrong token is refused', r && r.t === 'denied'); await c.waitClosed();
   check('a refused connection is closed', c.closed);
 }
-const web = client(A.port);
+const web = client(A);
 const ok1 = await web.hello({ token: token1 });
 check('right token pairs: hello_ok with a session secret and control mode', ok1.t === 'hello_ok' && ok1.session.length === 64 && ok1.mode === 'control');
 const init = await web.wait((m) => m.t === 'init');
 check('init carries both panes with a snapshot each', init && init.panes.length === 2 && init.panes.every((p) => typeof p.snap === 'string' && p.snap.length > 0), init && init.panes.map((p) => p.name + ':' + p.rows + 'x' + p.cols).join(','));
 {
-  const c = client(A.port); const r = await c.hello({ token: token1 });
+  const c = client(A); const r = await c.hello({ token: token1 });
   check('the same token a second time is refused', r && r.t === 'denied', r && r.reason);
 }
 // input reaches the PTY
@@ -132,15 +136,15 @@ const st = await web.wait((m) => m.ev === 'state' && m.panes.length === 3);
 check('state events stream (worker list: name, proc, ui)', st && st.panes.length === 3 && st.panes.every((p) => p.name && p.proc && p.ui), st ? st.panes.map((p) => p.name + '/' + p.proc + '/' + p.ui).join(',') : 'no state event with 3 panes; got ' + JSON.stringify(web.msgs.filter((m) => m.ev === 'state').slice(-1)).slice(0, 300));
 // resume with the session secret on a new connection
 {
-  const c = client(A.port); const r = await c.hello({ session: ok1.session });
+  const c = client(A); const r = await c.hello({ session: ok1.session });
   check('a new connection resumes with the session secret (no token)', r && r.t === 'hello_ok' && !r.session);
-  const c2 = client(A.port); const r2 = await c2.hello({ session: 'a'.repeat(64) });
+  const c2 = client(A); const r2 = await c2.hello({ session: 'a'.repeat(64) });
   check('a wrong session secret is refused', r2 && r2.t === 'denied');
 }
 // logout revokes
 {
-  const c = client(A.port); const r = await c.hello({ session: ok1.session }); c.send({ t: 'logout' }); await c.waitClosed();
-  const c2 = client(A.port); const r2 = await c2.hello({ session: ok1.session });
+  const c = client(A); const r = await c.hello({ session: ok1.session }); c.send({ t: 'logout' }); await c.waitClosed();
+  const c2 = client(A); const r2 = await c2.hello({ session: ok1.session });
   check('logout revokes the session for good', r.t === 'hello_ok' && r2.t === 'denied');
 }
 // origin / host checks
@@ -149,25 +153,31 @@ check('a request with a DNS-name Host is refused (421, rebinding)', (await rawGe
 check('GET / serves the page (200)', (await rawGet(A.port, '/', {})) === 200);
 check('an unknown path is 404', (await rawGet(A.port, '/etc/passwd', {})) === 404);
 { // hello deadline
-  const c = client(A.port); await c.wait((m) => m.t === 'challenge'); const closedIn = await c.waitClosed(8000);
+  const c = client(A); await c.wait((m) => m.t === 'challenge'); const closedIn = await c.waitClosed(8000);
   check('a connection that never says hello is closed (5 s)', !!closedIn);
+}
+{ // an outsider without the QR key cannot lock the owner out
+  const B = await startMA('junk', ['--remote-web', '127.0.0.1:0']); const good = tokenOf(B.url());
+  for (let i = 0; i < 8; i++) { const c = client(B.port); await sleep(60); c.ws.send(JSON.stringify({ t: 'hello', c: 'x', token: 'e'.repeat(32) })); await sleep(30); }
+  const c = client(B); const r = await c.hello({ token: good });
+  check('8 plaintext junk hellos (an outsider without the key) neither pair nor lock out the owner', r && r.t === 'hello_ok'); B.stop();
 }
 { // lockout: 5 wrong tokens, then even the right one waits
   const B = await startMA('lock', ['--remote-web', '127.0.0.1:0']);
   const good = tokenOf(B.url());
-  for (let i = 0; i < 5; i++) { const c = client(B.port); await c.hello({ token: 'e'.repeat(32) }); }
-  const c = client(B.port); const r = await c.hello({ token: good });
+  for (let i = 0; i < 5; i++) { const c = client(B); await c.hello({ token: 'e'.repeat(32) }); }
+  const c = client(B); const r = await c.hello({ token: good });
   check('5 wrong tokens lock pairing (the right one is then refused too)', r && r.t === 'denied' && /locked/.test(r.reason), r && r.reason); B.stop();
 }
 { // expiry
   const B = await startMA('ttl', ['--remote-web', '127.0.0.1:0', '--remote-web-ttl', '1']);
   const good = tokenOf(B.url()); await sleep(1500);
-  const c = client(B.port); const r = await c.hello({ token: good });
+  const c = client(B); const r = await c.hello({ token: good });
   check('an expired token (TTL 1 s) is refused', r && r.t === 'denied'); B.stop();
 }
 { // view mode
   const B = await startMA('view', ['--remote-web', '127.0.0.1:0', '--remote-web-mode', 'view']);
-  const p = spawnPane(B, 'w'); const c = client(B.port); const r = await c.hello({ token: tokenOf(B.url()) });
+  const p = spawnPane(B, 'w'); const c = client(B); const r = await c.hello({ token: tokenOf(B.url()) });
   await c.wait((m) => m.t === 'init');
   c.send({ t: 'input', pane: p, b64: Buffer.from('should-not-appear').toString('base64') });
   const e = await c.wait((m) => m.ev === 'error'); await sleep(400);
@@ -175,7 +185,7 @@ check('an unknown path is 404', (await rawGet(A.port, '/etc/passwd', {})) === 40
 }
 { // re-pair by signal; revoke by signal
   process.kill(A.p.pid, 'SIGUSR1'); const second = await until(() => { const u = A.url(); return u && tokenOf(u) !== token1 ? u : null; });
-  const c = client(A.port); const r = await c.hello({ token: tokenOf(second) });
+  const c = client(A); const r = await c.hello({ token: tokenOf(second) });
   check('SIGUSR1 mints a new pairing token that works once', r && r.t === 'hello_ok');
   process.kill(A.p.pid, 'SIGUSR2'); const bye = await c.wait((m) => m.ev === 'bye', 4000);
   check('SIGUSR2 revokes every paired phone: the live connection is ended', !!bye && /revoked/.test(bye.reason));
@@ -267,15 +277,15 @@ log('== 3. relay path (local fake relay) with E2E ==');
   await ctx.close(); R.stop(); relay.kill('SIGTERM');
 }
 
-log('== 4. LAN path with E2E ==');
+log('== 4. LAN address (plain http, not a secure context) ==');
 {
-  const E = await startMA('e2e', ['--remote-web', '0.0.0.0:0', '--remote-web-e2e']); // the QR shows the LAN address: plain http on a non-loopback host is NOT a secure context
+  const E = await startMA('e2e', ['--remote-web', '0.0.0.0:0']); // the QR shows the LAN address: plain http on a non-loopback host is NOT a secure context
   fs.writeFileSync(path.join(EV, 'qr-and-url-lan-e2e.txt'), E.stdout);
   const p = spawnPane(E, 'w'); const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
   const page = await ctx.newPage(); await page.goto(E.url());
   await page.waitForFunction(() => window.__ma && window.__ma.authed && window.__ma.panes.size >= 1, null, { timeout: 10000 });
   const sec = await page.evaluate(() => 'url ' + location.origin + ', isSecureContext ' + window.isSecureContext + ', crypto.subtle ' + typeof crypto.subtle);
-  check('LAN + e2e on a plain-http LAN address: no secure context, no WebCrypto, and the pure-JS NaCl layer still pairs and shows the pane', /isSecureContext false/.test(sec) && /crypto.subtle undefined/.test(sec), sec);
+  check('LAN address: always e2e; on a plain-http LAN address: no secure context, no WebCrypto, and the pure-JS NaCl layer still pairs and shows the pane', /isSecureContext false/.test(sec) && /crypto.subtle undefined/.test(sec), sec);
   await page.screenshot({ path: path.join(EV, 'phone-7-lan-e2e-insecure-context.png') });
   await ctx.close(); E.stop();
 }
