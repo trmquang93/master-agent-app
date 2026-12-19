@@ -46,11 +46,14 @@ struct Cli {
     /// address; or an IP[:port] (127.0.0.1 for a test). The pairing QR is shown on demand in the window (prefix m), never printed.
     #[arg(long, global = true, value_name = "ADDR", num_args = 0..=1, default_missing_value = "", env = "MASTER_AGENT_REMOTE_WEB")]
     remote_web: Option<String>,
+    /// where the window's phone key listens when started there (an IP[:port]); without it: this Mac's LAN address. Starts nothing by itself.
+    #[arg(long, global = true, value_name = "ADDR", hide = true, env = "MASTER_AGENT_REMOTE_ADDR")]
+    remote_web_addr: Option<String>,
     /// what the first pairing allows: control (type into panes) or view (watch only)
-    #[arg(long, global = true, default_value = "control", requires = "remote_web")]
+    #[arg(long, global = true, default_value = "control")]
     remote_web_mode: String,
     /// seconds the pairing token lives
-    #[arg(long, global = true, default_value_t = 120, hide = true, requires = "remote_web")]
+    #[arg(long, global = true, default_value_t = 120, hide = true)]
     remote_web_ttl: u64,
     /// the master pane's command (default: the home screen, where you pick a saved start command); everything after --
     #[arg(last = true)]
@@ -124,19 +127,34 @@ enum Cmd {
     },
 }
 
-/// --remote-web: where to listen (None: the LAN address), the first pairing's mode and its lifetime. Absent: remote is off until the window's key starts it.
-static REMOTE_FLAG: std::sync::OnceLock<(Option<String>, remote::Mode, Duration)> = std::sync::OnceLock::new();
+/// What --remote-web, --remote-web-addr and their companions said.
+struct RemoteFlag {
+    /// --remote-web was given: start at launch
+    start: bool,
+    /// where to listen (None: this Mac's LAN address)
+    addr: Option<String>,
+    mode: remote::Mode,
+    ttl: Duration,
+}
+static REMOTE_FLAG: std::sync::OnceLock<RemoteFlag> = std::sync::OnceLock::new();
+
+/// The phone server lives with the panes it shows: in the standalone window (and `serve --headless`). A daemon and its attached window do not start it.
+fn remote_not_here() {
+    if REMOTE_FLAG.get().is_some_and(|f| f.start) {
+        eprintln!("remote-web: it needs the standalone window (the daemon in attach mode owns the panes); not started");
+    }
+}
 
 /// The window's remote control (off until started), started at once when --remote-web was given. A failure is said on stderr and the window goes on.
+/// `show`: print the pairing (a headless server has no window to show the QR in: the one place it is printed).
 fn remote_for(m: &std::sync::Arc<Manager>, show: bool) -> std::sync::Arc<remote::Remote> {
-    let ttl = REMOTE_FLAG.get().map_or(remote::PAIRING_TTL, |f| f.2);
-    let r = remote::Remote::new(m.clone(), ttl);
-    if let Some((addr, mode, _)) = REMOTE_FLAG.get() {
-        match r.start(addr.as_deref(), *mode) {
-            // a headless server has no window to show the QR in: this is the one place it is printed
+    let flag = REMOTE_FLAG.get();
+    let r = remote::Remote::new(m.clone(), flag.map_or(remote::PAIRING_TTL, |f| f.ttl), flag.and_then(|f| f.addr.clone()));
+    if let Some(f) = flag.filter(|f| f.start) {
+        match r.start(f.mode) {
             Ok(()) if show => {
                 if let (Some(s), Some(p)) = (r.status().addr, r.pairing()) {
-                    println!("REMOTE-WEB listening on {s}\nREMOTE-WEB pairing ({} mode, one use, {}s): {}\n{}", p.mode.name(), p.expires_in_s, p.url, p.qr.join("\n"));
+                    println!("REMOTE-WEB listening on {s}\nREMOTE-WEB pairing ({} mode, one use, {}s): {}\n{}", p.mode.name(), p.expires_in_s, p.url, remote::qr_ansi(&p.modules));
                 }
             }
             Ok(()) => {}
@@ -332,7 +350,7 @@ fn main() -> Result<()> {
         claude_shim(&raw[2], &raw[3..]);
     }
     let cli = Cli::parse();
-    if let Some(addr) = &cli.remote_web {
+    if cli.remote_web.is_some() || cli.remote_web_addr.is_some() {
         let mode = match remote::Mode::parse(&cli.remote_web_mode) {
             Ok(m) => m,
             Err(e) => {
@@ -340,7 +358,8 @@ fn main() -> Result<()> {
                 std::process::exit(2);
             }
         };
-        let _ = REMOTE_FLAG.set((Some(addr.clone()).filter(|a| !a.is_empty()), mode, Duration::from_secs(cli.remote_web_ttl)));
+        let addr = cli.remote_web.clone().or(cli.remote_web_addr.clone()).filter(|a| !a.is_empty());
+        let _ = REMOTE_FLAG.set(RemoteFlag { start: cli.remote_web.is_some(), addr, mode, ttl: Duration::from_secs(cli.remote_web_ttl) });
     }
     reap::start_from_env();
     if cli.guard_master {
@@ -545,7 +564,7 @@ fn ui(cli: Cli) -> Result<()> {
     let prefix = parse_prefix(&cli.prefix)?;
     let base = child_term_config(&caps, &|k| std::env::var(k).ok());
     let (m, sock, token) = boot_with(None, &cli.state_file, Config { colors: shared_colors(ma_ui::termprobe::probe()), ..base })?;
-    let _remote = remote_for(&m, false);
+    let remote_ctl: std::sync::Arc<dyn ma_ui::remote::RemoteCtl> = remote_for(&m, false);
     let size = ratatui::crossterm::terminal::size().map(|(c, r)| (r.saturating_sub(2).max(5), c)).unwrap_or((24, 80));
     let restarted = restart::take_from_env();
     let restore_ui = restart::take_ui_from_env();
@@ -564,7 +583,7 @@ fn ui(cli: Cli) -> Result<()> {
     if let Some(mf) = restarted {
         restore::after_boot(m.clone(), mf, restore::Mode::Restart);
     }
-    let r = ma_ui::run(m.clone(), ma_ui::UiOpts { prefix, master, caps, col_pct: cli.master_pct.clamp(20, 80), ask_master: ask, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice });
+    let r = ma_ui::run(m.clone(), ma_ui::UiOpts { prefix, master, caps, col_pct: cli.master_pct.clamp(20, 80), ask_master: ask, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice, remote: Some(remote_ctl) });
     let window = matches!(r, Ok(ma_ui::Exit::RestartWindow));
     let ui_file = if window || matches!(r, Ok(ma_ui::Exit::Restart)) { save_ui_state(&m) } else { None };
     if window {
@@ -645,6 +664,7 @@ pub(crate) fn daemon_files() -> (PathBuf, PathBuf) {
 }
 
 fn daemon(claude: Vec<String>, no_update: bool) -> Result<()> {
+    remote_not_here();
     unsafe {
         libc::signal(libc::SIGHUP, libc::SIG_IGN); // a closed window or a dropped ssh must not end the panes
         libc::signal(libc::SIGTERM, on_term as *const () as usize);
@@ -755,6 +775,7 @@ fn ensure_daemon(claude: &[String], truecolor: bool, colors: &ma_core::palette::
 }
 
 fn attach_cmd(prefix: String, master_pct: u16, claude: Vec<String>, no_update: bool) -> Result<()> {
+    remote_not_here();
     if no_update {
         // the daemon this call may start inherits it (the flag is for this run, and so is the daemon it starts)
         std::env::set_var("MASTER_AGENT_NO_UPDATE", "1");
@@ -779,7 +800,7 @@ fn attach_cmd(prefix: String, master_pct: u16, claude: Vec<String>, no_update: b
     let notice = ma_core::mirror::version_skew(a.daemon_version.as_deref(), ma_core::mirror::VERSION)
         .or(handed)
         .or_else(|| window_restarted.then(|| format!("window restarted; the daemon and every pane kept running (daemon {})", a.daemon_version.as_deref().unwrap_or("?"))));
-    let opts = ma_ui::UiOpts { prefix, master: a.master, caps, col_pct: master_pct.clamp(20, 80), ask_master: a.ask_master, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice };
+    let opts = ma_ui::UiOpts { prefix, master: a.master, caps, col_pct: master_pct.clamp(20, 80), ask_master: a.ask_master, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice, remote: None };
     let mgr = a.manager.clone();
     let exit = ma_ui::run(a.manager, opts)?;
     if exit == ma_ui::Exit::RestartWindow {

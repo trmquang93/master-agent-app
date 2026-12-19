@@ -6,6 +6,7 @@ use crate::outertty;
 use crate::dashboard::{self, Cursor, Move, Moved};
 use crate::layout::{self, Arrange, Layout, Opts};
 use crate::overlay::{self, Overlay};
+use crate::remote::{self, RemoteCtl};
 use crate::{board, cards, clipboard, dots, infobox, openurl, prefs, render};
 use base64::Engine;
 use crossbeam_channel::{select, unbounded, Receiver, Sender};
@@ -37,6 +38,8 @@ pub struct UiOpts {
     pub restore_ui: Option<serde_json::Value>,
     /// a line that stays on the status bar until the first key (attach: the window restarted and the panes kept running; the daemon is of another version)
     pub notice: Option<String>,
+    /// The phone server of this window (None in attach mode: the daemon owns the panes, the server would have to live there)
+    pub remote: Option<Arc<dyn RemoteCtl>>,
 }
 
 /// How `run` ended. Restart: the panes are still running (standalone) or the daemon was told to restart (attach); the caller winds
@@ -81,6 +84,8 @@ enum Mode {
     Item(String),
     /// a Done card of a worker that was stopped with a summary: its summary, when and how it ended; the worker's name
     Ended(String),
+    /// `prefix m`, or a click on the phone chip: remote control from a phone (start / stop, the QR, the paired phones)
+    Remote(remote::View),
 }
 
 /// What a restart's layout still has to put back, by pane name (the ids are new).
@@ -108,6 +113,8 @@ enum BarAct {
     Update,
     /// the `[ grid ]` / `[ dash ]` chip (l)
     Layout,
+    /// the phone chip (m)
+    Remote,
 }
 
 /// A tab of a narrow window: a pane, or the dashboard's board.
@@ -182,6 +189,7 @@ struct App {
     banner_ttl: Duration,
     /// (state, version) of the last `update` event: a change to "installed" is announced once
     update_seen: Option<(String, Option<String>)>,
+    remote: Option<Arc<dyn RemoteCtl>>,
     /// the banner stays until a key (the restart report: a failure must not scroll away in 4 s)
     sticky: bool,
     restore: Option<Restore>,
@@ -259,6 +267,7 @@ fn bar_act_name(a: BarAct) -> String {
         BarAct::Restart => "restart".into(),
         BarAct::Help => "help".into(),
         BarAct::Update => "update".into(),
+        BarAct::Remote => "phone".into(),
         BarAct::Layout => "layout".into(),
     }
 }
@@ -617,6 +626,97 @@ impl App {
         (s.width >= 40 + w + layout_chip).then(|| (Rect { x: s.x + s.width - layout_chip - w, width: w, ..s }, label))
     }
 
+    /// The phone chip, left of the update chip: only while remote control is on, with how many phones are connected.
+    fn remote_chip(&self) -> Option<(Rect, String)> {
+        let st = self.remote.as_ref()?.status();
+        let s = self.layout.status;
+        let label = remote::chip(&st, s.width < 64)?;
+        let w = label.chars().count() as u16;
+        let right = self.chip_rect().map_or(0, |c| c.width) + self.update_chip().map_or(0, |(c, _)| c.width);
+        (s.width >= 40 + w + right).then(|| (Rect { x: s.x + s.width - right - w, width: w, ..s }, label))
+    }
+
+    fn open_remote(&mut self) {
+        if self.remote.is_none() {
+            self.banner_long("phone control runs in the standalone window: start master-agent without attach to use it");
+            return;
+        }
+        self.mode = Mode::Remote(remote::View::new());
+    }
+
+    fn on_remote_key(&mut self, k: KeyEvent) {
+        let Some(r) = self.remote.clone() else { return self.mode = Mode::Normal };
+        let Mode::Remote(v) = &mut self.mode else { return };
+        let (c, arrow) = match k.code {
+            KeyCode::Esc => ('\x1b', 0),
+            KeyCode::Char(c) => (c, 0),
+            KeyCode::Up => ('\0', -1),
+            KeyCode::Down => ('\0', 1),
+            _ => return,
+        };
+        let st = r.status();
+        match remote::key(v, &st, c, arrow) {
+            remote::Act::None => {}
+            remote::Act::Close => self.mode = Mode::Normal,
+            remote::Act::Start(control) => {
+                if let Mode::Remote(v) = &mut self.mode {
+                    v.control = control;
+                }
+                if let Err(e) = r.start(control) {
+                    self.banner_long(format!("remote: {e}"));
+                }
+            }
+            remote::Act::Stop => {
+                r.stop();
+                self.mode = Mode::Normal;
+                self.banner("remote control stopped: nothing listens, every phone is signed out");
+            }
+            remote::Act::Repair(control) => r.repair(control),
+            remote::Act::Revoke(id) => r.revoke(id),
+            remote::Act::RevokeAll => {
+                r.revoke_all();
+                self.banner("every phone is signed out");
+            }
+            remote::Act::SetControl(id, control) => r.set_control(id, control),
+        }
+    }
+
+    /// The overlay: the page of the main view (status, QR, keys) or the list of paired phones. The QR is painted cell by cell, black on white, whatever the
+    /// theme; a window too small for it shows the address instead.
+    fn draw_remote(&self, buf: &mut ratatui::buffer::Buffer, body: Rect, v: &remote::View) {
+        let Some(r) = &self.remote else { return };
+        let st = r.status();
+        if v.page == remote::Page::Devices {
+            let l = remote::device_lines(&st, v);
+            render::popup(buf, body, "phone: paired devices", &l.iter().map(String::as_str).collect::<Vec<_>>());
+            return;
+        }
+        let pairing = if st.on { r.pairing() } else { None };
+        let size = pairing.as_ref().map(|p| remote::qr_size(&p.modules));
+        // room for the QR: its rows and columns plus the text around it and the box's border
+        let fits = size.filter(|(rows, cols)| body.height >= rows + 12 && body.width >= cols + 6);
+        let lines = remote::main_lines(&st, pairing.as_ref(), v, fits);
+        let maxw = (body.width as usize).saturating_sub(6).max(20);
+        let lines: Vec<String> = lines.iter().flat_map(|l| fit_line(l, maxw)).collect();
+        let b = render::popup(buf, body, "phone", &lines.iter().map(String::as_str).collect::<Vec<_>>());
+        if let (Some(p), Some((rows, cols))) = (&pairing, fits) {
+            let Some(top) = lines.iter().position(|l| !l.is_empty() && l.trim().is_empty()) else { return };
+            let x0 = b.x + b.width.saturating_sub(cols) / 2;
+            for r in 0..rows {
+                let y = b.y + 1 + (top as u16) + r;
+                for c in 0..cols {
+                    let (upper, lower) = (p.modules[2 * r as usize][c as usize], p.modules.get(2 * r as usize + 1).is_some_and(|row| row[c as usize]));
+                    let color = |dark: bool| if dark { ratatui::style::Color::Black } else { ratatui::style::Color::White };
+                    if x0 + c < b.right() && y < b.bottom() {
+                        let cell = &mut buf[(x0 + c, y)];
+                        cell.reset();
+                        cell.set_symbol("▀").set_fg(color(upper)).set_bg(color(lower));
+                    }
+                }
+            }
+        }
+    }
+
     fn update_do(&mut self, action: &str) {
         if let Err(e) = self.m.update_action(action) {
             self.banner(format!("update: {e}"));
@@ -913,7 +1013,7 @@ impl App {
         let rect = |r: Rect| serde_json::json!({"x": r.x, "y": r.y, "w": r.width, "h": r.height});
         *self.info_json.lock().unwrap() = serde_json::json!({
             "cols": area.width, "rows": area.height, "focus": self.focus, "zoom": self.lopts.zoom, "column": self.lopts.column,
-            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended" },
+            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended", Mode::Remote(_) => "remote" },
             "panes": self.layout.panes.iter().map(|p| serde_json::json!({"pane": p.id, "header": rect(p.header), "content": rect(p.content), "button": self.button_rect(p.header).map_or(serde_json::Value::Null, rect)})).collect::<Vec<_>>(),
             "arrange": arrange_name(self.lopts.arrange), "grid": [self.layout.grid.0, self.layout.grid.1], "more": self.layout.more,
             "cards": self.layout.cards.iter().map(|c| serde_json::json!({"pane": c.id, "rect": rect(c.rect)})).collect::<Vec<_>>(),
@@ -957,6 +1057,7 @@ impl App {
             "hrules": self.layout.hrules.iter().map(|r| rect(*r)).collect::<Vec<_>>(),
             "chip": self.chip_rect().map(rect),
             "update_chip": self.update_chip().map(|(r, label)| serde_json::json!({"rect": rect(r), "label": label})),
+            "remote_chip": self.remote_chip().map(|(r, label)| serde_json::json!({"rect": rect(r), "label": label})),
             "bar": self.bar_hits().into_iter().map(|(r, act)| serde_json::json!({"act": bar_act_name(act), "rect": rect(r)})).collect::<Vec<_>>(),
         });
         let now = Instant::now();
@@ -1134,6 +1235,7 @@ impl App {
                 let l = self.update_lines();
                 render::popup(buf, body, "update", &l.iter().map(String::as_str).collect::<Vec<_>>());
             }
+            Mode::Remote(v) => self.draw_remote(buf, body, v),
             Mode::Quit => {
                 let n = self.workers().len();
                 let mut l = vec![format!("Ends the master and {n} worker(s) now.")];
@@ -1410,7 +1512,7 @@ impl App {
     /// Where the status bar is cut: (x of the right text, end of the right text). The sessions are drawn left of the first, the chips sit right of the second.
     fn bar_cuts(&self, right_w: u16) -> (u16, u16) {
         let r = self.layout.status;
-        let end = (r.x + r.width).saturating_sub(self.chip_rect().map_or(0, |c| c.width) + self.update_chip().map_or(0, |(c, _)| c.width));
+        let end = (r.x + r.width).saturating_sub(self.chip_rect().map_or(0, |c| c.width) + self.update_chip().map_or(0, |(c, _)| c.width) + self.remote_chip().map_or(0, |(c, _)| c.width));
         (r.x + end.saturating_sub(r.x).saturating_sub(right_w), end)
     }
 
@@ -1456,6 +1558,7 @@ impl App {
             x = x1;
         }
         hits.extend(self.update_chip().map(|(c, _)| (c, BarAct::Update)));
+        hits.extend(self.remote_chip().map(|(c, _)| (c, BarAct::Remote)));
         hits.extend(self.chip_rect().map(|c| (c, BarAct::Layout)));
         hits
     }
@@ -1469,6 +1572,7 @@ impl App {
             BarAct::Restart => self.mode = Mode::Restart,
             BarAct::Help => self.mode = Mode::Help,
             BarAct::Update => self.mode = Mode::Update,
+            BarAct::Remote => self.open_remote(),
             BarAct::Layout => self.toggle_arrange(),
         }
     }
@@ -1493,6 +1597,9 @@ impl App {
             x = render::put(buf, x, r.y, end, s, bar);
         }
         if let Some((c, label)) = self.update_chip() {
+            render::put(buf, c.x, c.y, c.x + c.width, &label, bar.add_modifier(Modifier::BOLD));
+        }
+        if let Some((c, label)) = self.remote_chip() {
             render::put(buf, c.x, c.y, c.x + c.width, &label, bar.add_modifier(Modifier::BOLD));
         }
         if let Some(c) = self.chip_rect() {
@@ -1701,6 +1808,10 @@ impl App {
                 self.on_update_key(k);
                 return;
             }
+            Mode::Remote(_) => {
+                self.on_remote_key(k);
+                return;
+            }
             Mode::Quit => {
                 if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                     self.quit = true;
@@ -1873,6 +1984,7 @@ impl App {
             KeyCode::Char('R') => self.open_restart_box(),
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char('u') => self.mode = Mode::Update,
+            KeyCode::Char('m') => self.open_remote(),
             KeyCode::Char('r') => {
                 let dead = self.info.get(&self.focus).map_or(false, |i| i.dead);
                 if dead && self.focus == self.master {
@@ -2331,6 +2443,18 @@ impl App {
     }
 }
 
+/// A line of the phone overlay cut to `w` cells: at the spaces when it has some, else (the address) at any character.
+fn fit_line(l: &str, w: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    if l.width() <= w {
+        return vec![l.to_string()];
+    }
+    if l.contains(' ') {
+        return infobox::wrap(l, w);
+    }
+    l.chars().collect::<Vec<_>>().chunks(w).map(|c| c.iter().collect()).collect()
+}
+
 const HELP: &[&str] = &[
     "prefix (default Ctrl-]) then:",
     "  Tab / o     next pane (dashboard: next card)   1-9  pane by number (1 = master)",
@@ -2340,12 +2464,12 @@ const HELP: &[&str] = &[
     "  c           show / hide the worker column",
     "  [           copy mode: j k h l  Ctrl-u Ctrl-d  g G  v V  y  / ? n N  q",
     "  t           transcript of the focused session (clean history)",
-    "  ]           send the prefix key itself to the pane",
-    "  p           paste the in-app register (last copy)",
+    "  ]           send the prefix key itself to the pane     p  paste the in-app register (last copy)",
     "  r           restart the master pane when it has ended",
     "  q           quit: ends the master and every worker (asks first)",
     "  R           restart the app, asks first. y: new binary here, panes keep running; e: all resume",
     "  u           update: what is installed, check now, restart to apply, auto-update on / off",
+    "  m           phone: remote control from a phone's browser on this Wi-Fi (QR, paired phones, stop)",
     "  d           detach (attach mode): panes keep running     ?  this help",
     "",
     "mouse: click focuses · wheel scrolls (or goes to claude) · drag selects and copies",
@@ -2524,6 +2648,7 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
         check_tty: false,
         banner_ttl: Duration::from_secs(4),
         update_seen: None,
+        remote: opts.remote.clone(),
         sticky: false,
         restore: None,
         register: String::new(),

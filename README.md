@@ -206,6 +206,7 @@ Answer it in the pane; the card of that worker says `asks you` while it waits.
 | --- | --- |
 | [Dashboard](docs/dashboard/README.md) · [Grid](docs/grid/README.md) · [Home screen](docs/home/README.md) | the window, its layouts, keys and mouse |
 | [Restart](docs/restart/README.md) · [Update](docs/update/README.md) | how sessions come back, how releases are checked |
+| [Remote](docs/remote/README.md) | watch and steer the panes from a phone's browser on your Wi-Fi |
 | [MCP tools](docs/p6/tools.md) · [Master's instructions](instructions.md) | what the master and the workers can call, and what the master is told |
 | [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) | Linux, Windows and other agents; what changed |
 

@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Remote control from a phone's browser, on the same Wi-Fi, nothing to install on the phone or the Mac (the page and its terminal emulator are in the binary). Off until started: `Ctrl-] m` (then `s` or `v`) or `--remote-web`. It listens on the Mac's LAN address only; the pairing QR (one use, 2 minutes) is shown only in the panel; everything is sealed with a key only the QR carries; paired phones are listed with per-phone revoke and view-only or control; the status bar shows `◉ phone` while on. See docs/remote.
+
 ## [0.5.4] - 2026-12-19
 
 ### Changed

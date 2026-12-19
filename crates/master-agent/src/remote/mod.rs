@@ -10,6 +10,7 @@ mod conn;
 mod http;
 mod lan;
 mod secret;
+mod ui;
 
 pub use auth::{DeviceInfo, Mode};
 pub use lan::Iface;
@@ -51,7 +52,6 @@ struct Running {
     sh: Arc<Shared>,
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
-    mode: Mode,
 }
 
 /// What the window shows about it.
@@ -70,7 +70,7 @@ pub struct Status {
 #[derive(Clone, Debug)]
 pub struct Pairing {
     pub url: String,
-    pub qr: Vec<String>,
+    pub modules: Vec<Vec<bool>>,
     pub mode: Mode,
     pub expires_in_s: u64,
 }
@@ -79,16 +79,31 @@ pub struct Remote {
     m: Arc<Manager>,
     /// how long a pairing QR lives
     ttl: Duration,
+    /// where to listen when the user named an address (--remote-web <ip>); None: this Mac's LAN address
+    want: Option<String>,
     run: Mutex<Option<Running>>,
     error: Mutex<Option<String>>,
 }
 
-pub fn qr_lines(url: &str) -> Vec<String> {
-    use qrcode::render::unicode::Dense1x2;
-    match qrcode::QrCode::new(url.as_bytes()) {
-        Ok(q) => q.render::<Dense1x2>().quiet_zone(true).build().lines().map(String::from).collect(),
-        Err(e) => vec![format!("(no QR: {e})")],
-    }
+/// The QR's dark modules, quiet zone (4 modules) included. Low error correction: the shortest QR for a URL of ~110 bytes (version 5), which fits a terminal.
+pub fn qr_modules(url: &str) -> Vec<Vec<bool>> {
+    use qrcode::{Color, EcLevel, QrCode};
+    let Ok(q) = QrCode::with_error_correction_level(url.as_bytes(), EcLevel::L) else { return vec![] };
+    let (w, q4) = (q.width(), 4);
+    let cols = q.to_colors();
+    (0..w + 2 * q4)
+        .map(|y| (0..w + 2 * q4).map(|x| x >= q4 && y >= q4 && x < w + q4 && y < w + q4 && cols[(y - q4) * w + (x - q4)] == Color::Dark).collect())
+        .collect()
+}
+
+/// The QR as text for a terminal that has no window to draw it in (a headless serve): black on white half blocks, whatever the theme.
+pub fn qr_ansi(modules: &[Vec<bool>]) -> String {
+    let at = |y: usize, x: usize| modules.get(y).is_some_and(|r| r[x]);
+    let w = modules.first().map_or(0, |r| r.len());
+    (0..modules.len().div_ceil(2))
+        .map(|r| (0..w).map(|x| format!("\x1b[{};{}m▀", if at(2 * r, x) { 30 } else { 37 }, if at(2 * r + 1, x) { 40 } else { 47 })).collect::<String>() + "\x1b[0m")
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Where to listen: an address given by the user (IP, or IP:port; port 0 or none: any), else this Mac's LAN address.
@@ -107,23 +122,28 @@ fn resolve_in(want: Option<&str>, ifaces: &[Iface]) -> Result<SocketAddr, String
 }
 
 impl Remote {
-    pub fn new(m: Arc<Manager>, ttl: Duration) -> Arc<Remote> {
-        Arc::new(Remote { m, ttl, run: Mutex::new(None), error: Mutex::new(None) })
+    pub fn new(m: Arc<Manager>, ttl: Duration, want: Option<String>) -> Arc<Remote> {
+        Arc::new(Remote { m, ttl, want, run: Mutex::new(None), error: Mutex::new(None) })
     }
 
     pub fn interfaces(&self) -> Vec<Iface> {
         lan::interfaces()
     }
 
-    /// Listen on `want` (default: the LAN address) and open a pairing. Already on: only a new pairing.
-    pub fn start(&self, want: Option<&str>, mode: Mode) -> Result<(), String> {
+    /// The address the user asked for with --remote-web <ip>, if any.
+    pub fn want_addr(&self) -> Option<&str> {
+        self.want.as_deref()
+    }
+
+    /// Listen (on the address asked for, else the LAN one) and open a pairing. Already on: only a new pairing.
+    pub fn start(&self, mode: Mode) -> Result<(), String> {
         let mut run = self.run.lock().unwrap();
         if run.is_some() {
             drop(run);
             self.repair(mode);
             return Ok(());
         }
-        let r = self.boot(want, mode);
+        let r = self.boot(self.want.as_deref());
         match r {
             Ok(r) => {
                 *self.error.lock().unwrap() = None;
@@ -138,7 +158,7 @@ impl Remote {
         }
     }
 
-    fn boot(&self, want: Option<&str>, mode: Mode) -> Result<Running, String> {
+    fn boot(&self, want: Option<&str>) -> Result<Running, String> {
         let bind = resolve_addr(want)?;
         let listener = TcpListener::bind(bind).map_err(|e| format!("cannot listen on {bind}: {e}"))?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
@@ -157,7 +177,7 @@ impl Remote {
             let (sh, stop, conns) = (sh.clone(), stop.clone(), conns.clone());
             std::thread::spawn(move || accept_loop(listener, sh, stop, conns));
         }
-        Ok(Running { sh, addr, stop, mode })
+        Ok(Running { sh, addr, stop })
     }
 
     /// Close the listener, end every connection, forget every device.
@@ -172,9 +192,8 @@ impl Remote {
 
     /// A new pairing token (the old QR dies). `None`: remote is off.
     pub fn repair(&self, mode: Mode) -> Option<()> {
-        let mut run = self.run.lock().unwrap();
-        let r = run.as_mut()?;
-        r.mode = mode;
+        let run = self.run.lock().unwrap();
+        let r = run.as_ref()?;
         r.sh.auth.new_pairing(self.ttl, mode);
         Some(())
     }
@@ -210,7 +229,7 @@ impl Remote {
         let token = r.sh.auth.pairing_token()?;
         let key = *r.sh.key.lock().unwrap();
         let url = format!("http://{}/#t={token}&k={}", r.addr, B64URL.encode(key));
-        Some(Pairing { qr: qr_lines(&url), url, mode, expires_in_s })
+        Some(Pairing { modules: qr_modules(&url), url, mode, expires_in_s })
     }
 }
 
@@ -378,8 +397,8 @@ mod tests {
 
     fn started(mode: Mode) -> (Arc<Remote>, Arc<Manager>, u32, SocketAddr) {
         let (m, pane) = manager_with_cat();
-        let r = Remote::new(m.clone(), Duration::from_secs(120));
-        r.start(Some("127.0.0.1:0"), mode).unwrap();
+        let r = Remote::new(m.clone(), Duration::from_secs(120), Some("127.0.0.1".into()));
+        r.start(mode).unwrap();
         let addr = r.status().addr.unwrap();
         (r, m, pane, addr)
     }
@@ -423,10 +442,20 @@ mod tests {
     #[test]
     fn a_start_that_finds_no_lan_address_says_so_and_listens_nowhere() {
         let (m, _) = manager_with_cat();
-        let r = Remote::new(m, Duration::from_secs(1));
+        let r = Remote::new(m, Duration::from_secs(1), None);
         // the check is the same one start() makes first: an empty list is the Mac with no network
         assert!(resolve_in(None, &[]).is_err());
         assert!(!r.status().on && r.pairing().is_none());
+    }
+
+    #[test]
+    fn the_qr_of_a_pairing_url_is_small_enough_for_a_terminal_and_square() {
+        let url = "http://192.168.1.10:50436/#t=0123456789abcdef0123456789abcdef&k=0123456789abcdef0123456789abcdef0123456789a";
+        let m = qr_modules(url);
+        assert!(m.len() <= 49 && m.len() >= 29 && m.iter().all(|r| r.len() == m.len()), "{}x{}", m.len(), m[0].len());
+        assert!(m[0].iter().all(|d| !d) && m[3].iter().all(|d| !d), "four modules of quiet zone");
+        assert!(m[4][4], "the finder pattern's corner starts right after it");
+        assert!(qr_ansi(&m).lines().count() == m.len().div_ceil(2));
     }
 
     #[test]

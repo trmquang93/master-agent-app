@@ -213,9 +213,6 @@ impl Auth {
     pub fn alive(&self, device: u32) -> bool {
         self.st.lock().unwrap().devices.iter().any(|d| d.id == device)
     }
-    pub fn live_connections(&self) -> usize {
-        self.st.lock().unwrap().devices.iter().map(|d| d.live.len()).sum()
-    }
 
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let now = Instant::now();

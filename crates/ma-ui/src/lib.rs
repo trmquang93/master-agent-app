@@ -14,6 +14,7 @@ pub mod openurl;
 pub mod outertty;
 pub mod overlay;
 pub mod prefs;
+pub mod remote;
 pub mod render;
 pub mod termprobe;
 

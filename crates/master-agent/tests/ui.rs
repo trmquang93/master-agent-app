@@ -7106,3 +7106,227 @@ fn after_a_handoff_e_restarts_everything_and_the_sessions_resume() {
     // (the ended children of the first daemon were waited for by this window: no zombie is left of them)
     until("no zombie of the handed panes", 10, || handed.iter().all(|(_, p)| !proc_stat(*p).starts_with('Z')));
 }
+
+
+// ---- phone: remote control from a phone's browser (prefix m) -------------------------------------------------------------------------------------
+
+/// Seals and opens the page's messages the way web/app.js does: NaCl secretbox, nonce = direction(1) | salt(15) | counter(8, big endian).
+struct Seal {
+    sb: crypto_secretbox::XSalsa20Poly1305,
+    salt: [u8; 15],
+    n: u64,
+}
+impl Seal {
+    fn new(key: &[u8]) -> Seal {
+        use crypto_secretbox::aead::KeyInit;
+        Seal { sb: crypto_secretbox::XSalsa20Poly1305::new(key.into()), salt: [7u8; 15], n: 0 }
+    }
+    fn seal(&mut self, v: &Value) -> String {
+        use base64::Engine as _;
+        use crypto_secretbox::aead::Aead;
+        let mut nonce = [0u8; 24];
+        nonce[0] = 2;
+        nonce[1..16].copy_from_slice(&self.salt);
+        nonce[16..].copy_from_slice(&self.n.to_be_bytes());
+        self.n += 1;
+        let mut out = nonce.to_vec();
+        out.extend(self.sb.encrypt((&nonce).into(), v.to_string().as_bytes()).unwrap());
+        base64::engine::general_purpose::STANDARD.encode(out)
+    }
+    fn open(&self, s: &str) -> Value {
+        use base64::Engine as _;
+        use crypto_secretbox::aead::Aead;
+        let b = base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+        serde_json::from_slice(&self.sb.decrypt(b[..24].into(), &b[24..]).unwrap()).unwrap()
+    }
+}
+
+struct PhoneWs {
+    ws: tungstenite::WebSocket<std::net::TcpStream>,
+    seal: Seal,
+}
+impl PhoneWs {
+    /// pair with the URL the overlay shows (http://ip:port/#t=...&k=...)
+    fn pair(url: &str, label: &str) -> PhoneWs {
+        use base64::Engine as _;
+        let (base, frag) = url.split_once("/#").unwrap();
+        let get = |k: &str| frag.split('&').find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string();
+        let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(get("k")).unwrap();
+        let s = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (ws, _) = tungstenite::client(format!("ws://{}/ws", base.trim_start_matches("http://")), s).unwrap();
+        let mut p = PhoneWs { ws, seal: Seal::new(&key) };
+        let ch = p.recv_until(|v| v["t"] == "challenge");
+        p.send(&json!({"t": "hello", "c": ch["c"], "token": get("t"), "label": label}));
+        let ok = p.recv_until(|v| v["t"] == "hello_ok" || v["t"] == "denied");
+        assert_eq!(ok["t"], "hello_ok", "{ok}");
+        p
+    }
+    fn send(&mut self, v: &Value) {
+        let s = self.seal.seal(v);
+        self.ws.send(tungstenite::Message::text(s)).unwrap();
+    }
+    fn recv_until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            match self.ws.read() {
+                Ok(tungstenite::Message::Text(t)) => {
+                    let v = self.seal.open(t.as_str());
+                    if pred(&v) {
+                        return v;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => panic!("the socket ended before the message came: {e}"),
+            }
+        }
+    }
+}
+
+/// The QR the overlay paints (black / white half blocks), read back from the outer screen's cells and decoded.
+fn qr_on_screen(o: &Outer) -> Option<String> {
+    let t = o.term.lock().unwrap();
+    let s = t.screen();
+    let (rows, cols) = (s.size().0.get(), s.size().1.get());
+    let dark = |c: vt100::Color| c == vt100::Color::Idx(0);
+    let mut grid: Vec<Vec<bool>> = vec![];
+    for r in 0..rows {
+        let mut line: Vec<(bool, bool)> = vec![];
+        for c in 0..cols {
+            if let Some(cell) = s.cell(r, c) {
+                if cell.contents() == "▀" && matches!(cell.fgcolor(), vt100::Color::Idx(0) | vt100::Color::Idx(15)) && matches!(cell.bgcolor(), vt100::Color::Idx(0) | vt100::Color::Idx(15)) {
+                    line.push((dark(cell.fgcolor()), dark(cell.bgcolor())));
+                }
+            }
+        }
+        if line.len() >= 20 {
+            grid.push(line.iter().map(|p| p.0).collect());
+            grid.push(line.iter().map(|p| p.1).collect());
+        }
+    }
+    if grid.is_empty() {
+        return None;
+    }
+    let scale = 6;
+    let (h, w) = (grid.len() * scale, grid[0].len() * scale);
+    let mut img = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| if grid[y / scale][x / scale] { 0 } else { 255 });
+    let g = img.detect_grids();
+    let (_, content) = g.first()?.decode().ok()?;
+    Some(content)
+}
+
+fn listeners(pid: u32) -> Option<String> {
+    let o = std::process::Command::new("lsof").args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &pid.to_string()]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+fn http_get(addr: &str, path: &str) -> Option<String> {
+    use std::io::Read as _;
+    let mut s = std::net::TcpStream::connect(addr).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+fn url_on_screen(t: &str) -> String {
+    let l = t.lines().find(|l| l.contains("#t=") && l.contains("&k=")).unwrap_or_else(|| panic!("no pairing URL on the screen:\n{t}"));
+    l.split_whitespace().find(|w| w.starts_with("http://")).unwrap().to_string()
+}
+
+fn evidence(name: &str, text: &str) {
+    if let Ok(d) = std::env::var("REMOTE_EVIDENCE") {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(Path::new(&d).join(name), text);
+    }
+}
+
+#[test]
+fn ui_phone_is_off_until_asked_then_listens_on_one_address_and_shows_the_qr_only_in_the_overlay() {
+    let mut o = Outer::launch("phone-on", 200, 50, &[("MASTER_AGENT_REMOTE_ADDR", "127.0.0.1")]);
+    o.wait_for("○ master");
+    let pid = o.child.process_id().unwrap();
+    if let Some(l) = listeners(pid) {
+        assert!(!l.contains("LISTEN"), "no flag, no key: nothing listens: {l}");
+    }
+    o.send(PREFIX);
+    o.send(b"m");
+    let t = o.wait_for("Remote control is OFF");
+    assert!(t.contains("127.0.0.1 only") && t.contains("secrets included") && t.contains("[s] start (control)"), "{t}");
+    assert!(!t.contains("#t="), "no pairing exists yet");
+    evidence("overlay-off.txt", &o.settle());
+    o.send(b"s");
+    let t = o.wait_for("Remote control is ON");
+    let url = url_on_screen(&t);
+    let addr = url.trim_start_matches("http://").split('/').next().unwrap().to_string();
+    assert!(addr.starts_with("127.0.0.1:"), "{addr}");
+    assert!(http_get(&addr, "/").unwrap().starts_with("HTTP/1.1 200"), "the page is served");
+    if let Some(l) = listeners(pid) {
+        assert!(l.contains(&format!("127.0.0.1:{}", addr.split(':').nth(1).unwrap())) && !l.contains("*:"), "one address, not every interface: {l}");
+    }
+    assert_eq!(qr_on_screen(&o).as_deref(), Some(url.as_str()), "the QR on the screen decodes to the URL shown under it");
+    evidence("overlay-on.txt", &o.settle());
+    // hidden again on Esc: the secret is on screen only while the overlay is
+    o.send(b"\x1b");
+    let t = o.wait("overlay closed", |t| !t.contains("Remote control is ON"));
+    assert!(!t.contains("#t=") && qr_on_screen(&o).is_none(), "{t}");
+    assert!(t.contains("◉ phone"), "the status bar says remote is on: {t}");
+    assert!(!std::fs::read_to_string(o.dir.join("stderr.txt")).unwrap_or_default().contains("#t="), "never on stderr either");
+    // shown again on demand; stop closes the port
+    o.send(PREFIX);
+    o.send(b"m");
+    o.wait_for("Remote control is ON");
+    o.send(b"x");
+    let t = o.wait("stopped", |t| t.contains("remote control stopped"));
+    assert!(!t.contains("◉ phone"), "{t}");
+    let end = Instant::now() + Duration::from_secs(5);
+    while http_get(&addr, "/").is_some() {
+        assert!(Instant::now() < end, "the port is still open after stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn ui_phone_devices_are_listed_toggled_and_revoked_and_the_chip_counts_them() {
+    let mut o = Outer::launch("phone-dev", 200, 50, &[("MASTER_AGENT_REMOTE_ADDR", "127.0.0.1")]);
+    o.wait_for("○ master");
+    o.send(PREFIX);
+    o.send(b"m");
+    o.wait_for("Remote control is OFF");
+    o.send(b"s");
+    let url = url_on_screen(&o.wait_for("Remote control is ON"));
+    let mut phone = PhoneWs::pair(&url, "Test iPhone");
+    let t = o.wait("the QR is spent", |t| t.contains("No QR on offer"));
+    assert!(!t.contains("#t="), "a used QR is not shown any more: {t}");
+    o.send(b"d");
+    let t = o.wait_for("Test iPhone");
+    assert!(t.contains("Paired phones (1)") && t.contains("control") && t.contains("connected"), "{t}");
+    evidence("overlay-devices.txt", &o.settle());
+    // view only: the phone hears it, and its typing is refused
+    o.send(b"m");
+    assert_eq!(phone.recv_until(|v| v["ev"] == "mode")["mode"], "view");
+    o.wait("view only in the list", |t| t.contains("view only"));
+    phone.send(&json!({"t": "input", "pane": 1, "b64": "eA=="}));
+    assert_eq!(phone.recv_until(|v| v["ev"] == "error")["error"], "view only");
+    // revoke: the phone is cut off and the list is empty
+    o.send(b"r");
+    assert_eq!(phone.recv_until(|v| v["ev"] == "bye")["reason"], "revoked");
+    o.wait("empty list", |t| t.contains("Paired phones (0)"));
+    o.send(b"\x1b");
+    o.send(b"\x1b");
+    let t = o.wait("closed", |t| !t.contains("Paired phones"));
+    assert!(t.contains("◉ phone") && !t.contains("◉ phone 1"), "on, nobody connected: {t}");
+}
+
+#[test]
+fn ui_phone_in_a_small_window_shows_the_address_instead_of_the_qr() {
+    let mut o = Outer::launch("phone-small", 100, 30, &[("MASTER_AGENT_REMOTE_ADDR", "127.0.0.1")]);
+    o.wait_for("○ master");
+    o.send(PREFIX);
+    o.send(b"m");
+    o.wait_for("Remote control is OFF");
+    o.send(b"s");
+    let t = o.wait_for("too small for the QR");
+    assert!(qr_on_screen(&o).is_none());
+    assert!(t.contains("#t="), "the address is there to type: {t}");
+}

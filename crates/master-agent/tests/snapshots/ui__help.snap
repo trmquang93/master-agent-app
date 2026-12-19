@@ -17,12 +17,12 @@ expression: snap(&o)
                             │   c           show / hide the worker column                                                          │
                             │   [           copy mode: j k h l  Ctrl-u Ctrl-d  g G  v V  y  / ? n N  q                             │
                             │   t           transcript of the focused session (clean history)                                      │
-                            │   ]           send the prefix key itself to the pane                                                 │
-                            │   p           paste the in-app register (last copy)                                                  │
+                            │   ]           send the prefix key itself to the pane     p  paste the in-app register (last copy)    │
                             │   r           restart the master pane when it has ended                                              │
                             │   q           quit: ends the master and every worker (asks first)                                    │
                             │   R           restart the app, asks first. y: new binary here, panes keep running; e: all resume     │
                             │   u           update: what is installed, check now, restart to apply, auto-update on / off           │
+                            │   m           phone: remote control from a phone's browser on this Wi-Fi (QR, paired phones, stop)   │
                             │   d           detach (attach mode): panes keep running     ?  this help                              │
                             │                                                                                                      │
                             │ mouse: click focuses · wheel scrolls (or goes to claude) · drag selects and copies                   │
