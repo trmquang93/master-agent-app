@@ -7296,7 +7296,9 @@ fn ui_phone_devices_are_listed_toggled_and_revoked_and_the_chip_counts_them() {
     o.send(b"s");
     let url = url_on_screen(&o.wait_for("Remote control is ON"));
     let mut phone = PhoneWs::pair(&url, "Test iPhone");
-    let t = o.wait("the QR is spent", |t| t.contains("No QR on offer"));
+    o.wait("the QR is spent", |t| t.contains("No QR on offer"));
+    // the frame that says so arrives in pieces: judge the screen once it has settled
+    let t = o.settle();
     assert!(!t.contains("#t="), "a used QR is not shown any more: {t}");
     o.send(b"d");
     let t = o.wait_for("Test iPhone");

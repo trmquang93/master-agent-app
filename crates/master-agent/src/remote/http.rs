@@ -8,10 +8,12 @@ const APP_JS: &str = include_str!("../../web/app.js");
 const XTERM_JS: &str = include_str!("../../web/xterm.js");
 const XTERM_CSS: &str = include_str!("../../web/xterm.css");
 const NACL_JS: &str = include_str!("../../web/nacl.js");
+const APP_CSS: &str = include_str!("../../web/app.css");
 
 pub fn asset(path: &str) -> Option<(&'static str, &'static str)> {
     Some(match path {
         "/" | "/index.html" => ("text/html; charset=utf-8", INDEX),
+        "/app.css" => ("text/css; charset=utf-8", APP_CSS),
         "/app.js" => ("application/javascript; charset=utf-8", APP_JS),
         "/xterm.js" => ("application/javascript; charset=utf-8", XTERM_JS),
         "/xterm.css" => ("text/css; charset=utf-8", XTERM_CSS),
@@ -134,5 +136,30 @@ mod tests {
         }
         let (_, index) = asset("/").unwrap();
         assert!(!index.contains("<script>") && !index.contains("onclick="), "no inline script in the page");
+    }
+
+    #[test]
+    fn the_page_loads_only_its_own_files_and_every_one_of_them_is_served() {
+        let (ct, index) = asset("/").unwrap();
+        assert!(ct.starts_with("text/html"));
+        // every src/href of the page is a path on this server (no CDN, no font service), and each of them is an embedded asset
+        let mut refs = vec![];
+        for attr in ["src=\"", "href=\""] {
+            for part in index.split(attr).skip(1) {
+                refs.push(part.split('"').next().unwrap().to_string());
+            }
+        }
+        assert!(refs.len() >= 5, "{refs:?}");
+        for r in refs {
+            if r.starts_with("data:") || r.starts_with('#') {
+                continue;
+            }
+            assert!(r.starts_with('/') && !r.starts_with("//"), "{r} leaves this server");
+            assert!(asset(&r).is_some(), "{r} is not embedded");
+        }
+        assert_eq!(asset("/app.css").unwrap().0, "text/css; charset=utf-8");
+        for (_, body) in ["/app.js", "/app.css"].iter().filter_map(|p| asset(p)) {
+            assert!(!body.contains("https://"), "nothing is fetched from the internet");
+        }
     }
 }

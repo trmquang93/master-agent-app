@@ -1,42 +1,103 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0b0b0c">
 <meta name="referrer" content="no-referrer">
 <title>master-agent remote</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/xterm.css">
-<style>
- :root{color-scheme:dark}
- *{box-sizing:border-box}
- body{margin:0;background:#111;color:#ddd;font:14px -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh}
- header{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#1b1b1b;border-bottom:1px solid #333}
- #dot{width:10px;height:10px;border-radius:50%;background:#a33}
- #dot.on{background:#3a3}
- #status{flex:1;font-size:12px;color:#999;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
- #tabs{display:flex;gap:6px;overflow-x:auto;padding:6px 10px;background:#161616;border-bottom:1px solid #333}
- .tab{flex:none;padding:6px 10px;border-radius:14px;background:#262626;border:1px solid #333;color:#ccc;font-size:13px}
- .tab.sel{background:#2b4a7a;border-color:#4a7ac0;color:#fff}
- .tab .b{font-size:11px;opacity:.8;margin-left:6px}
- .tab .b.busy{color:#fc6}.tab .b.permission,.tab .b.dialog,.tab .b.trust{color:#f66}.tab .b.idle{color:#6c6}
- #termwrap{flex:1;overflow:auto;position:relative;background:#000}
- .pane{display:none;transform-origin:0 0}
- .pane.sel{display:block}
- #board{max-height:30%;overflow:auto;padding:6px 10px;border-top:1px solid #333;background:#161616;font-size:13px}
- #board h4{margin:2px 0;color:#999;font-weight:600}
- .item{padding:3px 0;border-bottom:1px solid #222}.item .k{color:#8ab;margin-right:6px}
- #compose{display:flex;gap:6px;padding:6px 10px;background:#1b1b1b}
- #compose input{flex:1;font-size:16px;padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
- button{font:inherit;color:#eee;background:#333;border:1px solid #555;border-radius:8px;padding:8px 10px}
- #keys{display:flex;gap:6px;overflow-x:auto;padding:6px 10px calc(6px + env(safe-area-inset-bottom));background:#1b1b1b}
- #keys button{flex:none;min-width:44px}
- #err{color:#f88;font-size:12px;padding:0 10px}
-</style></head><body>
-<header><span id="dot"></span><span id="status">connecting…</span><button id="logout" title="forget this phone">Sign out</button></header>
-<div id="tabs"></div>
-<div id="termwrap"></div>
-<div id="board"></div>
-<div id="err"></div>
-<form id="compose"><input id="msg" autocomplete="off" autocapitalize="sentences" placeholder="Message to the selected session"><button>Send</button></form>
-<div id="keys"></div>
-<script src="/nacl.js"></script><script src="/xterm.js"></script><script src="/app.js"></script>
-</body></html>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="app" id="app">
+
+<div class="offbar" id="offbar" hidden></div>
+
+<section class="screen" id="s-pair"><div class="center" id="pair"></div></section>
+
+<section class="screen" id="s-home">
+  <header class="bar"><h1>master-agent <span class="chip view" id="home-view" hidden>VIEW ONLY</span></h1><div class="conn" data-conn></div></header>
+  <div class="scroll" id="home-list"></div>
+  <nav class="tabs" aria-label="Sections" data-tabs></nav>
+</section>
+
+<section class="screen" id="s-worker">
+  <header class="bar">
+    <a class="ibtn back" href="#home" aria-label="Back to workers">←</a>
+    <h1 id="w-title"></h1>
+    <a class="ibtn" id="w-term" href="#home" aria-label="Open the terminal">⌗ Term</a>
+  </header>
+  <div class="banner warn" id="w-view" hidden><span aria-hidden="true">🔒</span><div class="grow">View only. This phone can read, not type.</div></div>
+  <div class="banner" id="w-ended" hidden></div>
+  <div class="scroll chat" id="chat"></div>
+  <div class="toast" id="toast" role="status"></div>
+  <div class="dock" id="w-dock">
+    <div class="guard" id="w-guard" hidden><span class="dot dialog">!</span><div class="grow" id="w-guard-t"></div></div>
+    <div class="keys" id="w-keys"></div>
+    <div class="compose">
+      <textarea rows="1" id="w-msg" aria-label="Message" autocomplete="off" autocapitalize="sentences"></textarea>
+      <button class="send" id="w-send" aria-label="Send">↑</button>
+    </div>
+  </div>
+  <div class="dock" id="w-lock" hidden>
+    <div class="lock"><span aria-hidden="true">🔒</span><span>View only. No keys, no text. The Mac refuses input from this phone.</span></div>
+    <a class="btn quiet" id="w-lock-term" href="#home">Open terminal (read only)</a>
+  </div>
+</section>
+
+<section class="screen" id="s-dialog">
+  <header class="bar">
+    <a class="ibtn back" href="#home" aria-label="Back to workers">←</a>
+    <h1 id="d-title"></h1>
+    <a class="ibtn" id="d-term" href="#home" aria-label="Open the terminal">⌗ Term</a>
+  </header>
+  <div class="banner warn" id="d-view" hidden><span aria-hidden="true">🔒</span><div class="grow">View only. Answer on the Mac.</div></div>
+  <div class="scroll chat" id="d-chat"></div>
+  <div class="answer" id="answer"></div>
+</section>
+
+<section class="screen term" id="s-terminal">
+  <header class="bar">
+    <a class="ibtn back" id="t-back" href="#home" aria-label="Back">←</a>
+    <h1 id="t-title"></h1>
+    <button class="ibtn" data-zoom="-1" aria-label="Smaller text">A−</button>
+    <button class="ibtn" data-zoom="1" aria-label="Larger text">A+</button>
+  </header>
+  <div class="term-wrap">
+    <nav class="term-rail" aria-label="Terminal tools">
+      <a class="ibtn" id="t-back2" href="#home" aria-label="Back">←</a>
+      <button class="ibtn" data-zoom="1" aria-label="Larger text">A+</button>
+      <button class="ibtn" data-zoom="-1" aria-label="Smaller text">A−</button>
+      <button class="ibtn" data-zoom="0" aria-label="Fit width">⤢</button>
+    </nav>
+    <div class="term-scroll" id="term-scroll" tabindex="0" aria-label="Terminal output, scrolls both ways"></div>
+    <div class="term-hint" id="term-hint">Drag to scroll · pinch to zoom · the pane keeps its size</div>
+  </div>
+  <div class="term-keys" id="term-keys"></div>
+</section>
+
+<section class="screen" id="s-items">
+  <header class="bar"><h1>Open items <small id="i-n"></small></h1><div class="conn" data-conn></div></header>
+  <div class="filters" id="i-filters" role="group" aria-label="Filter by kind"></div>
+  <div class="scroll" id="i-list"></div>
+  <nav class="tabs" aria-label="Sections" data-tabs></nav>
+</section>
+
+<section class="screen" id="s-settings">
+  <header class="bar"><h1>Settings</h1><div class="conn" data-conn></div></header>
+  <div class="scroll" id="set"></div>
+  <nav class="tabs" aria-label="Sections" data-tabs></nav>
+</section>
+
+<section class="screen" id="s-revoked"><div class="center" id="revoked"></div></section>
+
+</div>
+<div class="sheet-bg" id="sheet" hidden></div>
+<script src="/nacl.js"></script>
+<script src="/xterm.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

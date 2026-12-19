@@ -522,6 +522,51 @@ mod tests {
     }
 
     #[test]
+    fn the_boards_items_reach_the_phone_in_the_shape_the_page_reads() {
+        let (r, m, _pane, addr) = started(Mode::Control);
+        m.set_items(ma_proto::BoardItems {
+            focus: Some("f1".into()),
+            items: vec![ma_proto::OpenItem { id: "i11".into(), kind: "ask".into(), text: "Which lifetime?".into(), worker: "api-auth".into(), due: "2026-12-20 17:00".into(), ..Default::default() }],
+            done: vec![ma_proto::EndedWorker { name: "release".into(), summary: "shipped".into(), ended_ms: 5, how: "stopped".into(), status: None }],
+            ..Default::default()
+        });
+        let (mut p, _, _) = pair(&r, addr, "x");
+        let init = p.recv_until(|v| v["t"] == "init").unwrap();
+        let i = &init["items"]["items"][0];
+        assert_eq!((i["id"].as_str(), i["kind"].as_str(), i["text"].as_str(), i["worker"].as_str(), i["due"].as_str()), (Some("i11"), Some("ask"), Some("Which lifetime?"), Some("api-auth"), Some("2026-12-20 17:00")));
+        assert_eq!(init["items"]["done"][0]["name"], "release");
+        // a change reaches an open page too
+        m.set_items(ma_proto::BoardItems::default());
+        let ev = p.recv_until(|v| v["ev"] == "items");
+        assert!(ev.is_some_and(|e| e["items"].as_array().unwrap().is_empty()), "the page is told when the items change");
+    }
+
+    #[test]
+    fn a_phone_names_itself_goes_down_to_view_only_never_up_and_control_may_revoke_another() {
+        let (r, _m, pane, addr) = started(Mode::Control);
+        let (mut a, _, _) = pair(&r, addr, "first");
+        r.repair(Mode::Control).unwrap();
+        let (mut b, _, _) = pair(&r, addr, "second");
+        a.send(json!({"t": "me", "label": "Quang's iPhone", "mode": "control"}));
+        let d = a.recv_until(|v| v["ev"] == "devices").unwrap();
+        let mine = d["devices"].as_array().unwrap().iter().find(|x| x["id"] == d["you"]).unwrap();
+        assert_eq!((mine["label"].as_str(), mine["mode"].as_str()), (Some("Quang's iPhone"), Some("control")), "named; asking for control changes nothing");
+        assert_eq!(d["devices"].as_array().unwrap().len(), 2);
+        a.send(json!({"t": "me", "mode": "view"}));
+        assert_eq!(a.recv_until(|v| v["ev"] == "mode").unwrap()["mode"], "view");
+        a.send(json!({"t": "input", "pane": pane, "b64": B64.encode(b"x")}));
+        assert_eq!(a.recv_until(|v| v["ev"] == "error").unwrap()["error"], "view only");
+        a.send(json!({"t": "me", "mode": "control"}));
+        a.send(json!({"t": "revoke", "device": d["you"]}));
+        assert_eq!(a.recv_until(|v| v["ev"] == "error").unwrap()["for"], "revoke", "a view only phone cannot end sessions");
+        let ida = d["you"].clone();
+        b.send(json!({"t": "revoke", "device": ida}));
+        let after = b.recv_until(|v| v["ev"] == "devices").unwrap();
+        assert_eq!(after["devices"].as_array().unwrap().len(), 1, "the other phone is gone from the list");
+        assert_eq!(a.recv_until(|v| v["ev"] == "bye").unwrap()["reason"], "revoked");
+    }
+
+    #[test]
     fn revoking_a_device_ends_its_connection_at_once_and_only_that_one() {
         let (r, _m, _, addr) = started(Mode::Control);
         let (mut a, _, sa) = pair(&r, addr, "a");

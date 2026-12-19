@@ -25,6 +25,24 @@ It listens on **one** address, the Mac's LAN address (an up, private IPv4 addres
 
 The status bar shows `◉ phone` (and how many phones are connected) while it is on; click it to open the panel.
 
+## The phone page
+
+Scan the QR (or open the URL) and the browser pairs, then shows the same board as the window:
+
+| Screen | What it has |
+|---|---|
+| Pairing | steps while it connects; then a choice of control or view only (it can only go down), and a name for the phone; clear screens for a QR that was used or expired, too many wrong tries, and a phone the Mac signed out |
+| Workers | the board's lanes (Needs you, Working, Idle, Done) as cards: state dot, last line, the dialog's question, an unsent-text marker, the worker's open items; the master first |
+| Worker | the pane's screen as text, a key bar (Esc, Tab, ⇧⏎, ⌫, arrows, ⏎; ^C and ^D need a half-second hold) and a message box that sends through the same guarded send the master uses (a busy pane, a dialog or typed text on the Mac refuses it, and the page says so) |
+| Dialog | opens by itself for a worker that needs you; plain keys for the highlighted choice |
+| Terminal | the pane as a real terminal (xterm.js) you scroll both ways and zoom; it never resizes the pane on the Mac |
+| Items | the master's open items by due date and kind |
+| Settings | this phone (name, read-only), every paired phone with revoke, the connection (route, latency, key fingerprint), sign out |
+
+Light and dark follow the phone; targets are 44 pt, inputs 16 px, and the page keeps clear of the notch and home bar. When the connection drops the last state stays on screen, greyed, with the reconnect countdown, and typing and answering are off until it is back.
+
+Everything the page needs is inside the binary (page, styles, scripts, the terminal emulator): nothing is loaded from the internet.
+
 ## What protects it
 
 - The pairing URL is in the QR and the panel, nowhere else: not on stdout, not in a file, not in scrollback. Its token works once and for 2 minutes; 5 wrong tokens lock pairing for a minute.

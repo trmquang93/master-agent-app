@@ -339,6 +339,29 @@ impl Conn {
                 let _ = self.link.put(&json!({"ev": "pong", "ts": v["ts"]}));
                 return true;
             }
+            // the phone's own settings: its name, and going down to view only (never up: that needs a new QR on the Mac)
+            "me" => {
+                let d = l.grant.device;
+                if let Some(label) = v["label"].as_str() {
+                    sh.auth.rename(d, label);
+                }
+                if v["mode"] == "view" {
+                    sh.auth.set_mode(d, Mode::View);
+                }
+                return self.link.put(&devices_event(&sh, d));
+            }
+            "devices" => return self.link.put(&devices_event(&sh, l.grant.device)),
+            // control may end any phone's session (it could already type into every pane); view only may not
+            "revoke" => {
+                let own = l.grant.device;
+                if mode != Mode::Control {
+                    reply(t, "view only".into());
+                    return true;
+                }
+                let Some(id) = v["device"].as_u64().map(|d| d as u32) else { return true };
+                sh.auth.revoke(id);
+                return id != own && self.link.put(&devices_event(&sh, own));
+            }
             "input" | "keys" | "send" => {}
             _ => return true,
         }
@@ -376,6 +399,17 @@ impl Conn {
         }
         true
     }
+}
+
+/// The paired phones, for the page's settings: who is who, what each may do, whether it is connected now.
+fn devices_event(sh: &Shared, you: u32) -> Value {
+    let list: Vec<Value> = sh
+        .auth
+        .devices()
+        .into_iter()
+        .map(|d| json!({"id": d.id, "label": d.label, "mode": d.mode.name(), "connected": d.connected > 0, "last_seen_ms": d.last_seen_ms, "created_ms": d.created_ms, "expires_in_s": d.expires_in_s}))
+        .collect();
+    json!({"ev": "devices", "you": you, "devices": list})
 }
 
 /// Every pane's snapshot (registered as a viewer in the same step: no byte lost or doubled), the master's id and the board's items.

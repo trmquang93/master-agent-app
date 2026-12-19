@@ -223,6 +223,13 @@ impl Auth {
             .collect()
     }
 
+    /// The phone names itself after pairing.
+    pub fn rename(&self, device: u32, label: &str) {
+        if let Some(d) = self.st.lock().unwrap().devices.iter_mut().find(|d| d.id == device) {
+            d.label = clean_label(label);
+        }
+    }
+
     /// Forget one device: its live connections end now.
     pub fn revoke(&self, device: u32) -> bool {
         let mut s = self.st.lock().unwrap();
