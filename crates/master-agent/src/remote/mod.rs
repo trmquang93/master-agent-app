@@ -11,6 +11,7 @@ mod feed;
 mod http;
 mod images;
 mod lan;
+mod pics;
 mod secret;
 mod ui;
 
@@ -607,6 +608,32 @@ mod tests {
         p.send(json!({"t": "feed", "pane": pane, "after": offset}));
         let f = p.recv_until(|v| v["ev"] == "feed").unwrap();
         assert_eq!((f["items"].as_array().unwrap().len(), f["items"][0]["text"].as_str(), f["items"][0]["end"].as_bool(), f["reset"].as_bool()), (1, Some("Fixed."), Some(true), Some(false)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_picture_in_the_chat_reaches_a_phone_that_controls_and_not_one_that_only_views() {
+        let (r, m, pane, addr) = started(Mode::Control);
+        let dir = std::env::temp_dir().join(format!("ma-pic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_fn(300, 200, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 40, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let line = json!({"type": "user", "message": {"content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": B64.encode(png.into_inner())}}]}});
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        m.pane(pane).unwrap().on_hook("SessionStart", &json!({"session_id": "s", "transcript_path": path.to_str().unwrap()}));
+        let (mut p, _, _) = pair(&r, addr, "x");
+        p.send(json!({"t": "feed", "pane": pane}));
+        let f = p.recv_until(|v| v["ev"] == "feed").unwrap();
+        assert_eq!((f["items"][0]["text"].as_str(), f["items"][0]["pic"]["t"].as_str(), f["items"][0]["pic"]["w"].as_u64()), (Some("[image]"), Some("image/jpeg"), Some(300)));
+        assert!(f["items"][0]["pic"]["d"].as_str().is_some_and(|d| d.len() > 100));
+        // the same phone, view only now: the same chat without a pixel
+        let id = r.status().devices[0].id;
+        assert!(r.set_mode(id, Mode::View));
+        assert_eq!(p.recv_until(|v| v["ev"] == "mode").unwrap()["mode"], "view");
+        p.send(json!({"t": "feed", "pane": pane}));
+        let f = p.recv_until(|v| v["ev"] == "feed").unwrap();
+        assert_eq!((f["items"][0]["text"].as_str(), f["items"][0].get("pic").is_none()), (Some("[image]"), true));
         std::fs::remove_dir_all(&dir).ok();
     }
 

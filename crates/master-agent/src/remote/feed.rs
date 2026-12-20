@@ -1,6 +1,7 @@
 //! A worker's transcript as the phone's chat: its turns (what was asked, what claude answered, the tools it ran and what they
 //! returned), read from the session's JSONL. Everything goes through the one redaction before it is cut, so a cut never hides a
 //! secret; tool inputs are the short summary the window's own transcript view shows, results are cut short, long answers too.
+use super::pics::Pics;
 use ma_master::worker_redact::redact;
 use ma_master::worker_text::{py_strip, strip_control};
 use ma_master::worker_transcript::{interrupt_mark, new_records, summary};
@@ -398,6 +399,11 @@ fn harness_record(record: &Value) -> bool {
 /// sub-agent records, thinking, and everything the harness wrote into the conversation (reminders, command output, task notices, the
 /// compaction summary, synthetic rows).
 pub fn items_of(offset: u64, record: &Value) -> Vec<Value> {
+    items_of_with(offset, record, None)
+}
+
+/// With `pics`, an image becomes a small JPEG in the item (see `pics.rs`); without, the note "[image]" is all there is.
+pub fn items_of_with(offset: u64, record: &Value, mut pics: Option<&mut Pics>) -> Vec<Value> {
     let mut out = vec![];
     let kind = record["type"].as_str().unwrap_or("");
     if kind == "system" && !record["isSidechain"].as_bool().unwrap_or(false) {
@@ -496,11 +502,19 @@ pub fn items_of(offset: u64, record: &Value) -> Vec<Value> {
                     out.push(v);
                 }
                 Some("tool_result") => {
-                    let t = clean(&result_text(&b["content"]));
+                    let raw = result_text(&b["content"]);
+                    let t = clean(&raw);
                     let lines: Vec<&str> = t.lines().collect();
                     let shown = lines.iter().take(RESULT_LINES).copied().collect::<Vec<_>>().join("\n");
                     let (text, cut_chars) = cut(shown, RESULT_CHARS);
-                    let mut v = json!({"k": "result", "id": b["tool_use_id"], "text": text, "err": b["is_error"].as_bool().unwrap_or(false)});
+                    let has_image = b["content"].as_array().is_some_and(|a| a.iter().any(|x| x["type"] == "image"));
+                    let mut v = json!({"k": "result", "id": b["tool_use_id"], "text": if text.is_empty() && has_image { "[image]".to_string() } else { text }, "err": b["is_error"].as_bool().unwrap_or(false)});
+                    if let Some(c) = pics.as_deref_mut() {
+                        let found = c.of_result(&b["content"], &raw, record["cwd"].as_str());
+                        if !found.is_empty() {
+                            v["pics"] = found.into();
+                        }
+                    }
                     if cut_chars || lines.len() > RESULT_LINES {
                         v["cut"] = true.into();
                     }
@@ -512,7 +526,13 @@ pub fn items_of(offset: u64, record: &Value) -> Vec<Value> {
                     }
                     out.push(v);
                 }
-                Some("image") if !hidden => out.push(json!({"k": "note", "text": "[image]"})),
+                Some("image") if !hidden => {
+                    let mut v = json!({"k": "note", "text": "[image]"});
+                    if let Some(p) = pics.as_deref_mut().and_then(|c| c.block(b)) {
+                        v["pic"] = p;
+                    }
+                    out.push(v);
+                }
                 _ => {}
             }
         }
@@ -544,7 +564,13 @@ pub struct Feed {
 
 /// `after` None: the end of the transcript (the last turns). Some(offset): what was written since, or the end again with `reset` when the
 /// file got shorter than that (a new session in the same path).
+#[cfg(test)]
 pub fn read(path: &Path, after: Option<u64>) -> Option<Feed> {
+    read_with(path, after, None)
+}
+
+/// `read` with pictures (for a phone that may control): the newest pictures take the budget first.
+pub fn read_with(path: &Path, after: Option<u64>, mut pics: Option<Pics>) -> Option<Feed> {
     let size = std::fs::metadata(path).ok()?.len();
     let (from, reset) = match after {
         Some(o) if o <= size => (o, false),
@@ -552,7 +578,14 @@ pub fn read(path: &Path, after: Option<u64>) -> Option<Feed> {
         None => (size.saturating_sub(TAIL_BYTES), false),
     };
     let (records, offset) = new_records(Some(path), from);
-    let mut items: Vec<Value> = records.iter().flat_map(|(o, r)| items_of(*o, r)).collect();
+    let mut items: Vec<Value> = match pics.as_mut() {
+        Some(p) => {
+            let mut per: Vec<Vec<Value>> = records.iter().rev().map(|(o, r)| items_of_with(*o, r, Some(&mut *p))).collect();
+            per.reverse();
+            per.into_iter().flatten().collect()
+        }
+        None => records.iter().flat_map(|(o, r)| items_of(*o, r)).collect(),
+    };
     let tail = after.is_none() || reset;
     let mut more = tail && from > 0;
     if tail {
@@ -908,4 +941,53 @@ mod tests {
         assert_eq!(reset.items[0]["text"], "prompt 7");
         assert!(read(&p.with_file_name("nope.jsonl"), None).is_none());
     }
+    fn pic_png(w: u32, h: u32) -> String {
+        use base64::Engine as _;
+        let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 5 % 256) as u8, (y * 9 % 256) as u8, 90, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        crate::remote::secret::B64.encode(out.into_inner())
+    }
+
+    #[test]
+    fn a_picture_is_a_small_jpeg_for_a_phone_that_may_control_and_the_note_for_any_other() {
+        let img = pic_png(1600, 900);
+        let msg = rec(&json!({"type": "user", "message": {"content": [{"type": "text", "text": "look at this"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}}]}}).to_string());
+        let plain = items_of(1, &msg);
+        assert_eq!(texts(&plain), ["user:look at this", "note:[image]"]);
+        assert!(plain.iter().all(|v| v.get("pic").is_none()), "view only: no pixels");
+        let (_t, h) = (0, std::env::temp_dir());
+        let mut p = Pics::with(&h, super::super::pics::FEED_BYTES);
+        let with = items_of_with(1, &msg, Some(&mut p));
+        assert_eq!(with[1]["text"], "[image]", "the note stays for an old page");
+        assert_eq!((with[1]["pic"]["t"].as_str(), with[1]["pic"]["w"].as_u64(), with[1]["pic"]["h"].as_u64()), (Some("image/jpeg"), Some(1024), Some(576)));
+        // a tool result: its text stays, the pictures come with it; image only reads "[image]" for a page that cannot show it
+        let res = rec(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "r1", "content": [{"type": "text", "text": "Screenshot taken"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": pic_png(300, 200)}}]},
+            {"type": "tool_result", "tool_use_id": "r2", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": pic_png(300, 200)}}]}]}}).to_string());
+        let mut p = Pics::with(&h, super::super::pics::FEED_BYTES);
+        let r = items_of_with(2, &res, Some(&mut p));
+        assert_eq!((r[0]["text"].as_str(), r[0]["pics"].as_array().map(|a| a.len())), (Some("Screenshot taken"), Some(1)));
+        assert_eq!((r[1]["text"].as_str(), r[1]["pics"].as_array().map(|a| a.len())), (Some("[image]"), Some(1)));
+        let plain = items_of(2, &res);
+        assert!(plain.iter().all(|v| v.get("pics").is_none()) && plain[1]["text"] == "[image]");
+        // a picture that is not one stays the note, an svg too
+        let bad = rec(&json!({"type": "user", "message": {"content": [{"type": "image", "source": {"type": "base64", "media_type": "image/svg+xml", "data": "PHN2Zy8+"}}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo"}}]}}).to_string());
+        let mut p = Pics::with(&h, super::super::pics::FEED_BYTES);
+        let b = items_of_with(3, &bad, Some(&mut p));
+        assert_eq!(texts(&b), ["note:[image]", "note:[image]"]);
+        assert!(b.iter().all(|v| v.get("pic").is_none()));
+    }
+
+    #[test]
+    fn the_newest_pictures_take_the_budget_and_the_older_ones_stay_a_note() {
+        use base64::Engine as _;
+        let one = super::super::pics::shrink(&crate::remote::secret::B64.decode(pic_png(500, 500)).unwrap()).unwrap().d.len();
+        let lines: Vec<String> = (0..4).map(|i| json!({"type": "user", "message": {"content": [{"type": "text", "text": format!("p{i}")}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": pic_png(500 + i, 500)}}]}}).to_string()).collect();
+        let p = write_file("pics", &lines);
+        let f = read_with(&p, None, Some(Pics::with(&std::env::temp_dir(), one * 2 + one / 2))).unwrap();
+        let have: Vec<bool> = f.items.iter().filter(|v| v["k"] == "note").map(|v| v.get("pic").is_some()).collect();
+        assert_eq!(have, [false, false, true, true]);
+        assert!(read(&p, None).unwrap().items.iter().all(|v| v.get("pic").is_none()), "the plain read has none");
+    }
+
 }

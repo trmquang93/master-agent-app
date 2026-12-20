@@ -365,7 +365,8 @@ impl Conn {
                 return self.link.put(&devices_event(&sh, d));
             }
             "devices" => return self.link.put(&devices_event(&sh, l.grant.device)),
-            // the chat of a worker: its transcript's last turns, or what was added after `after` (view only may read it, as it reads the screen)
+            // the chat of a worker: its transcript's last turns, or what was added after `after` (view only may read it, as it reads the screen; pictures only go to
+            // a phone that may control: redaction cannot read pixels)
             "feed" => {
                 let Some(pane) = v["pane"].as_u64().and_then(|p| sh.m.pane(p as u32).ok()) else {
                     reply(t, "no such pane".into());
@@ -373,7 +374,7 @@ impl Conn {
                 };
                 let after = v["after"].as_u64();
                 let path = pane.state()["transcript"].as_str().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
-                let ev = match path.as_deref().and_then(|p| super::feed::read(p, after)) {
+                let ev = match path.as_deref().and_then(|p| super::feed::read_with(p, after, (mode == Mode::Control).then(super::pics::Pics::new))) {
                     // a phone that is up to date is not answered again
                     Some(f) if after.is_some() && f.items.is_empty() && !f.reset => return true,
                     Some(f) => json!({"ev": "feed", "pane": pane.id, "items": f.items, "offset": f.offset, "reset": f.reset || after.is_none(), "more": f.more}),
