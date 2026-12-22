@@ -83,13 +83,13 @@ jobs:
             (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" && cat "$name.tar.gz.sha256")
             # exactly the members the updater accepts
             test "$(tar -tzf "dist/$name.tar.gz" | LC_ALL=C sort | tr '\n' ' ')" = "$name/ $name/CHANGELOG.md $name/LICENSE $name/README.md $name/master-agent "
-            # a binary that says the version it is released as: runs natively (arm64) or under Rosetta (x86_64, when the runner has it)
-            if [ "$target" = aarch64-apple-darwin ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
-              want="master-agent ${VERSION_TAG#v}"
-              if [ "$target" = aarch64-apple-darwin ]; then got="$("$name/master-agent" --version)"; else got="$(arch -x86_64 "$name/master-agent" --version)"; fi
-              test "$got" = "$want"
+            # a binary that says the version it is released as, when this runner can run it: natively, or x86_64 under Rosetta
+            run=""
+            if [ "$(uname -m)" = "$arch" ]; then run="exec"; elif [ "$arch" = x86_64 ] && arch -x86_64 /usr/bin/true 2>/dev/null; then run="arch -x86_64"; fi
+            if [ -n "$run" ]; then
+              test "$($run "$name/master-agent" --version)" = "master-agent ${VERSION_TAG#v}"
             else
-              echo "::notice::x86_64 binary not run: no Rosetta on this runner"
+              echo "::notice::$target binary not run: this runner ($(uname -m)) cannot run it"
             fi
           done
           ls -l dist
