@@ -67,9 +67,9 @@ available; 1: failed; 2: nothing done because of the build or a setting (dev bui
 
 The version commit, the release build and the test run are `scripts/release.sh X.Y.Z`; it prints the push and tag commands. See [docs/release](../release/README.md).
 
-`.github/workflows/release.yml`: a matrix of `aarch64-apple-darwin` and `x86_64-apple-darwin` (cross-built on the arm runner), each with
+`.github/workflows/release.yml`: one macOS job that builds `aarch64-apple-darwin` and `x86_64-apple-darwin` (the second cross-built on the same runner: one runner to wait for), each with
 `MA_RELEASE_TARGET` set (that is what makes a binary updatable), ad-hoc signed and verified, packaged as above, then one `publish` job creates the
-release (`--prerelease` when the tag has a suffix, so `latest` never points at `v0.2.0-rc1`). The tag must equal the crate version (checked first). The workflow's `test` job (the suite through `scripts/test.sh`, the command `scripts/release.sh` runs, less the tests in `scripts/ci-skip.txt`: a failed test is rerun alone once) runs before the build matrix and gates it: Actions does not test pull requests or `main`, so the tag is the first time the suite runs on a runner. If a test fails twice, nothing is built or published and the tag stays without a release: fix, then release the next patch version (see [docs/release](../release/README.md)). Asset names
+release (`--prerelease` when the tag has a suffix, so `latest` never points at `v0.2.0-rc1`). The tag must equal the crate version (checked first). The job's first steps (the suite through `scripts/test.sh`, the command `scripts/release.sh` runs, less the tests in `scripts/ci-skip.txt`: a failed test is rerun alone once) run before the archives are built and gate them: Actions does not test pull requests or `main`, so the tag is the first time the suite runs on a runner. If a test fails twice, nothing is built or published and the tag stays without a release: fix, then release the next patch version (see [docs/release](../release/README.md)). Asset names
 never change; a target can be added. The first release that has the updater cannot be reached by 0.1.0 (no updater): install it by hand once.
 
 ## Tests (headless: a fake GitHub on loopback, the real curl, the real binary; nothing touches the network or the real config)

@@ -74,7 +74,8 @@ jobs:
             codesign --force --sign - "$bin"
             codesign --verify --strict "$bin"
             # the binary is the architecture of its name
-            test "$(lipo -archs "$bin")" = "${target%%-*}"
+            case "$target" in aarch64-*) arch=arm64 ;; *) arch=x86_64 ;; esac
+            test "$(lipo -archs "$bin")" = "$arch"
             name="master-agent-$VERSION_TAG-$target"
             mkdir "$name"
             cp "$bin" LICENSE README.md CHANGELOG.md "$name/"
