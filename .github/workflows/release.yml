@@ -3,6 +3,14 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A dry run: `gh workflow run Release --ref <branch> [-f runner=macos-26-intel]`. Same steps as a tag run (suite, both archives, artifacts) but nothing is published:
+  # the publish job runs only for a tag, and the archives are named for the crate version.
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "runs-on label of the build job (default macos-latest)"
+        required: false
+        default: macos-latest
 
 permissions:
   contents: write
@@ -14,25 +22,32 @@ env:
 #   master-agent-<tag>-<target>.tar.gz   holding  master-agent-<tag>-<target>/{master-agent,LICENSE,README.md,CHANGELOG.md}
 #   master-agent-<tag>-<target>.tar.gz.sha256   (shasum -a 256 output)
 # Add targets, never rename. A binary built without MA_RELEASE_TARGET never updates itself.
-# The suite runs first and gates everything: a red suite means no archive is built and no release is published (the tag stays; see docs/release).
+# One macOS job does everything (tag check, suite, both archives): a macOS runner is the scarce resource, and one job waits for one runner where three jobs
+# (test, then each target) waited three times. x86_64 is cross-built on the arm64 runner (cargo target add), as it was before.
+# The suite runs first in that job and gates everything: a red suite means no archive is built and no release is published (the tag stays; see docs/release).
+# timeout-minutes limits the run, not the wait for a runner: a job queued with no runner stays "queued" until GitHub gives up (24 h).
 # Not covered here: the real-claude ship check (scripts/ship-check.sh) needs a logged-in claude and a person. It is optional: scripts/ship-needed.sh says whether to run it before tagging (docs/release).
 jobs:
-  test:
-    runs-on: macos-latest
-    timeout-minutes: 45
+  build:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 60
+    env:
+      # empty on a dry run (workflow_dispatch): the archives are then named for the crate version
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin && rustup default stable
       - name: The tag is the crate version
         # first and cheap: a wrong tag fails in seconds, before the suite
         run: |
           set -eu
           crate="$(cargo pkgid -p master-agent | sed 's/.*[#@]//')"
-          if [ "v$crate" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match the crate version $crate: the updater would install a binary that does not say the version it was released as" >&2
+          if [ -n "$RELEASE_TAG" ] && [ "v$crate" != "$RELEASE_TAG" ]; then
+            echo "tag $RELEASE_TAG does not match the crate version $crate: the updater would install a binary that does not say the version it was released as" >&2
             exit 1
           fi
+          echo "VERSION_TAG=v$crate" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --workspace --locked
       - name: Test
@@ -48,56 +63,47 @@ jobs:
           name: test-logs
           path: ${{ runner.temp }}/test-logs
           if-no-files-found: ignore
-
-  build:
-    needs: test
-    strategy:
-      fail-fast: true
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-latest
-    timeout-minutes: 45
-    env:
-      MA_RELEASE_TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
-      - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p master-agent
-      - name: Sign (ad hoc) and check the signature
-        # the linker signs arm64 output; a cross-built x86_64 binary is unsigned until here. The updater refuses a binary whose signature does not verify.
+      - name: Archives for both targets
         run: |
           set -eu
-          bin="target/${{ matrix.target }}/release/master-agent"
-          codesign --force --sign - "$bin"
-          codesign --verify --strict "$bin"
-      - name: Package
-        run: |
-          set -eu
-          name="master-agent-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
-          cp "target/${{ matrix.target }}/release/master-agent" LICENSE README.md CHANGELOG.md "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-          cat "$name.tar.gz.sha256"
-          # exactly the members the updater accepts, and (arm64 runner) a binary that says the version it is released as
-          test "$(tar -tzf "$name.tar.gz" | LC_ALL=C sort | tr '\n' ' ')" = "$name/ $name/CHANGELOG.md $name/LICENSE $name/README.md $name/master-agent "
-          if [ "${{ matrix.target }}" = aarch64-apple-darwin ]; then
-            test "$("$name/master-agent" --version)" = "master-agent ${GITHUB_REF_NAME#v}"
-          fi
-          echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+          mkdir dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            MA_RELEASE_TARGET="$target" cargo build --release --locked --target "$target" -p master-agent
+            bin="target/$target/release/master-agent"
+            # the linker signs arm64 output; a cross-built x86_64 binary is unsigned until here. The updater refuses a binary whose signature does not verify.
+            codesign --force --sign - "$bin"
+            codesign --verify --strict "$bin"
+            # the binary is the architecture of its name
+            test "$(lipo -archs "$bin")" = "${target%%-*}"
+            name="master-agent-$VERSION_TAG-$target"
+            mkdir "$name"
+            cp "$bin" LICENSE README.md CHANGELOG.md "$name/"
+            tar -czf "dist/$name.tar.gz" "$name"
+            (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" && cat "$name.tar.gz.sha256")
+            # exactly the members the updater accepts
+            test "$(tar -tzf "dist/$name.tar.gz" | LC_ALL=C sort | tr '\n' ' ')" = "$name/ $name/CHANGELOG.md $name/LICENSE $name/README.md $name/master-agent "
+            # a binary that says the version it is released as: runs natively (arm64) or under Rosetta (x86_64, when the runner has it)
+            if [ "$target" = aarch64-apple-darwin ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
+              want="master-agent ${VERSION_TAG#v}"
+              if [ "$target" = aarch64-apple-darwin ]; then got="$("$name/master-agent" --version)"; else got="$(arch -x86_64 "$name/master-agent" --version)"; fi
+              test "$got" = "$want"
+            else
+              echo "::notice::x86_64 binary not run: no Rosetta on this runner"
+            fi
+          done
+          ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.target }}
-          path: |
-            ${{ env.ASSET }}
-            ${{ env.ASSET }}.sha256
+          name: dist-${{ runner.arch }}
+          path: dist/*
           if-no-files-found: error
 
   publish:
     needs: build
+    # never on a dry run (workflow_dispatch)
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
         with:
