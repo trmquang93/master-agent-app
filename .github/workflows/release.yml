@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "runs-on label of the build job (default macos-latest)"
+        description: "runs-on label of the build job (default macos-26-intel)"
         required: false
-        default: macos-latest
+        default: macos-26-intel
 
 permissions:
   contents: write
@@ -23,13 +23,16 @@ env:
 #   master-agent-<tag>-<target>.tar.gz.sha256   (shasum -a 256 output)
 # Add targets, never rename. A binary built without MA_RELEASE_TARGET never updates itself.
 # One macOS job does everything (tag check, suite, both archives): a macOS runner is the scarce resource, and one job waits for one runner where three jobs
-# (test, then each target) waited three times. x86_64 is cross-built on the arm64 runner (cargo target add), as it was before.
+# (test, then each target) waited three times. Both targets are built with the other one's rustup target added (the arm64 binary is cross-built, not run, here).
+# The label is macos-26-intel (a standard runner, free for public repos, 4 CPU / 14 GB): the arm64 pool (macos-latest, 3 CPU) queued 5 to 70 minutes and sometimes
+# never started a job, the Intel pool started it in seconds (dry runs of this workflow, docs/release). macos-15-intel is retired on 2027-11-29; macos-26-intel has no date yet.
+# If the Intel pool ever queues, run with another label: `gh workflow run Release -f runner=macos-latest` for a dry run, or change this default.
 # The suite runs first in that job and gates everything: a red suite means no archive is built and no release is published (the tag stays; see docs/release).
 # timeout-minutes limits the run, not the wait for a runner: a job queued with no runner stays "queued" until GitHub gives up (24 h).
 # Not covered here: the real-claude ship check (scripts/ship-check.sh) needs a logged-in claude and a person. It is optional: scripts/ship-needed.sh says whether to run it before tagging (docs/release).
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
     env:
       # empty on a dry run (workflow_dispatch): the archives are then named for the crate version

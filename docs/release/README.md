@@ -6,7 +6,7 @@ One command makes the version commit and proves it; a person pushes, tags and wa
 | --- | --- | --- |
 | 1 | `scripts/release.sh X.Y.Z` | from a clean `development`: the "Version X.Y.Z" edits, release build, `--version` check, the suite (`scripts/test.sh`), then the commit |
 | 2 | you | run the three commands it prints: push `development`, tag `vX.Y.Z`, push the tag; nothing is pushed or tagged by the script |
-| 3 | Release workflow (`.github/workflows/release.yml`) | tag = crate version, the suite again on a runner with the same command (`scripts/test.sh`, less `scripts/ci-skip.txt`), then the arm64 and x86_64 archives and the GitHub release, all in one macOS job (one runner to wait for; `gh workflow run Release --ref <branch>` is a dry run that publishes nothing); no `gh run rerun`: a flaky test is already rerun inside the job |
+| 3 | Release workflow (`.github/workflows/release.yml`) | tag = crate version, the suite again on a runner with the same command (`scripts/test.sh`, less `scripts/ci-skip.txt`), then the arm64 and x86_64 archives and the GitHub release, all in one macOS job on `macos-26-intel` (one runner to wait for, started in seconds where `macos-latest` queued for minutes to hours; `gh workflow run Release --ref <branch>` is a dry run that publishes nothing); no `gh run rerun`: a flaky test is already rerun inside the job |
 | 4 | you, after 3 succeeded and the assets are verified | fast-forward `main` to the released commit (`git push origin vX.Y.Z^{commit}:refs/heads/main`), then install from the archive with `install -m 755`, never `cp`; `main` never moves before this |
 | - | optional | `scripts/ship-check.sh`, when step 1's verdict says RECOMMENDED |
 
