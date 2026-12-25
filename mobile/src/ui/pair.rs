@@ -81,7 +81,7 @@ pub fn fail(p: &mut P, why: Fail) {
         let y = top + 256.0 + h;
         p.boxed(16.0, y, w - 32.0, 70.0, 14.0, c.surface, c.line);
         p.t("Get a new one on the Mac", 30.0, y + 11.0, w - 60.0, 14.0, true, c.fg, L);
-        p.t("Press Ctrl-] then m, a, s", 30.0, y + 36.0, w - 60.0, 14.0, false, c.dim, L);
+        p.t("Press Ctrl-] then m, s", 30.0, y + 36.0, w - 60.0, 14.0, false, c.dim, L);
     }
     let by = bottom(p) - 68.0;
     p.button("Scan again", 16.0, by, w - 32.0, 52.0, true, Action::Pair);
@@ -177,5 +177,5 @@ pub fn mac(app: &Phone, p: &mut P, mac_id: &str) {
     }
     p.button("Forget this Mac", 16.0, y, w - 32.0, 52.0, false, Action::Forget(mac_id.to_string()));
     y += 62.0;
-    p.para("Lost this phone? Revoke it on the Mac: Ctrl-] then m, a, d.", 24.0, y + 6.0, w - 48.0, 13.0, false, c.faint, 3, C);
+    p.para("Lost this phone? Revoke it on the Mac: Ctrl-] then m, d.", 24.0, y + 6.0, w - 48.0, 13.0, false, c.faint, 3, C);
 }
