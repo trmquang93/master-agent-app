@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - A worker's dialog you answer in its pane (folder trust, a question, a permission) is now told to the master (`ANSWERED`), so you no longer have to tell it yourself. A brief that waited behind the folder-trust dialog is typed by the window.
+- Phone: a permission question with a choice that wraps onto a second line (the one that names your project's folder) shows its choices again. It showed the whole screen with arrow keys, and the card left and came back about once a second.
 
 ## [0.12.0] - 2026-12-25
 
