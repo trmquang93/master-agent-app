@@ -618,3 +618,115 @@ fn a_permission_dialog_without_its_hook_is_still_told_from_the_screen() {
     assert_eq!(needs(&e).len(), 1, "{:?}", needs(&e));
     assert!(needs(&e)[0].starts_with("NEEDS_USER\tapi\tpermission"), "{:?}", needs(&e));
 }
+
+// -- a dialog answered by hand ---------------------------------------------------------------------------------------------
+fn answered(e: &E) -> Vec<String> {
+    e.bus_lines().into_iter().filter(|l| l.starts_with("ANSWERED\t")).collect()
+}
+
+/// The user's own keys in a worker's pane, as from the keyboard.
+fn user_keys(e: &E, name: &str, keys: &[&[u8]]) {
+    for k in keys {
+        e.m.pane(e.worker_pane(name)).unwrap().user_input(k);
+        std::thread::sleep(Duration::from_millis(200));
+    }}
+
+fn dialog_stands(e: &E, name: &str) {
+    let ui = e.m.take_events().unwrap();
+    e.until("the window saw the dialog", || ui.try_iter().any(|u| matches!(u, ma_core::UiEvent::Notify { text, .. } if text.contains(&format!("{name} needs you")))));
+}
+
+#[test]
+fn a_trust_dialog_the_user_answers_types_the_held_brief_and_tells_the_master() {
+    let e = E::with(&[], &[("FAKE_MODE", "trust")], fast_cfg());
+    e.events.start();
+    let told = e.start("api", "the brief");
+    assert!(told.contains("NEEDS_USER\tapi\ttrust"), "{told}");
+    dialog_stands(&e, "api");
+    assert!(e.workers_got().is_empty(), "nothing typed into the dialog: {:?}", e.workers_got());
+    user_keys(&e, "api", &[b"\x1b[B", b"\r"]);
+    e.until("the held brief is typed", || e.workers_got().iter().any(|t| t.starts_with("the brief")));
+    e.until("the master is told, unasked", || envelopes(&e).iter().any(|t| t.contains("ANSWERED\tapi\ttrust") && t.contains("the held brief was typed")));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(e.workers_got().len(), 1, "once: {:?}", e.workers_got());
+    assert_eq!(answered(&e).len(), 1, "{:?}", e.bus_lines());
+    let o = e.workers.call(&e.mctx(), "worker_send", &json!({"name": "api", "text": "", "buffered": true}));
+    assert!(o.is_error && o.text.contains("it was typed when the dialog was answered"), "{}", o.text);
+}
+
+#[test]
+fn a_trust_dialog_answered_with_no_brief_held_tells_the_master_it_is_at_its_input_box() {
+    let e = E::new();
+    e.events.start();
+    let mut env = e.master_env.clone();
+    env.insert("FAKE_MODE".into(), "trust".into());
+    let pane = e
+        .m
+        .spawn(ma_proto::SpawnReq {
+            name: "api".into(),
+            argv: vec!["python3".into(), "-I".into(), fake_path().display().to_string(), "--settings".into(), e.m.hook_settings()],
+            cwd: e.root().display().to_string(),
+            env,
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    e.until("NEEDS_USER", || e.bus_lines().iter().any(|l| l.starts_with("NEEDS_USER\tapi\ttrust")));
+    for k in [&b"\x1b[B"[..], b"\r"] {
+        e.m.pane(pane).unwrap().user_input(k);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    e.until("told", || envelopes(&e).iter().any(|t| t.contains("ANSWERED\tapi\ttrust") && t.contains("at its input box")));
+}
+
+#[test]
+fn a_question_the_user_declines_tells_the_master_though_claude_sends_no_stop() {
+    let e = E::with(&[], &[("FAKE_MODE", "question")], fast_cfg());
+    e.events.start();
+    e.start("api", "the brief");
+    e.until("NEEDS_USER", || e.bus_lines().iter().any(|l| l.starts_with("NEEDS_USER\tapi\tquestion")));
+    std::thread::sleep(Duration::from_millis(600));
+    user_keys(&e, "api", &[b"\x1b"]);
+    e.until("told", || envelopes(&e).iter().any(|t| t.contains("ANSWERED\tapi\tquestion") && t.contains("at its input box")));
+    assert!(!e.bus_lines().iter().any(|l| l.starts_with("STOPPED\t")), "{:?}", e.bus_lines());
+}
+
+#[test]
+fn a_question_the_user_answers_tells_the_master_the_worker_goes_on() {
+    let e = E::with(&[], &[("FAKE_MODE", "question"), ("FAKE_AFTER_ANSWER_S", "20")], fast_cfg());
+    e.events.start();
+    e.start("api", "the brief");
+    e.until("NEEDS_USER", || e.bus_lines().iter().any(|l| l.starts_with("NEEDS_USER\tapi\tquestion")));
+    std::thread::sleep(Duration::from_millis(600));
+    user_keys(&e, "api", &[b"\r"]);
+    e.until("told", || envelopes(&e).iter().any(|t| t.contains("ANSWERED\tapi\tquestion") && t.contains("it is working")));
+}
+
+#[test]
+fn an_answered_dialog_whose_turn_already_ended_is_told_by_stopped_alone() {
+    let e = E::with(&[], &[("FAKE_MODE", "question")], fast_cfg());
+    e.events.start();
+    e.start("api", "the brief");
+    e.until("NEEDS_USER", || e.bus_lines().iter().any(|l| l.starts_with("NEEDS_USER\tapi\tquestion")));
+    std::thread::sleep(Duration::from_millis(600));
+    user_keys(&e, "api", &[b"\r"]);
+    e.until("STOPPED", || e.bus_lines().iter().any(|l| l.starts_with("STOPPED\tapi")));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(answered(&e).is_empty(), "{:?}", e.bus_lines());
+}
+
+#[test]
+fn a_dialog_the_master_answered_itself_is_not_told_back_to_it() {
+    let e = E::with(&[], &[("FAKE_MODE", "question"), ("FAKE_AFTER_ANSWER_S", "20")], fast_cfg());
+    e.events.start();
+    e.start("api", "the brief");
+    e.until("NEEDS_USER", || e.bus_lines().iter().any(|l| l.starts_with("NEEDS_USER\tapi\tquestion")));
+    std::thread::sleep(Duration::from_millis(600));
+    let read = e.workers.call(&e.mctx(), "worker_read", &json!({"name": "api", "mode": "screen"}));
+    let ask = read.text.lines().find_map(|l| l.strip_prefix("ASK\t")).and_then(|l| l.split('\t').nth(1)).unwrap_or_else(|| panic!("{}", read.text)).to_string();
+    let o = e.workers.call(&e.mctx(), "worker_keys", &json!({"name": "api", "keys": ["Enter"], "user_quote": "GO", "ask": ask}));
+    assert!(!o.is_error, "{}", o.text);
+    e.until("the dialog is gone", || e.m.pane(e.worker_pane("api")).unwrap().state()["ui"] == "busy");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(answered(&e).is_empty(), "{:?}", e.bus_lines());
+}

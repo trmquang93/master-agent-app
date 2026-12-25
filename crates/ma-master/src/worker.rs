@@ -44,6 +44,8 @@ pub trait WorkerEvents: Send + Sync {
     fn job_closed(&self, _name: &str, _session: &str) {}
     /// A tool result told the master that this worker's pane waits on a dialog (its NEEDS_USER line): the window need not say it again.
     fn dialog_told(&self, _name: &str) {}
+    /// The master sent keys into this worker's dialog: that it is gone afterwards is no news to it.
+    fn dialog_answered_by_master(&self, _name: &str) {}
 }
 
 pub struct NoEvents;
@@ -153,6 +155,11 @@ impl WorkerLayer {
 
     pub fn status_lines(&self, only: Option<&str>) -> Vec<String> {
         self.0.status_lines(only)
+    }
+
+    /// Type the brief that waited behind a dialog, now that the pane shows its input box. None: nothing is held for this worker.
+    pub fn type_held(&self, name: &str) -> Option<Result<(), String>> {
+        self.0.type_held(name).map_err(|e| e.0).transpose()
     }
 
     /// The workers a restart takes along, in pane order (before the panes end).

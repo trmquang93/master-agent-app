@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- A worker's dialog you answer in its pane (folder trust, a question, a permission) is now told to the master (`ANSWERED`), so you no longer have to tell it yourself. A brief that waited behind the folder-trust dialog is typed by the window.
+
 ## [0.12.0] - 2026-12-25
 
 ### Added

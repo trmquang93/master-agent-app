@@ -126,6 +126,8 @@ impl E {
         };
         let workers = WorkerLayer::new(m.clone(), notes.clone()).with_cfg(wcfg).with_events(Arc::new(events.clone()));
         *slot.lock().unwrap() = Some(workers.clone());
+        let w2 = workers.clone();
+        events.set_held_brief(move |n| w2.type_held(n));
         let router = Router::new()
             .route(WorkerLayer::TOOLS, Arc::new(workers.clone()))
             .route(EventsLayer::TOOLS, Arc::new(events.clone()))

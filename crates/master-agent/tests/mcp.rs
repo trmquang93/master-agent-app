@@ -1327,6 +1327,73 @@ fn real_claude_permission_prompt_of_a_worker_reaches_a_busy_master() {
 /// worker_keys, end to end with a REAL claude worker. Its folder-trust question (cursor on "No, exit") is answered through the tool:
 /// refused without the user's words, refused with words the user did not type, then Down + Enter on words the user typed into the master
 /// pane (a fake master claude: its UserPromptSubmit hook feeds the daemon's real ledger). The held brief is not typed: no turn starts.
+/// Opt-in (real claude, its login): cargo test -p master-agent --test mcp -- --ignored real_claude_trust_dialog_the_user
+/// Pass: the user answers a worker's folder-trust question in its pane and, with nothing else done, the real claude gets the held brief
+/// and the master is typed ANSWERED.
+#[test]
+#[ignore]
+fn real_claude_trust_dialog_the_user_answers_types_the_held_brief_and_tells_the_master() {
+    let name = "real-answered";
+    let io = PathBuf::from(format!("/tmp/ma-mcp-fx-{name}"));
+    let _ = std::fs::remove_dir_all(&io);
+    // a folder claude has never been asked about: a new name per run (the answer is remembered in the claude config, one project entry per run)
+    let project = io.join(format!("project-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()));
+    std::fs::create_dir_all(&project).unwrap();
+    // a repository of its own: claude takes the trust of a folder above (someone once trusted /tmp) for a plain folder, not for a repository
+    assert!(Command::new("git").args(["init", "-q"]).arg(&project).status().unwrap().success());
+    let project = std::fs::canonicalize(project).unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ma-master/tests/fake_claude_tui.py");
+    let py = std::env::var("MA_FAKE_PYTHON").unwrap_or_else(|_| "python3".into());
+    let hooks = ma_core::Manager::new(ma_core::Config { exe: PathBuf::from(bin()), ..ma_core::Config::default() }).hook_settings();
+    let (fake_s, claude) = (fake.display().to_string(), real_claude());
+    let mut env: Vec<(String, String)> = vec![
+        ("BRIDGE_CLAUDE".into(), claude.clone()),
+        ("FAKE_HOOKS".into(), "1".into()),
+        ("FAKE_FULL_PROMPT".into(), "1".into()),
+        ("FAKE_LOG".into(), io.join("master-typed.jsonl").display().to_string()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+    ];
+    for k in ["CLAUDE_CONFIG_DIR", "LANG", "LC_ALL", "USER", "LOGNAME"] {
+        // (USER: claude finds its login in the keychain by the account name)
+        if let Ok(v) = std::env::var(k) {
+            env.push((k.into(), v));
+        }
+    }
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let d = Daemon::start_with(name, &[&py, "-I", &fake_s, "--settings", &hooks], &env, false);
+    let mut c = d.ctl();
+    c.r.get_ref().set_read_timeout(Some(Duration::from_secs(120))).unwrap(); // worker_start waits for a real claude's first screen
+    let tool = |c: &mut Conn, n: &str, args: Value| c.req("tool", json!({"name": n, "args": args}));
+    let worker = |c: &mut Conn| c.req("list", json!({}))["panes"].as_array().unwrap().iter().find(|p| p["name"] == "real1").cloned();
+    let screen = |c: &mut Conn| {
+        let pane = worker(c).expect("the worker pane")["pane"].clone();
+        c.req("screen", json!({"pane": pane, "lines": 40}))["rows"].to_string()
+    };
+    wait_for("the fake master's input box", 30, || (c.req("state", json!({"pane": 1}))["ui"] == "idle").then_some(()));
+    assert_eq!(tool(&mut c, "master_start", json!({"title": "answered e2e"}))["is_error"], false);
+    let started = tool(&mut c, "worker_start", json!({"name": "real1", "cwd": project, "brief": "Reply with the one word BANANA and stop."}));
+    assert_eq!(started["is_error"], false, "{started}");
+    assert!(
+        started["text"].as_str().unwrap().contains("NEEDS_USER\treal1\ttrust"),
+        "the real claude asks the folder-trust question first: {started}\nthe worker's screen:\n{}",
+        screen(&mut c)
+    );
+    wait_for("the trust dialog on the worker pane", 60, || (worker(&mut c)?["ui"] == "trust").then_some(()));
+    let before = screen(&mut c);
+    assert!(before.contains("trust"), "{before}");
+
+    let pane = worker(&mut c).unwrap()["pane"].as_u64().unwrap() as u32;
+    past_the_trust_question(&d, &mut c, pane); // the user's own keys into the pane: no tool is called from here on
+    let typed = io.join("master-typed.jsonl");
+    let envelope = wait_for("the master is told", 120, || std::fs::read_to_string(&typed).ok().filter(|t| t.contains("ANSWERED\\treal1\\ttrust")));
+    assert!(envelope.contains("the held brief was typed"), "{envelope}");
+    wait_for("claude answers the brief", 120, || screen(&mut c).contains("⏺ BANANA").then_some(()));
+    let after = screen(&mut c);
+    tool(&mut c, "worker_stop", json!({"name": "real1", "summary": "answered the brief"}));
+    std::fs::write(io.join("EVIDENCE.txt"), format!("claude: {claude}\n\n--- worker screen when it asked ---\n{before}\n\n--- after the user's answer ---\n{after}\n\n--- typed into the master ---\n{envelope}\n")).unwrap();
+    eprintln!("EVIDENCE: {}", io.join("EVIDENCE.txt").display());
+}
+
 /// Opt-in (real claude, its login): cargo test -p master-agent --test mcp -- --ignored real_claude_trust_dialog
 #[test]
 #[ignore]
@@ -1428,7 +1495,7 @@ fn real_claude_trust_dialog_of_a_worker_is_answered_through_worker_keys() {
     let after = screen(&mut c);
     assert!(!after.contains("trust this folder"), "{after}");
 
-    // (the brief it waited with stays held: no turn is started, nothing is spent)
+    // (the window types the brief it held once the dialog is gone: events.rs, ANSWERED)
     tool(&mut c, "worker_stop", json!({"name": "real1", "summary": "did the job: all green"}));
     std::fs::write(
         io.join("EVIDENCE.txt"),
