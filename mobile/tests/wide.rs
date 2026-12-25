@@ -143,6 +143,7 @@ fn a_long_diff_row_is_reached_beside_numbers_that_stay() {
     let row = "    let total = basket.items.iter().map(|item| item.price * item.count).sum::<Money>(); // END";
     let mut app = chat("wide-diff", vec![json!({"k": "tool", "id": "t1", "name": "Edit", "cat": "edit", "target": "price.rs",
         "diff": {"path": "src/price.rs", "add": 1, "del": 0, "rows": [["+", 12, row]]}})]);
+    app.tap("expand:1-0");
     assert!(painted(&mut app).iter().any(|t| t == row));
     let (_, max, r) = area(&mut app, "code:");
     assert!(max > 0.0);
