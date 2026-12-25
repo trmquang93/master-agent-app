@@ -295,7 +295,12 @@ impl Inner {
     fn needs_dialog(&self, o: &mut Out, name: &str, ui: Option<&str>, buffered: bool) {
         self.events.dialog_told(name);
         if ui == Some("trust") {
-            let then = if buffered { format!("`worker.py send --name {name} --buffered` types the brief") } else { "send the brief again".to_string() };
+            // the window's own tools: it types the held brief itself (events.rs, ANSWERED); the skill's words stay as worker.py says them
+            let then = match (buffered, o.words) {
+                (true, crate::worker_hints::Words::Tool) => "the window types the held brief by itself and tells you (ANSWERED)".to_string(),
+                (true, crate::worker_hints::Words::Skill) => format!("`worker.py send --name {name} --buffered` types the brief"),
+                (false, _) => "send the brief again".to_string(),
+            };
             o.out(&[
                 "NEEDS_USER",
                 name,
@@ -467,7 +472,8 @@ impl Inner {
             return Err(BErr(format!("worker {name} is {state}: `worker.py resume --name {name}` continues it")));
         }
         if buffered && !held {
-            return Err(BErr(format!("worker {name} has no buffered brief")));
+            let typed = if truthy(&meta["brief_typed"]) { ": it was typed when the dialog was answered" } else { "" };
+            return Err(BErr(format!("worker {name} has no buffered brief{typed}")));
         }
         if busy && !(queue || force) {
             return Err(busy_err(name));
@@ -498,6 +504,24 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// The held brief once the dialog in front of it was answered (the window calls this, not a tool). None: nothing held.
+    pub(crate) fn type_held(&self, name: &str) -> R<Option<()>> {
+        let _lock = self.worker_lock(name)?;
+        let d = self.dir(name)?;
+        let meta = load_meta(&d)?;
+        let Some(info) = self.pane_info(&meta).filter(|i| truthy(&meta["buffered"]) && i["held"] == json!(true)) else { return Ok(None) };
+        if info["ui"] != "idle" {
+            return Err(BErr::new("it is not at its input box"));
+        }
+        if info["draft"] == json!(true) {
+            return Err(BErr::new("its input box has a draft"));
+        }
+        // refusal's own lines (NEEDS_USER, ...) have no tool result to go to
+        self.send_to(&mut Out::new(self.cfg.words), &meta, &d, "", false, false, true)?;
+        update_meta(&d, &[("buffered", json!(false)), ("brief_typed", json!(true))])?;
+        Ok(Some(()))
     }
 
     // -- worker_send -------------------------------------------------------------------------------------------------------
@@ -532,6 +556,7 @@ impl Inner {
         // a forced message into a dialog ends in an Enter that answers it
         if force && self.state_and_busy(&meta).0 == "dialog" {
             self.need_ask(a, name, &meta)?;
+            self.events.dialog_answered_by_master(name);
         }
         self.send_to(o, &meta, &d, &text, flag(a, "queue"), force, buffered)?;
         o.out(&["SENT", name]);
@@ -575,6 +600,9 @@ impl Inner {
             other => return Err(BErr(format!("worker {name} is {other}: `worker.py resume --name {name}` continues it"))),
         };
         let pane = meta["pane"].as_u64().unwrap_or(0) as u32;
+        if seen.is_some() {
+            self.events.dialog_answered_by_master(name);
+        }
         match self.m.pane(pane).and_then(|p| p.send_keys_seen(seen.as_deref(), &keys)) {
             Ok(_) => {
                 o.out(&["KEYS", name, &keys.len().to_string()]);

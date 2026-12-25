@@ -8,6 +8,7 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      FAKE_RAW        every byte read from stdin, appended (proves nothing was typed into a dialog)
      FAKE_MODE       idle (default) | trust (the folder-trust dialog first) | question (each turn asks an AskUserQuestion; Enter answers it)
      FAKE_WORK_S     seconds a turn takes (default 1)
+     FAKE_AFTER_ANSWER_S  a question answered with Enter leaves the turn running this long (default: it ends at once)
      FAKE_QUERIES=1  send DA1, XTVERSION, kitty and CPR queries at start
      FAKE_SOURCE=x   the "source" of the SessionStart hook (default startup; startup and clear make the window ask for master_start)
      FAKE_WAKE       what a background hook (asyncRewake) that exits 2 does: "batch" (default) wakes claude, mid-turn after FAKE_BATCH_S (default 0.3)
@@ -259,7 +260,13 @@ def on_bytes(data, final=False):
             if state["mode"] == "question":
                 if ch == b"\r" and not pasting:
                     state["mode"] = "idle"
-                    finish_turn()
+                    if os.environ.get("FAKE_AFTER_ANSWER_S"):  # the answered turn goes on, as claude's does after an approval
+                        state["busy_until"] = time.time() + float(os.environ["FAKE_AFTER_ANSWER_S"])
+                    else:
+                        finish_turn()
+                elif ch == b"\x1b" and not pasting and not pending:  # declined: the turn is interrupted, so no Stop
+                    state["mode"] = "idle"
+                    state["last"].append("⎿  Interrupted · What should Claude do instead?")
                 continue
             busy = time.time() < state["busy_until"]
             if ch == b"\x1b" and not pasting:
