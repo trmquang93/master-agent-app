@@ -8212,3 +8212,156 @@ fn cmd_of(pid: i64) -> String {
     let out = std::process::Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
+
+/// Opt-in (real claude, one haiku turn): the board's "Send to master" against claude's own input box: an empty one, one it just
+/// filled, and a draft of the user's that does not end in a space. Nothing is submitted. Run as `real_claude_master_starts_by_itself`.
+/// Run: CLAUDE_CONFIG_DIR=... cargo test -p master-agent --test ui -- --ignored --nocapture real_claude_master_takes_an_open_item
+#[test]
+#[ignore]
+fn real_claude_master_takes_an_open_item_from_the_board_into_its_input_box() {
+    let cfg_dir = std::env::var("CLAUDE_CONFIG_DIR").expect("CLAUDE_CONFIG_DIR: the existing claude login");
+    let tag = format!("/tmp/ma-ui-{}-ritem", std::process::id());
+    let cfg = format!("{tag}-commands.toml");
+    std::fs::write(&cfg, "[[command]]\nname = \"haiku\"\nline = \"claude --model haiku --permission-mode default --setting-sources project\"\n").unwrap();
+    let sock_dir = format!("{tag}/ma");
+    let (user, logname) = (std::env::var("USER").unwrap_or_default(), std::env::var("LOGNAME").unwrap_or_default());
+    let mut o = Outer::launch_with("ritem", 160, 40, &[("CLAUDE_CONFIG_DIR", &cfg_dir), ("USER", &user), ("LOGNAME", &logname), ("SHELL", "/bin/sh"), ("MASTER_AGENT_CONFIG", &cfg), ("MASTER_AGENT_DIR", &sock_dir)], false);
+    assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).arg(&o.dir).status().unwrap().success());
+    o.wait_for(HOME);
+    o.send(b"\r");
+    let mut c = o.ctl();
+    let end = Instant::now() + Duration::from_secs(240);
+    loop {
+        let s = c.call(json!({"op": "state", "pane": 1}));
+        if s["ui"] == "trust" {
+            std::thread::sleep(Duration::from_secs(2));
+            let t = o.text();
+            if t.contains("❯ Yes, I trust") || t.contains("❯ 1. Yes, I trust") { o.send(b"\r") } else { o.send(DOWN) }
+        }
+        let t = std::fs::read_to_string(s["transcript"].as_str().unwrap_or("")).unwrap_or_default();
+        if t.contains("mcp__master__master_start") && s["ui"] == "idle" {
+            break;
+        }
+        assert!(Instant::now() < end, "the master never started (ui {}):\n{}", s["ui"], o.text());
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    c.call(json!({"op": "layout", "action": "arrange_dashboard"}));
+    tool_call(&mut c, "master_start", json!({"title": "real items"})); // (claude's own call may only have listed the focuses)
+    tool_call(&mut c, "items", json!({"action": "add", "text": "ask: who pays for the store account"}));
+    tool_call(&mut c, "items", json!({"action": "add", "text": "wait: the review"}));
+    wait_info(&mut c, "two items", |i| lane_cards(i, "Open items") == ["i1", "i2"]);
+    std::thread::sleep(Duration::from_secs(2));
+    let rows = |c: &mut Ctl| -> Vec<String> {
+        c.call(json!({"op": "screen", "pane": 1, "lines": 40}))["rows"].as_array().unwrap().iter().map(|r| r.as_str().unwrap_or("").to_string()).collect()
+    };
+    let boxed = |c: &mut Ctl| ma_core::detect::box_text(&rows(c)).trim().replace('\u{a0}', " ");
+    let send = |o: &mut Outer, c: &mut Ctl, id: &str| {
+        open_item_box(o, c, id);
+        std::thread::sleep(Duration::from_millis(500));
+        o.send(b"s");
+        wait_info(c, "closed", |i| i["mode"] == json!("normal"));
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    send(&mut o, &mut c, "i1");
+    assert_eq!(boxed(&mut c), "i1", "{:?}", rows(&mut c));
+    send(&mut o, &mut c, "i2");
+    assert_eq!(boxed(&mut c), "i1 i2", "{:?}", rows(&mut c));
+    o.send(b"\x15");
+    std::thread::sleep(Duration::from_secs(1));
+    o.send(b"about");
+    std::thread::sleep(Duration::from_secs(1));
+    send(&mut o, &mut c, "i1");
+    assert_eq!(boxed(&mut c), "about i1", "{:?}", rows(&mut c));
+    println!("EVIDENCE\n{}", o.text());
+    let _ = std::fs::remove_file(&cfg);
+}
+
+// -- "Send to master" in an open item's box (as the phone's): the item's id is typed into the master's input box, nothing is sent --
+
+/// A dashboard with the master's focus and two open items no worker is linked to.
+fn two_items(name: &str, extra: &[(&str, &str)]) -> (Outer, Ctl) {
+    let mut o = restorable(name, 160, 40, extra);
+    o.wait_for("master");
+    let mut c = o.ctl();
+    wait_master_sid(&mut c);
+    tool_call(&mut c, "master_start", json!({"title": "send items"}));
+    c.call(json!({"op": "layout", "action": "arrange_dashboard"}));
+    wait_info(&mut c, "dashboard", |i| i["arrange"] == json!("dashboard"));
+    tool_call(&mut c, "items", json!({"action": "add", "text": "ask: who pays for the store account", "due": "2099-01-01"}));
+    tool_call(&mut c, "items", json!({"action": "add", "text": "wait: the review"}));
+    wait_info(&mut c, "two items", |i| lane_cards(i, "Open items") == ["i1", "i2"]);
+    (o, c)
+}
+
+fn open_item_box(o: &mut Outer, c: &mut Ctl, id: &str) {
+    let (x, y) = card_rect(&info(c), id);
+    click(o, x, y);
+    wait_info(c, "the item box", |i| i["mode"] == json!("item"));
+}
+
+fn master_screen(c: &mut Ctl) -> String {
+    c.call(json!({"op": "screen", "pane": 1, "lines": 40}))["rows"].to_string()
+}
+
+#[test]
+fn ui_item_box_send_to_master_types_the_id_into_the_masters_input_box_and_sends_nothing() {
+    let (mut o, mut c) = two_items("senditem", &[]);
+    open_item_box(&mut o, &mut c, "i1");
+    let t = o.wait_for("[ send to master ]");
+    if let Ok(p) = std::env::var("MA_DUMP_ITEM_BOX") {
+        std::fs::write(p, &t).unwrap();
+    }
+    o.send(b"s");
+    wait_info(&mut c, "the box is closed and the master has the keyboard", |i| i["mode"] == json!("normal") && i["board_focus"] == json!(false) && i["focus"] == json!(1));
+    until("the id in the input box", 10, || master_screen(&mut c).contains("❯\u{a0}i1"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(typed(&o).is_empty(), "nothing is sent: {:?}", typed(&o));
+    // the same item again adds nothing; another one, by its button, is added after it
+    open_item_box(&mut o, &mut c, "i1");
+    o.send(b"s");
+    wait_info(&mut c, "closed", |i| i["mode"] == json!("normal"));
+    open_item_box(&mut o, &mut c, "i2");
+    let t = o.wait_for("[ send to master ]");
+    let (row, line) = t.lines().enumerate().find(|(_, l)| l.contains("[ send to master ]")).unwrap();
+    let col = line[..line.find("[ send to master ]").unwrap()].chars().count();
+    click(&mut o, col as u64 + 3, row as u64);
+    wait_info(&mut c, "closed by the button", |i| i["mode"] == json!("normal") && i["board_focus"] == json!(false));
+    std::thread::sleep(Duration::from_millis(500));
+    o.send(b"what now?\r"); // the cursor is after the ids
+    until("the user's message", 10, || !typed(&o).is_empty());
+    assert_eq!(typed(&o).iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["i1 i2 what now?"]);
+}
+
+#[test]
+fn ui_item_box_snapshot_120x40() {
+    let (mut o, mut c) = two_items("itemsnap", &[]);
+    // the time the item was added is in the box: a fixed one, written as a hand edit
+    let f = items_file(&o);
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+    v["items"][0]["since"] = json!("2026-01-02T03:04:05+00:00");
+    write_items(&f, &v.to_string());
+    std::thread::sleep(Duration::from_secs(2)); // the watcher's poll
+    o.resize(120, 40);
+    wait_info(&mut c, "the new size", |i| i["cols"] == json!(120));
+    open_item_box(&mut o, &mut c, "i1");
+    o.wait_for("since: 2026-01-02");
+    let t = calm_box(&o);
+    assert!(t.contains("[ send to master ]  [ x ]"), "{t}");
+    insta::assert_snapshot!("item_box_120x40", t);
+}
+
+#[test]
+fn ui_item_box_send_to_master_types_nothing_into_a_master_that_waits_at_a_permission_dialog() {
+    let (mut o, mut c) = two_items("senddialog", &[("FAKE_MODE", "permission")]);
+    o.send(b"hi\r");
+    o.wait_for("Do you want to");
+    wait_info(&mut c, "the board is still there", |i| lane_cards(i, "Open items") == ["i1", "i2"]);
+    std::thread::sleep(Duration::from_millis(800));
+    let raw_file = o.dir.join("master.raw");
+    let before = std::fs::read(&raw_file).unwrap_or_default().len();
+    open_item_box(&mut o, &mut c, "i1");
+    o.send(b"s");
+    wait_info(&mut c, "closed", |i| i["mode"] == json!("normal"));
+    o.wait_for("the master waits at a dialog");
+    assert_eq!(std::fs::read(&raw_file).unwrap_or_default().len(), before, "not a byte reached the dialog (a digit of the id would answer it)");
+}

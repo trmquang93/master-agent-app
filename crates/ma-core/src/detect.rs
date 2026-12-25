@@ -357,6 +357,13 @@ pub fn box_line(rows: &[String]) -> Option<&str> {
     prompt_row(rows).and_then(|p| rows[p].trim_start().strip_prefix(PROMPT)).map(str::trim)
 }
 
+/// Everything in the input box, without its marker ("" with no box; claude's dim placeholder counts, see [`draft_shown`]).
+pub fn box_text(rows: &[String]) -> String {
+    let Some(at) = prompt_row(rows) else { return String::new() };
+    let lines = rows[at..].iter().enumerate().take_while(|(i, r)| *i == 0 || !r.trim_start().starts_with('─'));
+    lines.map(|(i, r)| if i == 0 { r.trim_start().trim_start_matches(PROMPT) } else { r.as_str() }).collect::<Vec<_>>().join("\n")
+}
+
 /// claude's input box is on screen. A dialog or a question (AskUserQuestion) takes its place.
 pub fn input_box_shown(rows: &[String]) -> bool {
     prompt_row(rows).is_some()

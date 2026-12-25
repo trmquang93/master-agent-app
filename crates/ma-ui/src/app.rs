@@ -14,6 +14,7 @@ use crate::{board, cards, clipboard, dots, infobox, openurl, prefs, render};
 use base64::Engine;
 use crossbeam_channel::{select, unbounded, Receiver, Sender};
 use ma_core::desktop::{Notifier, Terminal};
+use ma_core::detect;
 use ma_core::screen::{MouseMode, ScreenEvent};
 use ma_core::{Manager, UiEvent};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -689,6 +690,46 @@ impl App {
             self.dismiss();
             self.drag = Some(Drag::Swallow);
         }
+    }
+
+    /// [ send to master ] of an open item's box, as the phone app's: the item's id goes into the master's input box, after what is
+    /// there (once), and the keyboard goes to the master. Nothing is sent. Typed only into an input box that is on screen: in a
+    /// dialog the digits of an id would answer it.
+    fn send_to_master(&mut self, id: &str) {
+        self.mode = Mode::Normal;
+        if !self.items.items.iter().any(|i| i.id == id) {
+            return;
+        }
+        // (items.json can be edited by hand: nothing but a plain id is typed)
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+            return self.banner("this item's id cannot be typed");
+        }
+        let Ok(p) = self.m.pane(self.master) else { return };
+        let state = p.state();
+        let ui = state["ui"].as_str().unwrap_or("");
+        if state["proc"] != "alive" {
+            return self.banner("the master of this item is not running");
+        }
+        if ["trust", "dialog", "permission", "held"].contains(&ui) {
+            return self.banner("the master waits at a dialog: answer it, then send the item");
+        }
+        let (rows, draft, spaced) = {
+            let st = p.st.lock().unwrap();
+            let (row, col) = st.screen.cursor();
+            let before = col.checked_sub(1).and_then(|c| st.screen.cell(row, c));
+            (st.screen.rows(), detect::draft_shown(&*st.screen), before.map_or(true, |c| c.text.trim().is_empty()))
+        };
+        // (the box on screen is the test, not idle: a claude that is repainting reads as "starting" for a moment)
+        if !detect::input_box_shown(&rows) {
+            return self.banner("the master is not at its input box");
+        }
+        if !(draft && detect::box_text(&rows).split_whitespace().any(|w| w == id)) {
+            let gap = if draft && !spaced { " " } else { "" };
+            self.scroll.remove(&self.master);
+            let _ = self.input_tx.send((self.master, format!("{gap}{id} ").into_bytes()));
+        }
+        self.board_focus = false;
+        self.goto(self.master);
     }
 
     fn open_item(&mut self, id: &str) {
@@ -1465,7 +1506,7 @@ impl App {
             }
             Mode::Item(id) => {
                 let (title, mut l) = self.item_lines(id);
-                self.box_max.set(infobox::scrolled(&mut l, 0, (body.height as usize).saturating_sub(2), self.box_scroll));
+                self.box_max.set(infobox::scrolled(&mut l, 2, (body.height as usize).saturating_sub(2), self.box_scroll));
                 Some(render::popup(buf, body, &title, &l.iter().map(String::as_str).collect::<Vec<_>>()))
             }
             Mode::Ended(name) => {
@@ -1618,7 +1659,7 @@ impl App {
             "wait" => "wait: waits on something else",
             _ => "later: parked",
         };
-        let mut l = vec![kind.to_string()];
+        let mut l = vec![format!("{}  {}   s sends · Esc closes", infobox::SEND, infobox::CLOSE), String::new(), kind.to_string()];
         l.push(if it.due.is_empty() { "due: none".to_string() } else { format!("due: {}{}", it.due, if over { " (over)" } else { "" }) });
         l.push(format!("since: {}", it.since.replace('T', " ")));
         l.push(match (it.worker.as_str(), it.session.as_str()) {
@@ -1630,8 +1671,6 @@ impl App {
         // the text, wrapped to a box that fits a small window
         let width = (self.layout.status.width as usize).saturating_sub(10).clamp(20, 64);
         l.extend(infobox::wrap(&it.text.split_whitespace().collect::<Vec<_>>().join(" "), width));
-        l.push(String::new());
-        l.push("Esc  close".into());
         (id.to_string(), l)
     }
 
@@ -2119,8 +2158,14 @@ impl App {
                 });
                 return;
             }
-            Mode::Item(_) => {
-                self.mode = Mode::Normal;
+            Mode::Item(id) => {
+                // s: the item to the master; every other key closes the box
+                let id = id.clone();
+                if matches!(k.code, KeyCode::Char('s') | KeyCode::Char('S')) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                    self.send_to_master(&id);
+                } else {
+                    self.mode = Mode::Normal;
+                }
                 return;
             }
             Mode::Ended(name) => {
@@ -2553,9 +2598,15 @@ impl App {
         if ended.is_some() || matches!(self.mode, Mode::Item(_)) {
             match (m.kind, ended) {
                 (MouseEventKind::Down(MouseButton::Left), Some(name)) => self.ended_click(&name, m),
-                // an item's box has nothing to press: a click anywhere closes it
+                // an item's box has one button, [ send to master ]: a click anywhere else closes it
                 (MouseEventKind::Down(MouseButton::Left), None) => {
-                    self.dismiss();
+                    match &self.mode {
+                        Mode::Item(id) if at(infobox::send_button(self.popup_box.get())) => {
+                            let id = id.clone();
+                            self.send_to_master(&id);
+                        }
+                        _ => self.dismiss(),
+                    }
                     self.drag = Some(Drag::Swallow);
                 }
                 (MouseEventKind::ScrollUp, _) => self.scroll_box(-3),

@@ -1,0 +1,44 @@
+---
+source: crates/master-agent/tests/ui.rs
+expression: t
+---
+ ○ master  idle Ns              [ full ]│╭─────────────────╮ ╭─────────────────────────────────────╮ ╭─────────────────╮
+ ▐▛███▛█   Claude Code v2.1.348 (fake)  ││ ● Open items  2 │ │ ● Workers                        0  │ │ ● Done       0  │
+▝▜██████▀  Sonnet 5.5 with high effort  ││╭───────────────╮│ │                                     │ │                 │
+ ▝▝   ▝▝   <dir>                        │││ i1 01-01  ask ││ │ no workers running                  │ │ nothing yet     │
+                                        │││ who pays for  ││ │                                     │ │                 │
+                                        │││ the store ac… ││ │                                     │ │                 │
+                                        ││╰───────────────╯│ │                                     │ │                 │
+                                        ││  i2      wait   │ │                                     │ │                 │
+                                        ││  the review     │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                  ╭─ i1 ─────────────────────────────────────────────╮             │ │                 │
+                                  │ [ send to master ]  [ x ]   s sends · Esc closes │             │ │                 │
+                                  │                                                  │             │ │                 │
+                                  │ ask: waits on you                                │             │ │                 │
+                                  │ due: 2099-01-01                                  │             │ │                 │
+                                  │ since: 2026-01-02 03:04:05+00:00                 │             │ │                 │
+                                  │ worker: none                                     │             │ │                 │
+                                  │                                                  │             │ │                 │
+                                  │ who pays for the store account                   │             │ │                 │
+                                  ╰──────────────────────────────────────────────────╯             │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+─────────────────────────────────────── ││                 │ │                                     │ │                 │
+❯ Try "edit <filepath> to…"             ││                 │ │                                     │ │                 │
+─────────────────────────────────────── ││                 │ │                                     │ │                 │
+  ➜  proj  ⎇ main  ◆ Sonnet 5.5  ⚡high ││                 │ │                                     │ │                 │
+  v2.1.348  ◇ Concise                   ││                 │ │                                     │ │                 │
+  ⏵⏵ bypass permissions on (shift+tab t ││                 │ │                                     │ │                 │
+                                        │╰─────────────────╯ ╰─────────────────────────────────────╯ ╰─────────────────╯
+prefix: Ctrl-]  1[○master]  Tab next  z full  c col  [ copy  t log  p paste  ] key  r revive  u update  m phone  b bell
+R restart  q quit  ? help                                                                                     l [ dash ]
