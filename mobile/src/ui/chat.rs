@@ -842,7 +842,7 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
         p.fill(x + 14.0, at, w - 28.0, body_h - 4.0, 12.0, c.inset);
         let area = Rect::new(x + 14.0, at + 6.0, w - 28.0, body_h - 16.0);
         let content = body_full - 20.0;
-        p.ui.scroll_area(&format!("ask:{}", ask.id), area, content, |ui, rect| {
+        p.ui.scroll_area(&format!("ask:{}:{}", pane.pane, ask.content()), area, content, |ui, rect| {
             let mut p = P { ui, c, draw: true };
             let mut ly = rect.y + 2.0;
             let m = p.ui.snapshot();

@@ -235,6 +235,16 @@ impl Mac {
     pub fn master(&self, id: &str) -> Option<&Master> {
         self.saved.masters.iter().find(|m| m.id == id)
     }
+    /// A window's state as this Mac says it now.
+    pub fn take(&mut self, mut master: Master) {
+        match self.saved.masters.iter_mut().find(|m| m.id == master.id) {
+            Some(m) => {
+                master.keep_questions(m);
+                *m = master
+            }
+            None => self.saved.masters.push(master),
+        }
+    }
     /// Whether "Unlock Mac" is offered, on the Mac's network and through the relay alike.
     pub fn can_unlock(&self) -> bool {
         self.locked && !self.sample && self.net == Net::Online && self.can_control()
@@ -2283,10 +2293,7 @@ impl Phone {
             "master" => {
                 let Ok(mut master) = serde_json::from_value::<Master>(msg["master"].clone()) else { return };
                 master.received = now;
-                match mac.saved.masters.iter_mut().find(|m| m.id == master.id) {
-                    Some(m) => *m = master,
-                    None => mac.saved.masters.push(master),
-                }
+                mac.take(master);
                 if mac.ready {
                     self.save();
                 }

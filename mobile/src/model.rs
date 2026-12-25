@@ -1,6 +1,7 @@
 //! What the hub says, as the app keeps it. Unknown fields are ignored; missing ones have their empty value.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,6 +87,22 @@ impl Pane {
     pub fn busy(&self) -> bool {
         self.alive() && self.ask.is_none() && matches!(self.ui.as_str(), "busy" | "starting")
     }
+    /// Stopped on something that waits for the person.
+    fn stopped(&self) -> bool {
+        self.alive() && matches!(self.ui.as_str(), "trust" | "dialog" | "permission" | "held")
+    }
+}
+
+impl Ask {
+    /// Names what the question says, not its id. A Mac up to 0.12.0 gives one question a new id each time claude's dot blinks.
+    pub fn content(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        (&self.kind, &self.title).hash(&mut h);
+        for l in &self.body {
+            l.trim_start_matches(['⏺', '●', ' ']).hash(&mut h);
+        }
+        h.finish()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -130,6 +147,13 @@ pub struct Master {
 impl Master {
     pub fn pane(&self, n: u64) -> Option<&Pane> {
         self.panes.iter().find(|p| p.pane == n)
+    }
+    /// A pane still stopped on its question keeps it when this state has none: a Mac up to 0.12.0 withholds a question it does not
+    /// recognise for a moment after each blink, and the card came and went with it.
+    pub fn keep_questions(&mut self, before: &Master) {
+        for p in self.panes.iter_mut().filter(|p| p.ask.is_none() && p.stopped()) {
+            p.ask = before.pane(p.pane).filter(|b| b.stopped()).and_then(|b| b.ask.clone());
+        }
     }
     pub fn workers(&self) -> impl Iterator<Item = &Pane> {
         self.panes.iter().filter(|p| p.pane != self.master_pane)
