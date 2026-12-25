@@ -149,7 +149,6 @@ enum Block<'a> {
     Outgoing(&'a Outgoing),
     Text(&'a Entry),
     Tools(Vec<(&'a Entry, Option<&'a Entry>)>),
-    Diff(&'a Entry, serde_json::Value),
     Plan(&'a Entry),
     Note(String, bool),
     /// the pictures of one turn, one row; true: those the person sent, in a row on their side
@@ -197,15 +196,11 @@ fn blocks<'a>(chat: &'a Chat, sent: &[&'a Outgoing], working: bool) -> Vec<Block
         match e.k.as_str() {
             "tool" => {
                 let result = results.get(e.id.as_str()).copied();
-                let diff = result.map(|r| &r.diff).filter(|d| d.is_object()).or(Some(&e.diff).filter(|d| d.is_object()));
                 if e.cat == "todo" {
                     if Some((e.o, e.i)) == last_plan {
                         flush(&mut out, &mut run);
                         out.push(Block::Plan(e));
                     }
-                } else if let Some(d) = diff.filter(|_| e.cat == "edit" && !result.is_some_and(|r| r.err)) {
-                    flush(&mut out, &mut run);
-                    out.push(Block::Diff(e, d.clone()));
                 } else {
                     run.push((e, result));
                 }
@@ -297,7 +292,7 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
             let has = |b: &Block| match b {
                 Block::User(e) | Block::Events(e) => (e.o, e.i) == *entry,
                 Block::Tools(run) => run.iter().any(|(e, _)| (e.o, e.i) == *entry),
-                Block::Diff(e, _) | Block::Plan(e) => (e.o, e.i) == *entry,
+                Block::Plan(e) => (e.o, e.i) == *entry,
                 Block::Text(e) => (e.o, e.i) == *entry,
                 _ => false,
             };
@@ -310,9 +305,16 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
     }
     p.ui.follow_end(&id);
     p.ui.scroll_dismisses_keyboard(&id);
+    // what was just opened grows downward: a list resting at its end must not run after it. Just off the end, it stays.
+    if app.opened.take() {
+        p.ui.scroll_shifts.insert(id.clone(), -2.0);
+    }
+    app.pinned.replace(None);
     p.ui.scroll_area(&id, area, content, |ui, rect| {
         let mut p = P { ui, c, draw: true };
         let mut y = rect.y + 12.0;
+        // the open group that began above the top edge: its title stays there
+        let mut pinned = None;
         for (n, (b, h)) in blocks.iter().zip(&heights).enumerate() {
             if y + h >= area.y && y <= area.bottom() {
                 let m = p.ui.snapshot();
@@ -328,7 +330,20 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
                 }
                 wide.draw(&mut p, area);
             }
+            if let Block::Tools(run) = b {
+                if y < area.y && y + h > area.y && app.expanded.contains(&group_id(run)) {
+                    pinned = Some((run, y, *h));
+                }
+            }
             y += h + 12.0;
+        }
+        // last, so it lies over the rows and takes their taps; the end of its group pushes it out
+        if let Some((run, top, h)) = pinned {
+            let at = area.y.min(top + h - HEAD);
+            app.pinned.replace(Some((group_id(run), area.y - top)));
+            p.fill(x, at, w, HEAD, 0.0, c.chat);
+            p.boxed(x, at, w, HEAD, 12.0, c.surface, c.line2);
+            tool_head(&mut p, run, x, at, w, true);
         }
     });
 }
@@ -336,7 +351,7 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
 /// A name a block keeps when older messages arrive above it.
 fn name(b: &Block, n: usize) -> String {
     let e = match b {
-        Block::User(e) | Block::Events(e) | Block::Text(e) | Block::Diff(e, _) | Block::Plan(e) => e,
+        Block::User(e) | Block::Events(e) | Block::Text(e) | Block::Plan(e) => e,
         Block::Pics(list, mine) => return format!("pics{}-{}-{}", u8::from(*mine), list[0].o, list[0].i),
         Block::Tools(run) => run[0].0,
         _ => return n.to_string(),
@@ -388,7 +403,6 @@ fn block(app: &Phone, p: &mut P, b: &Block, x: f32, y: f32, w: f32, wide: &mut S
             markdown(p, &crate::links::prune(&e.text, |to| pictures.iter().any(|x| x.path == Some(to))), x, y, w, wide)
         }
         Block::Tools(run) => tools(app, p, run, x, y, w, wide),
-        Block::Diff(e, d) => diff(app, p, e, d, x, y, w, wide),
         Block::Plan(e) => plan(p, e, x, y, w),
         Block::Pics(list, mine) => pictures(app, p, list, *mine, x, y, w, &name(b, 0)),
         Block::Note(text, err) => {
@@ -601,11 +615,24 @@ fn verb(cat: &str, n: usize, one: &str, running: bool, failed: bool) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn tools(app: &Phone, p: &mut P, run: &[(&Entry, Option<&Entry>)], x: f32, y: f32, w: f32, wide: &mut Sideways) -> f32 {
+/// The height of the title row of a group of calls.
+const HEAD: f32 = 42.0;
+
+fn group_id(run: &[(&Entry, Option<&Entry>)]) -> String {
+    format!("{}-{}", run[0].0.o, run[0].0.i)
+}
+
+/// The change a call made to a file, if it is an edit that did not fail.
+fn diff_of<'a>(e: &'a Entry, r: Option<&'a Entry>) -> Option<&'a serde_json::Value> {
+    if e.cat != "edit" || r.is_some_and(|r| r.err) {
+        return None;
+    }
+    r.map(|r| &r.diff).filter(|d| d.is_object()).or(Some(&e.diff).filter(|d| d.is_object()))
+}
+
+/// The title of a group of calls: what was done, the lines edits added and removed, how it went. A tap opens or closes the group.
+fn tool_head(p: &mut P, run: &[(&Entry, Option<&Entry>)], x: f32, y: f32, w: f32, open: bool) {
     let c = p.c;
-    let id = format!("{}-{}", run[0].0.o, run[0].0.i);
-    let open = app.expanded.contains(&id);
     let mut cats: Vec<&str> = Vec::new();
     for (e, _) in run {
         if !cats.contains(&e.cat.as_str()) {
@@ -643,25 +670,19 @@ fn tools(app: &Phone, p: &mut P, run: &[(&Entry, Option<&Entry>)], x: f32, y: f3
     let running = run.iter().any(|(_, r)| r.is_none());
     let failed = run.iter().any(|(_, r)| r.is_some_and(|r| r.err));
 
-    let mut h = 42.0;
-    // the lines inside, when open
-    let mut inner: Vec<(Vec<String>, Vec<String>, bool)> = Vec::new();
-    if open {
-        for (e, r) in run {
-            let what = e.input.as_str().filter(|s| !s.is_empty()).unwrap_or(if e.target.is_empty() { &e.name } else { &e.target });
-            let out: Vec<String> = r.map(|r| r.text.lines().take(8).map(String::from).collect()).unwrap_or_default();
-            let what: Vec<String> = what.lines().map(String::from).collect();
-            h += call_h(what.len(), out.len());
-            inner.push((what, out, r.is_some_and(|r| r.err)));
-        }
-        h += 4.0;
-    }
-    p.boxed(x, y, w, h, 12.0, c.surface, c.line);
     p.ic(if open { "down" } else { "right" }, x + 10.0, y + 14.0, 14.0, c.faint);
-    let aw = measure(&first, 13.0, true).min(w - 70.0);
+    let diffs: Vec<_> = run.iter().filter_map(|(e, r)| diff_of(e, *r)).collect();
+    // room for "+12 −3" at the right, kept only by a group that edited
+    let counts = if diffs.is_empty() {
+        0.0
+    } else {
+        let (add, del) = diffs.iter().fold((0, 0), |n, d| (n.0 + d["add"].as_u64().unwrap_or(0), n.1 + d["del"].as_u64().unwrap_or(0)));
+        counts_of(p, add, del, x + w - 34.0, y + 12.2) + 8.0
+    };
+    let aw = measure(&first, 13.0, true).min(w - 70.0 - counts);
     p.t(&first, x + 32.0, y + 12.2, aw + 2.0, 13.0, true, c.fg, L);
     if !rest.is_empty() {
-        p.t(&rest, x + 38.0 + aw, y + 12.2, w - aw - 72.0, 13.0, false, c.dim, L);
+        p.t(&rest, x + 38.0 + aw, y + 12.2, (w - aw - 72.0 - counts).max(0.0), 13.0, false, c.dim, L);
     }
     if running {
         p.dot(x + w - 24.0, y + 17.0, 8.0, c.busy);
@@ -670,22 +691,72 @@ fn tools(app: &Phone, p: &mut P, run: &[(&Entry, Option<&Entry>)], x: f32, y: f3
     } else {
         p.ic("check", x + w - 28.0, y + 13.0, 16.0, c.idle);
     }
-    p.hit(x, y, w, 42.0, &format!("{first} {rest}"), Action::Expand(id));
-    let mut at = y + 42.0;
-    for (what, out, err) in inner {
+    p.hit(x, y, w, HEAD, &format!("{first} {rest}"), Action::Expand(group_id(run)));
+}
+
+/// "+2 −1", ending at `right`; returns its width.
+fn counts_of(p: &mut P, add: u64, del: u64, right: f32, y: f32) -> f32 {
+    let c = p.c;
+    let (add, del) = (format!("+{add}"), format!("−{del}"));
+    let dw = measure(&del, 12.5, true) + 2.0;
+    let aw = measure(&add, 12.5, true) + 2.0;
+    p.t(&del, right - dw, y, dw, 12.5, true, c.del, R);
+    p.t(&add, right - dw - 6.0 - aw, y, aw, 12.5, true, c.add, R);
+    dw + 6.0 + aw
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tools(app: &Phone, p: &mut P, run: &[(&Entry, Option<&Entry>)], x: f32, y: f32, w: f32, wide: &mut Sideways) -> f32 {
+    let c = p.c;
+    let open = app.expanded.contains(&group_id(run));
+    let mut h = HEAD;
+    // the calls inside, when open: an edit shows its change whole, the others what was asked and what came back
+    let mut inner: Vec<(Inside, f32)> = Vec::new();
+    if open {
+        for (e, r) in run {
+            let (call, tall) = match diff_of(e, *r) {
+                Some(d) => (Inside::Diff(d, &e.target), diff_h(d)),
+                None => {
+                    let what = e.input.as_str().filter(|s| !s.is_empty()).unwrap_or(if e.target.is_empty() { &e.name } else { &e.target });
+                    let out: Vec<String> = r.map(|r| r.text.lines().take(8).map(String::from).collect()).unwrap_or_default();
+                    let what: Vec<String> = what.lines().map(String::from).collect();
+                    let tall = call_h(what.len(), out.len());
+                    (Inside::Call(what, out, r.is_some_and(|r| r.err)), tall)
+                }
+            };
+            h += tall;
+            inner.push((call, tall));
+        }
+        h += 4.0;
+    }
+    p.boxed(x, y, w, h, 12.0, c.surface, c.line);
+    tool_head(p, run, x, y, w, open);
+    let mut at = y + HEAD;
+    for (call, tall) in inner {
         p.fill(x, at, w, 1.0, 0.0, c.line);
-        let tall = call_h(what.len(), out.len());
-        let under = what.len().max(1) as f32 * 17.0 + 5.0;
-        let rows = what
-            .into_iter()
-            .enumerate()
-            .map(|(i, text)| Row { dy: 4.0 + i as f32 * 17.0, text, size: 12.0, color: c.fg })
-            .chain(out.into_iter().enumerate().map(|(i, text)| Row { dy: under + i as f32 * 16.0, text, size: 11.5, color: if err { c.bad_t } else { c.dim } }))
-            .collect();
-        wide.add(p, Rect::new(x + 1.0, at + 1.0, w - 2.0, tall - 1.0), 11.0, c.surface, rows, Vec::new());
+        match call {
+            Inside::Diff(d, target) => diff(p, d, target, x, at, w, wide),
+            Inside::Call(what, out, err) => {
+                let under = what.len().max(1) as f32 * 17.0 + 5.0;
+                let rows = what
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, text)| Row { dy: 4.0 + i as f32 * 17.0, text, size: 12.0, color: c.fg })
+                    .chain(out.into_iter().enumerate().map(|(i, text)| Row { dy: under + i as f32 * 16.0, text, size: 11.5, color: if err { c.bad_t } else { c.dim } }))
+                    .collect();
+                wide.add(p, Rect::new(x + 1.0, at + 1.0, w - 2.0, tall - 1.0), 11.0, c.surface, rows, Vec::new());
+            }
+        }
         at += tall;
     }
     h
+}
+
+/// A call inside an open group.
+enum Inside<'a> {
+    Call(Vec<String>, Vec<String>, bool),
+    /// the change, and the file it was made to if the change does not say
+    Diff(&'a serde_json::Value, &'a str),
 }
 
 /// The height of one call of an open run: what it was asked, what came back.
@@ -693,23 +764,24 @@ fn call_h(what: usize, out: usize) -> f32 {
     what.max(1) as f32 * 17.0 + out as f32 * 16.0 + 11.0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn diff(app: &Phone, p: &mut P, e: &Entry, d: &serde_json::Value, x: f32, y: f32, w: f32, wide: &mut Sideways) -> f32 {
+/// The most lines of one change that are drawn.
+const DIFF_ROWS: usize = 400;
+
+fn diff_h(d: &serde_json::Value) -> f32 {
+    30.0 + d["rows"].as_array().map_or(0, |r| r.len().min(DIFF_ROWS)) as f32 * 20.0 + 14.0
+}
+
+/// A change to a file under `y`: its path and counts, then every line.
+fn diff(p: &mut P, d: &serde_json::Value, target: &str, x: f32, y: f32, w: f32, wide: &mut Sideways) {
     let c = p.c;
-    let id = format!("{}-{}", e.o, e.i);
     let rows = d["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let shown = if app.expanded.contains(&id) { rows.len().min(400) } else { rows.len().min(14) };
-    let hh = 36.0;
-    let more = rows.len() > 14;
-    let h = hh + shown as f32 * 20.0 + 14.0 + if more { 28.0 } else { 0.0 };
-    p.boxed(x, y, w, h, 12.0, c.surface, c.line);
-    let path = d["path"].as_str().unwrap_or(&e.target);
+    let shown = rows.len().min(DIFF_ROWS);
+    let hh = 30.0;
+    let path = d["path"].as_str().unwrap_or(target);
     let short: Vec<&str> = path.rsplit('/').take(2).collect();
     let short = short.into_iter().rev().collect::<Vec<_>>().join("/");
-    p.mono_line(&short, x + 12.0, y + 10.0, w - 100.0, 12.5, c.fg);
-    p.t(&format!("+{}", d["add"].as_u64().unwrap_or(0)), x + w - 84.0, y + 9.5, 36.0, 12.5, true, c.add, R);
-    p.t(&format!("−{}", d["del"].as_u64().unwrap_or(0)), x + w - 46.0, y + 9.5, 34.0, 12.5, true, c.del, R);
-    p.fill(x, y + hh - 1.0, w, 1.0, 0.0, c.line);
+    p.mono_line(&short, x + 12.0, y + 8.0, w - 110.0, 12.0, c.dim);
+    counts_of(p, d["add"].as_u64().unwrap_or(0), d["del"].as_u64().unwrap_or(0), x + w - 12.0, y + 7.5);
     let (mut code, mut gutter) = (Vec::new(), Vec::new());
     for (i, row) in rows.iter().take(shown).enumerate() {
         let ry = y + hh + 4.0 + i as f32 * 20.0;
@@ -733,13 +805,6 @@ fn diff(app: &Phone, p: &mut P, e: &Entry, d: &serde_json::Value, x: f32, y: f32
     }
     // the numbers and signs stay put, the code swipes beside them
     wide.add(p, Rect::new(x + 54.0, y + hh + 4.0, w - 55.0, shown as f32 * 20.0 + 6.0), 0.0, c.surface, code, gutter);
-    if more {
-        let label = if app.expanded.contains(&id) { "Show less".to_string() } else { format!("Show all {} lines", rows.len()) };
-        let by = y + h - 30.0;
-        p.t(&label, x, by + 6.0, w, 13.0, true, c.cyan, C);
-        p.hit(x, by, w, 30.0, &label, Action::Expand(id));
-    }
-    h
 }
 
 fn plan(p: &mut P, e: &Entry, x: f32, y: f32, w: f32) -> f32 {

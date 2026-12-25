@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- Phone app: a code edit is folded in with the other calls around it (one row, with the lines added and removed) and shows its whole change only when you open it. While an open group is scrolled, its title stays at the top, and a tap there closes it.
+
 ## [0.12.1] - 2026-12-25
 
 ### Added

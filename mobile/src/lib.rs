@@ -28,7 +28,7 @@ use rustcanvas_plugin_push::PushEvent;
 use rustcanvas_plugin_qr::{QrEvent, Refusal as ScanRefusal};
 use rustcanvas_plugin_secure::{Scope, SecureEvent};
 use serde_json::{json, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use store::{Look, RemoteAt, SavedMac, Store, Ticket};
@@ -410,6 +410,10 @@ pub struct Phone {
     pub viewer: Option<pictures::Viewer>,
     screen_size: std::cell::Cell<(f32, f32)>,
     pub expanded: HashSet<String>,
+    /// something was opened since the chat was last drawn
+    opened: Cell<bool>,
+    /// the open group whose title is pinned to the top of the chat, and how far under that edge it begins
+    pinned: RefCell<Option<(String, f32)>>,
     pub sheet: Option<Sheet>,
     pub slash: Option<Slash>,
     /// the sessions Face ID opened that are still on the stack
@@ -509,6 +513,8 @@ impl App for Phone {
             viewer: None,
             screen_size: Default::default(),
             expanded: HashSet::new(),
+            opened: Cell::new(false),
+            pinned: RefCell::new(None),
             sheet: None,
             slash: None,
             unlocked: Vec::new(),
@@ -1257,6 +1263,12 @@ impl Phone {
             Action::Expand(id) => {
                 if !self.expanded.remove(&id) {
                     self.expanded.insert(id);
+                    self.opened.set(true);
+                } else if let Some((_, depth)) = self.pinned.take().filter(|p| p.0 == id) {
+                    // closed from its pinned title: the group's row lands where the title was, a little under the edge
+                    if let Some(key) = self.open_chat() {
+                        cx.scroll_by(&ui::scroll_id(key), -(depth + 8.0));
+                    }
                 }
             }
             Action::LoadOlder => {

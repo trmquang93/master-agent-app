@@ -566,3 +566,99 @@ fn a_tap_answers_the_question_its_card_showed_never_a_newer_one() {
     app.act(Action::Answer(0, first));
     assert_eq!(app.ask_of(&shop(3)), Some(second), "{}", app.see());
 }
+
+/// What the chat of shop(4) shows: two commands around one edit of `lines` lines, then a few words.
+fn edit_chat(app: &mut App, lines: u64) {
+    let tool = |o: u64, id: &str, name: &str, cat: &str, target: &str| serde_json::json!({"k": "tool", "o": o, "i": 0, "id": id, "name": name, "cat": cat, "target": target, "input": target});
+    let result = |o: u64, id: &str| serde_json::json!({"k": "result", "o": o, "i": 0, "id": id, "text": "ok"});
+    let mut edit = tool(3, "e", "Edit", "edit", "cart.rs");
+    edit["diff"] = serde_json::json!({"path": "src/cart.rs", "add": lines, "del": 0, "rows": (1..=lines).map(|n| serde_json::json!(["+", n, format!("line {n};")])).collect::<Vec<_>>()});
+    let said: Vec<String> = (1..=40).map(|n| format!("After {n}.")).collect();
+    let items = [serde_json::json!({"k": "user", "o": 0, "i": 0, "text": "Fix it"}), tool(1, "a", "Bash", "run", "cargo build"), result(2, "a"), edit, result(4, "e"), tool(5, "b", "Bash", "run", "cargo test"), result(6, "b"), serde_json::json!({"k": "assistant", "o": 7, "i": 0, "text": said.join("\n\n")})];
+    app.chat(&shop(4));
+    app.rt.app.chats.get_mut(&shop(4)).expect("the chat").items = items.into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+    app.settle();
+}
+
+/// The texts of the screen with their top edges.
+fn texts(app: &mut App) -> Vec<(String, f32)> {
+    app.rt.frame().cmds.into_iter().filter_map(|c| match c {
+        // code is marked for the host's monospace font
+        rustcanvas::DrawCmd::Text { text, y, .. } => Some((text.trim_start_matches('\u{fdd0}').to_string(), y)),
+        _ => None,
+    }).collect()
+}
+
+fn top_of(app: &mut App, what: &str) -> Vec<f32> {
+    texts(app).into_iter().filter(|t| t.0 == what).map(|t| t.1).collect()
+}
+
+const GROUP: &str = "Ran 2 commands";
+const CHAT: &str = "chat:sample-mbp/shop/4";
+
+#[test]
+fn an_edit_is_folded_in_with_the_other_calls_until_it_is_opened() {
+    let mut app = sample("fold-edit");
+    edit_chat(&mut app, 30);
+    app.cmd(&format!("scroll {CHAT} top"));
+    let shown = texts(&mut app);
+    // one row for the three calls, with what the edit added and removed, and none of its lines
+    assert_eq!(top_of(&mut app, GROUP).len(), 1, "{shown:?}");
+    assert!(shown.iter().any(|t| t.0 == "+30") && shown.iter().any(|t| t.0 == "and edited cart.rs"), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.0.starts_with("line ") || t.0 == "src/cart.rs"), "{shown:?}");
+    app.tap("expand:1-0");
+    let shown = texts(&mut app);
+    // opened, the change is whole: no second tap for the rest of its lines
+    assert!(shown.iter().any(|t| t.0 == "src/cart.rs") && shown.iter().any(|t| t.0 == "line 30;"), "{shown:?}");
+    assert!(!app.see().contains("Show all"));
+}
+
+#[test]
+fn an_open_group_pins_its_title_and_closes_from_there() {
+    let mut app = sample("pin");
+    edit_chat(&mut app, 100);
+    app.cmd(&format!("scroll {CHAT} top"));
+    let closed = top_of(&mut app, GROUP)[0];
+    app.tap("expand:1-0");
+    assert_eq!(top_of(&mut app, GROUP), [closed], "opening does not move the row");
+    let edge = app.rt.frame().scrolls.iter().find(|s| s.id == CHAT).unwrap().rect.y;
+    // deep in the change, its title is still at the top edge
+    app.cmd(&format!("scroll {CHAT} by 900"));
+    let at = top_of(&mut app, GROUP);
+    assert!(at.len() == 2 && at[1] > edge && at[1] < edge + 20.0, "the title is pinned under {edge}: {at:?}");
+    // a tap there closes the group, and its row is where the title was
+    app.cmd(&format!("tap {} {}", 100.0, at[1] + 6.0));
+    assert!(app.rt.app.expanded.is_empty());
+    let row = top_of(&mut app, GROUP);
+    assert!(row.len() == 1 && row[0] > edge && row[0] < edge + 30.0, "{row:?} under {edge}");
+    assert!(top_of(&mut app, "line 40;").is_empty());
+}
+
+#[test]
+fn the_end_of_an_open_group_pushes_its_title_out() {
+    let mut app = sample("push-off");
+    edit_chat(&mut app, 100);
+    app.cmd(&format!("scroll {CHAT} top"));
+    app.tap("expand:1-0");
+    let area = app.rt.frame().scrolls.iter().find(|s| s.id == CHAT).unwrap().rect;
+    // the group ends 20 points under the edge: half of the title has left
+    // its last row is the command under the change, 44 points over its end
+    let last = top_of(&mut app, "cargo test")[0];
+    app.cmd(&format!("scroll {CHAT} by {}", last + 44.0 - area.y - 20.0));
+    let at = top_of(&mut app, GROUP);
+    assert!(at.last().unwrap() < &area.y, "{at:?} {}", area.y);
+}
+
+#[test]
+fn opening_the_last_group_does_not_run_to_its_end() {
+    let mut app = sample("open-at-end");
+    edit_chat(&mut app, 100);
+    // nothing after the group: the list rests at its end
+    app.rt.app.chats.get_mut(&shop(4)).unwrap().items.pop();
+    app.settle();
+    app.cmd(&format!("scroll {CHAT} bottom"));
+    let closed = top_of(&mut app, GROUP)[0];
+    app.tap("expand:1-0");
+    let open = top_of(&mut app, GROUP)[0];
+    assert!((open - closed).abs() < 3.0, "the row was at {closed}, now at {open}");
+}
