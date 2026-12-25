@@ -1126,7 +1126,7 @@ impl Phone {
             }
             Action::Pair => {
                 self.sheet = None;
-                self.scan = Some(rustcanvas_plugin_qr::scan(cx, rustcanvas_plugin_qr::Scan { title: "Pair a Mac", hints: &["On the Mac: press Ctrl-] then m, a, s", "Point this phone at the code"] }));
+                self.scan = Some(rustcanvas_plugin_qr::scan(cx, rustcanvas_plugin_qr::Scan { title: "Pair a Mac", hints: &["On the Mac: press Ctrl-] then m, s", "Point this phone at the code"] }));
             }
             Action::Sample => self.enter_sample(cx),
             Action::LeaveSample => self.leave_sample(cx),

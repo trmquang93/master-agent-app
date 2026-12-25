@@ -387,6 +387,39 @@ mod tests {
         assert_eq!(key(&mut v, &offered(&[]), 'c', 0), Act::None);
     }
 
+    /// The app and the web page tell the person which keys to press on this panel; a key that means something else by now would, for one,
+    /// turn remote access off. Each written sequence is pressed here.
+    #[test]
+    fn the_keys_the_app_and_the_web_page_name_do_what_they_say() {
+        let pages = [include_str!("../../../mobile/src/lib.rs"), include_str!("../../../mobile/src/ui/pair.rs"), include_str!("../../master-agent/web/app.js")];
+        let mut found = 0;
+        for text in pages {
+            for told in text.split("Ctrl-] then m, ").skip(1) {
+                let keys: Vec<char> = told
+                    .split(", ")
+                    .map_while(|w| {
+                        let mut c = w.chars();
+                        let k = c.next()?;
+                        (k.is_ascii_alphabetic() && !c.next().is_some_and(char::is_alphanumeric)).then_some(k)
+                    })
+                    .collect();
+                let (mut v, st) = (View::new(), status());
+                for &k in &keys {
+                    let act = key(&mut v, &st, k, 0);
+                    let fine = match k {
+                        's' => act == Act::Pair(true),
+                        'w' => act == Act::None && v.web,
+                        'd' => act == Act::None && v.page == Page::Devices,
+                        _ => false,
+                    };
+                    assert!(fine, "m, {keys:?}: '{k}' gives {act:?}");
+                }
+                found += 1;
+            }
+        }
+        assert_eq!(found, 6, "a sentence that names the keys was added or reworded: look at it");
+    }
+
     #[test]
     fn the_anywhere_switch_says_where_things_stand_and_warns_when_it_is_on() {
         let v = View::new();
