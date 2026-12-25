@@ -7,6 +7,8 @@ use unicode_width::UnicodeWidthStr;
 
 pub const FULL: &str = "[ full ]";
 pub const CLOSE: &str = "[ x ]";
+/// The button of an open item's box (the phone app's "Send to master").
+pub const SEND: &str = "[ send to master ]";
 
 /// `text` in lines of at most `width` cells, broken between words; a line break of the text stays (an empty line too). A markdown table in it is
 /// drawn as columns (table.rs).
@@ -79,6 +81,11 @@ pub fn ended_box(rec: &EndedWorker, now_ms: u64, has_full: bool, width: usize, m
     lines.extend(summary);
     let max_scroll = scrolled(&mut lines, 2, max_rows.max(6), scroll);
     EndedBox { title: rec.name.clone(), lines, button_row: 0, has_full, max_scroll }
+}
+
+/// Where [ send to master ] is inside an item box's rect `b`: the first text row, as far as the box is wide.
+pub fn send_button(b: Rect) -> Rect {
+    Rect { x: b.x + 2, y: b.y + 1, width: (SEND.width() as u16).min(b.width.saturating_sub(3)), height: 1 }
 }
 
 /// Where the buttons are inside the popup's rect `b` (the box `render::popup` returned; its text starts two cells in): ([ full ] if any, [ x ]).

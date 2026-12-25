@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Board: an open item's box has **Send to master** (`s`, or a click), as the phone app's: the item's id is typed into the master's input box, after what is there, and nothing is sent. Items linked to a worker of the window still open that worker.
+
 ### Fixed
 - A worker's dialog you answer in its pane (folder trust, a question, a permission) is now told to the master (`ANSWERED`), so you no longer have to tell it yourself. A brief that waited behind the folder-trust dialog is typed by the window.
 
