@@ -64,6 +64,33 @@ fn live_lines(rows: &[String]) -> Vec<&str> {
     tail_of(rows, LIVE_LINES).into_iter().map(strip_box).collect()
 }
 
+/// `live_lines`, each with how far in its text starts.
+fn live_indented(rows: &[String]) -> Vec<(&str, usize)> {
+    let indent = |l: &str| {
+        let inner = l.trim_start_matches(['│', '|']);
+        inner.len() - inner.trim_start().len()
+    };
+    tail_of(rows, LIVE_LINES).into_iter().map(|l| (strip_box(l), indent(l))).collect()
+}
+
+/// A title line, then a list with the highlight on a choice, and under it only the rest of the list and its footer. A choice too long for the
+/// pane goes on in a line set in past the numbers.
+fn asks_under(rows: &[String], titles: &Regex) -> String {
+    let tail = live_indented(rows);
+    for (i, (line, _)) in tail.iter().enumerate() {
+        if !titles.is_match(line) {
+            continue;
+        }
+        let rest = &tail[i + 1..];
+        if let Some(c) = rest.iter().position(|(l, _)| cursor_option().is_match(l)) {
+            if rest[c + 1..].iter().all(|(l, indent)| l.is_empty() || *indent >= 5 || list_or_footer().is_match(l)) {
+                return line.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 /// The folder-trust question's two options, "No, exit" then "Yes, I trust this folder", with the cursor on either one (it starts on
 /// "No, exit" and Down/Up moves it; claude 2.1.353 no longer prints the "Quick safety check" question the old rule also looked for),
 /// and nothing but a list or a footer below them (a transcript that quotes the options has the input box below).
@@ -86,36 +113,12 @@ pub fn prompt_shown(rows: &[String]) -> bool {
 
 /// The title line of a dialog that is on screen, else "".
 pub fn dialog_title(rows: &[String]) -> String {
-    let tail = live_lines(rows);
-    for (i, line) in tail.iter().enumerate() {
-        if !dialog_titles().is_match(line) {
-            continue;
-        }
-        let rest = &tail[i + 1..];
-        if let Some(c) = rest.iter().position(|l| cursor_option().is_match(l)) {
-            if rest[c + 1..].iter().all(|l| l.is_empty() || list_or_footer().is_match(l)) {
-                return line.to_string();
-            }
-        }
-    }
-    String::new()
+    asks_under(rows, dialog_titles())
 }
 
 /// A tool-permission question ("Do you want to proceed?" + numbered options): its title line, else "".
 pub fn permission_title(rows: &[String]) -> String {
-    let tail = live_lines(rows);
-    for (i, line) in tail.iter().enumerate() {
-        if !permission_titles().is_match(line) {
-            continue;
-        }
-        let rest = &tail[i + 1..];
-        if let Some(c) = rest.iter().position(|l| cursor_option().is_match(l)) {
-            if rest[c + 1..].iter().all(|l| l.is_empty() || list_or_footer().is_match(l)) {
-                return line.to_string();
-            }
-        }
-    }
-    String::new()
+    asks_under(rows, permission_titles())
 }
 
 /// One choice of a dialog: `n` is its number when the dialog numbers them, `cursor` whether the highlight is on it now.
@@ -135,14 +138,7 @@ fn numbered_option() -> &'static Regex {
 /// its choices, or the two unnumbered trust choices. A long choice that wraps onto indented lines is one choice. Empty (never a guess) when the
 /// screen is not one of those, the list is not 1..n, or the highlight is not on exactly one choice: the page then offers plain keys.
 pub fn dialog_options(rows: &[String], ui: Ui) -> Vec<DialogOption> {
-    let raw = tail_of(rows, LIVE_LINES);
-    let lines: Vec<(&str, usize)> = raw
-        .iter()
-        .map(|l| {
-            let inner = l.trim_start_matches(|c| c == '│' || c == '|');
-            (strip_box(l), inner.len() - inner.trim_start().len())
-        })
-        .collect();
+    let lines = live_indented(rows);
     let title = match ui {
         Ui::Permission => permission_titles(),
         Ui::Trust => trust_titles(),
@@ -280,10 +276,11 @@ pub fn ask(rows: &[String], s1: &S1) -> Option<Ask> {
 pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
     let title = attention_title(rows, kind);
     let options = dialog_options(rows, kind);
-    // the highlight marker is blanked, so moving the highlight does not read as another question; indentation is kept
+    // the highlight marker is blanked, so moving the highlight does not read as another question; so is claude's dot before the call that is
+    // running, which blinks. Indentation is kept
     let lines: Vec<String> = rows.iter().map(|l| match l.trim_start_matches([' ', '│', '|']).starts_with(PROMPT) {
         true => l.replacen(PROMPT, " ", 1),
-        false => l.clone(),
+        false => l.strip_prefix(['⏺', '●']).map_or_else(|| l.clone(), |rest| format!(" {rest}")),
     }).map(|l| l.trim_end().to_string()).collect();
     // The dialog starts below the rule that opens its box. A question with no title line may have rules of its own: then it is the whole screen.
     let at = (!title.is_empty()).then(|| rows.iter().rposition(|l| strip_box(l) == title)).flatten();
@@ -698,6 +695,31 @@ mod ask_tests {
     fn real(name: &str) -> Vec<String> {
         let path = format!("{}/../../fixtures/asks/{name}.txt", env!("CARGO_MANIFEST_DIR"));
         std::fs::read_to_string(path).unwrap().lines().map(String::from).collect()
+    }
+
+    /// claude 2.1.358 in a 90-column pane: "don't ask again" names the project's folder, which goes on under the choice.
+    #[test]
+    fn a_choice_that_wraps_is_still_a_permission_question() {
+        let rows = real("bash_wrapped_option");
+        assert_eq!(dialog_kind(&rows), Some(Ui::Permission));
+        let a = of(&rows);
+        assert_eq!((a.title.as_str(), a.options.len(), a.whole), ("Do you want to proceed?", 4, true));
+        assert!(a.options[1].text.ends_with("commands in /Users/me/projects/photo-app"), "{:?}", a.options[1]);
+        // quoted in the transcript, with the input box under it, it asks nothing
+        let mut quoted = rows.clone();
+        quoted.extend(["─".repeat(90), "❯ ".to_string(), "─".repeat(90)]);
+        assert_eq!(dialog_kind(&quoted), None);
+    }
+
+    /// The dot before the running call blinks while claude waits. A question that is read as the whole screen got a new id with every blink,
+    /// and one that is new is not offered yet: the phone's card left and came back about once a second.
+    #[test]
+    fn claudes_blinking_dot_does_not_make_another_question() {
+        let lit = real("bash_wrapped_option");
+        let dark: Vec<String> = lit.iter().map(|l| l.strip_prefix('⏺').map_or_else(|| l.clone(), |rest| format!(" {rest}"))).collect();
+        assert_ne!(lit, dark);
+        let (a, b) = (ask_as(&lit, Ui::Dialog), ask_as(&dark, Ui::Dialog));
+        assert_eq!((a.id, a.body), (b.id, b.body));
     }
 
     /// claude 2.1.357's own screens: a question is whole only when all of it is there to be read.
