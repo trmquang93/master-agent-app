@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-25
+
 ### Added
 - Board: an open item's box has **Send to master** (`s`, or a click), as the phone app's: the item's id is typed into the master's input box, after what is there, and nothing is sent. Items linked to a worker of the window still open that worker.
 
@@ -283,6 +285,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.12.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.12.1
 [0.12.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.12.0
 [0.11.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.11.0
 [0.10.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.10.0

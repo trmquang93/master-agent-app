@@ -13,7 +13,7 @@ expression: snap(&o)
 
 
      ╭─ update ───────────────────────────────────────────────────────────────────────────────╮
-     │ master-agent 0.12.0 (running)                                                          │
+     │ master-agent 0.12.1 (running)                                                          │
      │ installed: v99.0.0, restart to apply                                                   │
      │ auto-update: on    last check: just now                                                │
      │                                                                                        │

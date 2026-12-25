@@ -12,10 +12,10 @@ categories.workspace = true
 [dependencies]
 fancy-regex = "0.11.0"
 libc = "0.2.191"
-ma-core = { version = "0.12.0", path = "../ma-core" }
-ma-guard = { version = "0.12.0", path = "../ma-guard" }
-ma-notes = { version = "0.12.0", path = "../ma-notes" }
-ma-proto = { version = "0.12.0", path = "../ma-proto" }
+ma-core = { version = "0.12.1", path = "../ma-core" }
+ma-guard = { version = "0.12.1", path = "../ma-guard" }
+ma-notes = { version = "0.12.1", path = "../ma-notes" }
+ma-proto = { version = "0.12.1", path = "../ma-proto" }
 regex = "1.13.2"
 serde_json = "1.0.157"
 sha2 = "0.10.9"

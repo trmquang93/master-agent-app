@@ -44,7 +44,7 @@ You need macOS and the [Claude Code](https://docs.claude.com/en/docs/claude-code
 **Prebuilt binary** (Apple silicon and Intel; it [updates itself](#updating) from then on):
 
 ```sh
-V=v0.12.0; A=$(uname -m | sed s/arm64/aarch64/); N=master-agent-$V-$A-apple-darwin
+V=v0.12.1; A=$(uname -m | sed s/arm64/aarch64/); N=master-agent-$V-$A-apple-darwin
 curl -fsSL https://github.com/trmquang93/master-agent-app/releases/download/$V/$N.tar.gz | tar xz
 mkdir -p ~/.local/bin && install -m 755 $N/master-agent ~/.local/bin/   # any directory on PATH
 ```

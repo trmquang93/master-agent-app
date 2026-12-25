@@ -19,13 +19,13 @@ hkdf = "0.12.4"
 httparse = "1.10.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 libc = "0.2.191"
-ma-core = { version = "0.12.0", path = "../ma-core" }
-ma-guard = { version = "0.12.0", path = "../ma-guard" }
-ma-master = { version = "0.12.0", path = "../ma-master" }
-ma-mcp = { version = "0.12.0", path = "../ma-mcp" }
-ma-proto = { version = "0.12.0", path = "../ma-proto" }
-ma-ui = { version = "0.12.0", path = "../ma-ui" }
-ma-update = { version = "0.12.0", path = "../ma-update" }
+ma-core = { version = "0.12.1", path = "../ma-core" }
+ma-guard = { version = "0.12.1", path = "../ma-guard" }
+ma-master = { version = "0.12.1", path = "../ma-master" }
+ma-mcp = { version = "0.12.1", path = "../ma-mcp" }
+ma-proto = { version = "0.12.1", path = "../ma-proto" }
+ma-ui = { version = "0.12.1", path = "../ma-ui" }
+ma-update = { version = "0.12.1", path = "../ma-update" }
 qrcode = "0.15.0"
 ratatui = "0.30.2"
 serde_json = "1.0.157"
@@ -40,7 +40,7 @@ rustls-platform-verifier = "0.7.1"
 ed25519-dalek = "3.0.0"
 
 [dev-dependencies]
-ma-mcp = { version = "0.12.0", path = "../ma-mcp" }
+ma-mcp = { version = "0.12.1", path = "../ma-mcp" }
 base64 = "0.23.1"
 insta = "1.49.0"
 libc = "0.2.191"

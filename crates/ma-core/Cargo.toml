@@ -13,7 +13,7 @@ categories.workspace = true
 base64 = "0.23.1"
 crossbeam-channel = "0.5.17"
 libc = "0.2.191"
-ma-proto = { version = "0.12.0", path = "../ma-proto" }
+ma-proto = { version = "0.12.1", path = "../ma-proto" }
 portable-pty = "0.9.0"
 regex = "1.13.2"
 sha2 = "0.10.9"

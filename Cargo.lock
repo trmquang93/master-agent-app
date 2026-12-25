@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "ma-core"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "base64 0.23.1",
  "crossbeam-channel",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "ma-docs"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ma-proto",
  "serde_json",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "ma-guard"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ma-proto",
  "regex",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "ma-master"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "fancy-regex",
  "libc",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "ma-mcp"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ma-core",
  "ma-proto",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "ma-notes"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "indexmap",
  "libc",
@@ -1339,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "ma-proto"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "ma-ui"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "ma-update"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "libc",
  "minisign",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "master-agent"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
