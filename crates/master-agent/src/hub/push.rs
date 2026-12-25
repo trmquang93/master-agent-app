@@ -125,6 +125,9 @@ fn note(what: &Attention, at_ms: u64) -> String {
     if what.open.len() <= OPEN {
         note["open"] = json!(what.open);
     }
+    if what.stop {
+        note["stop"] = true.into();
+    }
     note.to_string()
 }
 
@@ -147,7 +150,8 @@ impl Push for Relay {
     fn attention(&self, what: &Attention) {
         let (now, note) = (crate::remote::unix_ms(), note(what, crate::remote::unix_ms()));
         // connected devices too: a phone that just went to sleep still looks connected for a while, and the app in front shows none
-        for d in what.devices.iter().filter(|d| !d.expired(now)) {
+        // a stop goes only to an app that words it: an older one would call it a question
+        for d in what.devices.iter().filter(|d| !d.expired(now) && (d.stops || !what.stop)) {
             let Some(ticket) = d.push.clone() else { continue };
             let _ = self.tx.try_send(Job { path: PUSH, ticket, sealed: wire::seal_push(&d.key, &note) });
         }
@@ -173,7 +177,7 @@ mod tests {
     fn a_note_opens_with_its_phones_key_alone_and_fits_a_notification() {
         let long = "ệ".repeat(500);
         let open: Vec<String> = (0..OPEN).map(|n| format!("{}:{}", 1000 + n, "f".repeat(24))).collect();
-        let what = Attention { devices: &[], mac_id: "m", mac: &long, master_id: "w", master: &long, pane: 2, worker: &long, role: "worker", ask: "a1", open: &open };
+        let what = Attention { devices: &[], mac_id: "m", mac: &long, master_id: "w", master: &long, pane: 2, worker: &long, role: "worker", ask: "a1", stop: true, open: &open };
         let plain = note(&what, 7);
         let sealed = wire::seal_push(&[1; 32], &plain);
         assert!(sealed.len() <= 3000, "the relay refuses more: {}", sealed.len());

@@ -74,7 +74,7 @@ Coming from the old per-window page (`--remote-web`): pair again. The live termi
 
 ## Notifications
 
-When a pane begins to wait, the hub tells each phone that asked for notifications, through the [relay](../../relay/README.md). The content is sealed with that phone's key. When a question is over, the phone's notification is removed: by the next notification, by a silent push when iOS delivers it, or when the app is opened ([rules](protocol.md#removing-notifications)).
+When a pane begins to wait, or a master's turn ends, the hub tells each phone that asked for notifications, through the [relay](../../relay/README.md). The content is sealed with that phone's key. When a question is over, the phone's notification is removed: by the next notification, by a silent push when iOS delivers it, or when the app is opened ([rules](protocol.md#removing-notifications)).
 
 The relay's address is not in the source. The hub takes the first of these that is there; an empty one turns notifications off, and with none they are off (`hub status` says so):
 

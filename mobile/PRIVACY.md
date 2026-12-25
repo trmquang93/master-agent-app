@@ -31,6 +31,6 @@ Removing a Mac in the app removes what was kept for it. Deleting the app removes
 | Camera | to scan the pairing code |
 | Face ID | to confirm it is you when you open a session and when you come back to the app. Inside an open session, answers and messages are not asked about again. Unlocking a Mac asks every time. The titles of waiting questions and open items show on the lists without it |
 | Local network | to reach your Mac |
-| Notifications | to tell you a question is waiting |
+| Notifications | to tell you a question is waiting, or a master has finished |
 
 Questions: [issues](https://github.com/trmquang93/master-agent-app/issues).

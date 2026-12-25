@@ -25,8 +25,12 @@ final class NotificationService: UNNotificationServiceExtension {
             return done(content)
         }
         let isMaster = note["role"] as? String == "master"
-        content.title = "\(master["name"] as? String ?? "A master") needs you"
-        if let worker = note["worker"] as? String, !worker.isEmpty, !isMaster {
+        let window = master["name"] as? String ?? "A master"
+        content.title = "\(window) needs you"
+        if note["stop"] as? Bool == true {
+            content.title = "\(window) finished"
+            content.body = "The master stopped: read its reply · \(macName)"
+        } else if let worker = note["worker"] as? String, !worker.isEmpty, !isMaster {
             content.body = "\(worker) is waiting for an answer · \(macName)"
         } else {
             content.body = "The master has a question for you · \(macName)"

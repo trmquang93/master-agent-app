@@ -1113,6 +1113,96 @@ fn a_question_reaches_a_paired_phone_that_is_away_sealed_end_to_end() {
     hub.end();
 }
 
+/// A master's turn that ends is told once, sealed, after it stayed idle: not for a moment of idle between two turns, and not to an app
+/// that did not ask (it would call it a question).
+#[test]
+fn a_master_that_stops_is_told_to_the_phone_once() {
+    let w = World::new("stop");
+    let relay = LocalRelay::start();
+    std::fs::create_dir_all(w.dir.join("hub")).unwrap();
+    std::fs::write(w.dir.join("hub/relay.url"), &relay.url).unwrap();
+    let mut hub = Proc(w.command("stop", &["hub", "run"]).stdout(Stdio::null()).spawn().unwrap());
+    until("the hub's socket", || UnixStream::connect(w.sock()).ok());
+    let _alpha = w.window("alpha", None, &[("FAKE_WORK_S", "3")]);
+    w.wait_masters(1);
+    let sent = || relay.sent.lock().unwrap().len();
+    // longer than the hub waits after a turn
+    let settle = || std::thread::sleep(Duration::from_secs(9));
+
+    let ticket = relay.register(&"7c".repeat(32));
+    let mut phone = pair(&w.pairing_url("control"));
+    let (id, pane) = phone.wait_pane("alpha", "an idle master", |p| p["ui"] == "idle");
+    let send = |text: &str| json!({"op": "send", "master": id, "pane": pane["pane"], "text": text});
+    let turn = |phone: &mut Phone, text: &str| {
+        assert_eq!(phone.request(send(text))["ok"], true);
+        phone.wait_pane("alpha", "at work", |p| p["ui"] == "busy");
+        phone.wait_pane("alpha", "idle again", |p| p["ui"] == "idle");
+    };
+
+    // an app from before: registered, and hears of no stop
+    assert_eq!(phone.request(json!({"op": "push_register", "ticket": ticket, "clears": true}))["ok"], true);
+    turn(&mut phone, "first");
+    settle();
+    assert_eq!(sent(), 1, "only the registration");
+
+    assert_eq!(phone.request(json!({"op": "push_register", "ticket": ticket, "clears": true, "stops": true}))["ok"], true);
+    let kept = phone.kept.clone();
+    turn(&mut phone, "count the orders");
+    // a second turn follows at once: one stop, not two
+    let idle = Instant::now();
+    turn(&mut phone, "and the invoices");
+    assert_eq!(sent(), 1, "nothing yet: {:?}", idle.elapsed());
+    let (_, payload) = relay.message(1);
+    let seen = payload.to_string();
+    assert_eq!(payload["aps"]["alert"]["body"], "A master needs you");
+    for secret in ["alpha", "invoices", "stop-", &kept.device] {
+        assert!(!seen.contains(secret), "Apple reads {secret:?}: {seen}");
+    }
+    let note: Value = serde_json::from_str(&wire::open_push(&kept.key, payload["ma"].as_str().unwrap()).expect("the phone opens it")).unwrap();
+    assert_eq!((note["master"]["name"].as_str(), note["pane"] == pane["pane"], note["role"].as_str(), note["stop"].as_bool()), (Some("alpha"), true, Some("master"), Some(true)), "{note}");
+    let stop = note["ask"].as_str().unwrap().to_string();
+    assert_eq!(note["open"], json!([format!("{}:{stop}", pane["pane"])]), "{note}");
+    assert!(!note.to_string().contains("invoices"), "{note}");
+    // the app is told which stop it is, to keep its notification until the chat is read
+    phone.wait_pane("alpha", "the stop", |p| p["stop"] == stop.as_str());
+    settle();
+    assert_eq!(sent(), 2, "one stop, one notification");
+    evidence("stop-as-apple-sees-it.json", &seen);
+    evidence("stop-as-the-phone-opens-it.json", &note.to_string());
+
+    // every time: the next turn is told too, under a new id
+    turn(&mut phone, "once more");
+    let (_, payload) = relay.message(2);
+    let next: Value = serde_json::from_str(&wire::open_push(&kept.key, payload["ma"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(next["stop"] == true && next["ask"] != stop.as_str(), "{next}");
+    hub.end();
+}
+
+/// A turn that stops on a question is told by the question's notification alone.
+#[test]
+fn a_master_stopped_on_a_question_is_not_told_twice() {
+    let w = World::new("stopask");
+    let relay = LocalRelay::start();
+    std::fs::create_dir_all(w.dir.join("hub")).unwrap();
+    std::fs::write(w.dir.join("hub/relay.url"), &relay.url).unwrap();
+    let mut hub = Proc(w.command("stopask", &["hub", "run"]).stdout(Stdio::null()).spawn().unwrap());
+    until("the hub's socket", || UnixStream::connect(w.sock()).ok());
+    let _alpha = w.window("alpha", None, &[("FAKE_MODE", "permission"), ("FAKE_WORK_S", "3")]);
+    w.wait_masters(1);
+
+    let ticket = relay.register(&"8d".repeat(32));
+    let mut phone = pair(&w.pairing_url("control"));
+    assert_eq!(phone.request(json!({"op": "push_register", "ticket": ticket, "clears": true, "stops": true}))["ok"], true);
+    let (id, pane) = phone.wait_pane("alpha", "an idle master", |p| p["ui"] == "idle");
+    assert_eq!(phone.request(json!({"op": "send", "master": id, "pane": pane["pane"], "text": "delete the old orders"}))["ok"], true);
+    let (_, payload) = relay.message(1);
+    let note: Value = serde_json::from_str(&wire::open_push(&phone.kept.key, payload["ma"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(note["stop"].is_null() && note["ask"].is_string(), "{note}");
+    std::thread::sleep(Duration::from_secs(9));
+    assert_eq!(relay.sent.lock().unwrap().len(), 2, "one stop, one notification");
+    hub.end();
+}
+
 /// A question that is over removes its notification: a silent push, sealed, to a phone whose app takes one.
 #[test]
 fn an_answered_question_is_told_to_the_phone_silently() {
