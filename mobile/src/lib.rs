@@ -1530,6 +1530,8 @@ impl Phone {
             return;
         }
         let reading = self.composer_key().filter(|k| !self.locked(k));
+        // a turn that ended is read in its chat only: the list beside it says no more than that it ended
+        let chat = self.open_chat().filter(|k| !self.locked(k)).cloned();
         let rules: Vec<Value> = self
             .macs
             .iter()
@@ -1541,6 +1543,8 @@ impl Phone {
                         for w in &mac.saved.masters {
                             let waiting = w.panes.iter().filter(|p| reading.as_ref() != Some(&Key::new(&mac.saved.id, &w.id, p.pane)));
                             keep.extend(waiting.filter_map(|p| p.ask.as_ref().map(|a| format!("{}:{}:{}", w.id, p.pane, a.id))));
+                            let unread = w.panes.iter().filter(|p| chat.as_ref() != Some(&Key::new(&mac.saved.id, &w.id, p.pane)));
+                            keep.extend(unread.filter_map(|p| p.stop.as_ref().map(|s| format!("{}:{}:{s}", w.id, p.pane))));
                         }
                         // a secret still waited for has no window and no pane
                         let secret = self.secret.as_ref().filter(|s| s.mac == mac.saved.id && !s.answered);
@@ -2325,7 +2329,7 @@ impl Phone {
                 self.save();
                 if self.settings.notify {
                     if let Some(t) = relay.as_ref().and_then(|r| self.tickets.get(r)).map(|t| t.ticket.clone()) {
-                        self.request(mac_id, json!({"op": "push_register", "ticket": t, "clears": true}), Pending::Ticket, cx);
+                        self.request(mac_id, json!({"op": "push_register", "ticket": t, "clears": true, "stops": true}), Pending::Ticket, cx);
                     }
                     self.register_relays(cx);
                 }
@@ -2650,6 +2654,8 @@ impl Phone {
         let key = Key::new(&mac, &master, pane);
         if self.sample.is_none() && self.pane(&key).is_some() {
             self.open_later = None;
+            // a notification is about the newest: a chat left scrolled up opens there again
+            cx.scroll_to_end(&ui::scroll_id(&key));
             self.show_chat(key, cx);
         }
     }
@@ -2689,7 +2695,7 @@ impl Phone {
         rustcanvas_plugin_secure::delete(cx, PUSH_TICKET, Scope::Shared);
         let ids: Vec<String> = self.macs.iter().filter(|m| m.net == Net::Online && !m.sample && m.saved.relay.as_deref() == Some(relay.as_str())).map(|m| m.saved.id.clone()).collect();
         for id in ids {
-            self.request(&id, json!({"op": "push_register", "ticket": ticket, "clears": true}), Pending::Ticket, cx);
+            self.request(&id, json!({"op": "push_register", "ticket": ticket, "clears": true, "stops": true}), Pending::Ticket, cx);
         }
         self.next_relay(cx);
     }

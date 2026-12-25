@@ -303,10 +303,10 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
         y += 23.0;
         // a Mac with no relay sends nothing: say so
         let silent: Vec<&str> = app.macs.iter().filter(|m| !m.sample && m.saved.relay.is_none()).map(|m| m.saved.name.as_str()).collect();
-        let mut rows: Vec<(&str, String, bool, Switch)> = vec![("Notifications", if s.notify { "When a question waits and the app is closed".into() } else { "Off: you only hear while the app is open".into() }, s.notify, Switch::Notify)];
+        let mut rows: Vec<(&str, String, bool, Switch)> = vec![("Notifications", if s.notify { "When a question waits or a master stops".into() } else { "Off: you only hear while the app is open".into() }, s.notify, Switch::Notify)];
         if s.notify {
             rows.push(("A worker needs an answer", if s.notify_workers { "Sound and banner".into() } else { "Quietly, in the list".into() }, s.notify_workers, Switch::NotifyWorkers));
-            rows.push(("The master calls you", if s.notify_master { "Sound and banner".into() } else { "Quietly, in the list".into() }, s.notify_master, Switch::NotifyMaster));
+            rows.push(("The master calls or stops", if s.notify_master { "Sound and banner".into() } else { "Quietly, in the list".into() }, s.notify_master, Switch::NotifyMaster));
         }
         p.boxed(x, y, w, rows.len() as f32 * 58.0, 14.0, c.surface, c.line);
         for (i, (a, b, on, sw)) in rows.iter().enumerate() {

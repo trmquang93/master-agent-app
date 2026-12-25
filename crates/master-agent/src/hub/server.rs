@@ -64,7 +64,11 @@ const MAX_TICKET: usize = 2048;
 /// Frames a slow device may fall behind before it is dropped.
 const QUEUE: usize = 1024;
 
-/// A pane began to wait for an answer: the seam for the notification relay.
+/// How long a master stays idle after working before its turn counts as over. claude is idle for a moment between two turns of one
+/// stop (a queued event is typed, a Stop hook sends it back to work): that is not a stop to tell of.
+const SETTLE: Duration = Duration::from_secs(6);
+
+/// A pane began to wait for an answer, or a master's turn ended: the seam for the notification relay.
 pub struct Attention<'a> {
     pub devices: &'a [Device],
     pub mac_id: &'a str,
@@ -75,9 +79,11 @@ pub struct Attention<'a> {
     pub worker: &'a str,
     /// "master" or "worker"
     pub role: &'a str,
-    /// the question's id
+    /// the question's id; of a turn that ended, the stop's
     pub ask: &'a str,
-    /// every question of this window that still waits, "pane:ask"
+    /// no question: the master's turn is over. Only for a device that asked for these.
+    pub stop: bool,
+    /// every question of this window that still waits, "pane:ask", and the master's last stop
     pub open: &'a [String],
 }
 
@@ -172,16 +178,59 @@ struct Source {
     state: Value,
     /// the questions already told to [Push]
     asked: HashSet<String>,
+    /// the master worked since its last stop, and since when it has been idle
+    worked: bool,
+    idle_since: Option<Instant>,
+    /// the id of the last stop told of: a device keeps that notification until it has read the chat
+    stop: Option<String>,
     /// the window is this program: what it says of its panes is believed when a secret is asked for
     ours: bool,
 }
 
 impl Source {
+    fn panes(&self) -> impl Iterator<Item = &Value> {
+        self.state["panes"].as_array().into_iter().flatten()
+    }
+
+    fn master_pane(&self) -> Option<&Value> {
+        self.panes().find(|p| p["role"] == "master")
+    }
+
+    /// The questions that wait, as (their "pane:ask", the pane, the question's id).
+    fn waiting(&self) -> impl Iterator<Item = (String, &Value, &str)> {
+        self.panes().filter_map(|p| p["ask"]["id"].as_str().map(|ask| (format!("{}:{ask}", p["pane"]), p, ask)))
+    }
+
+    /// What a note says must stay on the phone: the waiting questions and the master's last stop.
+    fn open(&self) -> Vec<String> {
+        let stop = self.stop.as_ref().and_then(|s| self.master_pane().map(|p| format!("{}:{s}", p["pane"])));
+        self.waiting().map(|w| w.0).chain(stop).collect()
+    }
+
+    /// Follows the master through its turn. A turn that stops on a question is told of by the question.
+    fn follow(&mut self) {
+        let Some((alive, ui, asks)) = self.master_pane().map(|p| (p["proc"] == "alive", p["ui"].as_str().unwrap_or("").to_string(), !p["ask"].is_null())) else { return };
+        if alive && asks {
+            (self.worked, self.idle_since) = (false, None);
+        } else if alive && ui == "busy" {
+            (self.worked, self.idle_since) = (true, None);
+        } else if alive && ui == "idle" && self.worked {
+            self.idle_since.get_or_insert_with(Instant::now);
+        } else {
+            self.idle_since = None;
+        }
+    }
+
     fn master(&self, id: &str) -> Value {
         let mut m = match &self.state {
             Value::Object(o) => o.clone(),
             _ => Map::new(),
         };
+        if let (Some(stop), Some(panes)) = (&self.stop, m.get_mut("panes").and_then(Value::as_array_mut)) {
+            for p in panes.iter_mut().filter(|p| p["role"] == "master") {
+                p["stop"] = stop.clone().into();
+            }
+        }
         m.insert("id".into(), id.into());
         m.insert("kind".into(), self.kind.clone().into());
         m.insert("name".into(), self.name.clone().into());
@@ -453,6 +502,7 @@ impl Hub {
         if st.devices.len() != before {
             st.dirty = true;
         }
+        stopped(self, st);
         let spent = st.code.as_ref().is_some_and(|c| Instant::now() >= c.until);
         if spent {
             st.code = None;
@@ -985,7 +1035,7 @@ fn source(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: Sender<Value>, hello:
         let mut st = hub.st.lock().unwrap();
         let _ = tx.send(json!({"t": "ok", "link": link}));
         let _ = tx.send(json!({"t": "watched", "on": !st.phones.is_empty()}));
-        st.sources.insert(id.clone(), Source { conn, pid, tx, kind: text("kind"), name: text("name"), path: text("path"), state: Value::Null, asked: HashSet::new(), ours });
+        st.sources.insert(id.clone(), Source { conn, pid, tx, kind: text("kind"), name: text("name"), path: text("path"), state: Value::Null, asked: HashSet::new(), worked: false, idle_since: None, stop: None, ours });
         tell_watchers(&st);
     }
     for v in lines {
@@ -1009,7 +1059,7 @@ fn source(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: Sender<Value>, hello:
     if st.sources.get(&id).map(|s| s.conn) != Some(conn) {
         return;
     }
-    if st.sources.remove(&id).is_some_and(|s| !s.asked.is_empty()) {
+    if st.sources.remove(&id).is_some_and(|s| !s.asked.is_empty() || s.stop.is_some()) {
         hub.push.over(&Over { devices: &st.devices, mac_id: &st.cfg.id, master_id: Some(&id), open: &[] });
     }
     let lost: Vec<u64> = st.pending.iter().filter(|(_, p)| p.source == id).map(|(k, _)| *k).collect();
@@ -1028,30 +1078,45 @@ fn source(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: Sender<Value>, hello:
 fn told(hub: &Hub, st: &mut State, id: &str, conn: u64, state: Value) {
     let Some(s) = st.sources.get_mut(id).filter(|s| s.conn == conn) else { return };
     s.state = state;
-    let waiting: Vec<(String, &Value, &str)> = s.state["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p["ask"]["id"].as_str().map(|ask| (format!("{}:{ask}", p["pane"]), p, ask)))
-        .collect();
-    let open: Vec<String> = waiting.iter().map(|w| w.0.clone()).collect();
+    s.follow();
+    let open = s.open();
     let mut told_of_new = false;
-    for (_, p, ask) in waiting.iter().filter(|w| !s.asked.contains(&w.0)) {
+    for (_, p, ask) in s.waiting().filter(|w| !s.asked.contains(&w.0)) {
         let text = |k: &str| p[k].as_str().unwrap_or("");
         let (devices, mac_id, pane) = (&st.devices[..], st.cfg.id.as_str(), p["pane"].as_u64().unwrap_or(0));
-        hub.push.attention(&Attention { devices, mac_id, mac: &hub.name, master_id: id, master: &s.name, pane, worker: text("name"), role: text("role"), ask, open: &open });
+        hub.push.attention(&Attention { devices, mac_id, mac: &hub.name, master_id: id, master: &s.name, pane, worker: text("name"), role: text("role"), ask, stop: false, open: &open });
         told_of_new = true;
     }
-    drop(waiting);
-    let now: HashSet<String> = open.iter().cloned().collect();
+    let now: HashSet<String> = s.waiting().map(|w| w.0).collect();
     // a new question's note carries what still waits: no second push for the ones it ended
     if !told_of_new && !s.asked.is_subset(&now) {
         hub.push.over(&Over { devices: &st.devices, mac_id: &st.cfg.id, master_id: Some(id), open: &open });
     }
     s.asked = now;
+    tell_master(st, id);
+}
+
+fn tell_master(st: &State, id: &str) {
+    let Some(s) = st.sources.get(id) else { return };
     let ev = json!({"ev": "master", "master": s.master(id)});
     for p in st.phones.values() {
         p.send(Out::Msg(ev.clone()));
+    }
+}
+
+/// The masters whose turn is over: idle long enough after working.
+fn stopped(hub: &Hub, st: &mut State) {
+    let due: Vec<String> = st.sources.iter().filter(|(_, s)| s.idle_since.is_some_and(|t| t.elapsed() >= SETTLE)).map(|(id, _)| id.clone()).collect();
+    for id in due {
+        let Some(s) = st.sources.get_mut(&id) else { continue };
+        (s.worked, s.idle_since) = (false, None);
+        let stop = format!("stop-{}", crate::remote::unix_ms());
+        s.stop = Some(stop.clone());
+        let open = s.open();
+        let Some(p) = s.master_pane() else { continue };
+        let (pane, worker) = (p["pane"].as_u64().unwrap_or(0), p["name"].as_str().unwrap_or(""));
+        hub.push.attention(&Attention { devices: &st.devices, mac_id: &st.cfg.id, mac: &hub.name, master_id: &id, master: &s.name, pane, worker, role: "master", ask: &stop, stop: true, open: &open });
+        tell_master(st, &id);
     }
 }
 
@@ -1174,7 +1239,7 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
         let mac_id = st.cfg.id.clone();
         st.secret = Some(asked);
         if !devices.is_empty() {
-            hub.push.attention(&Attention { devices: &devices, mac_id: &mac_id, mac: &hub.name, master_id: "", master: "An agent", pane: 0, worker: &from, role: "secret", ask: &id, open: &[] });
+            hub.push.attention(&Attention { devices: &devices, mac_id: &mac_id, mac: &hub.name, master_id: "", master: "An agent", pane: 0, worker: &from, role: "secret", ask: &id, stop: false, open: &[] });
         }
     }
     // the person at the Mac is asked at the same time: whoever answers first is heard
@@ -1566,7 +1631,7 @@ fn hello(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream, 
         }
         let key = wire::device_key(&shared, &secret, &salt);
         let id = wire::hex(&wire::random::<8>());
-        st.devices.push(Device { id: id.clone(), key, label: clean_label(said["name"].as_str().unwrap_or("")), mode, created_ms: now, last_seen_ms: now, tailnet, push: None, clears: false, remote });
+        st.devices.push(Device { id: id.clone(), key, label: clean_label(said["name"].as_str().unwrap_or("")), mode, created_ms: now, last_seen_ms: now, tailnet, push: None, clears: false, stops: false, remote });
         if !hub.opts.reusable_code {
             st.code = None;
         }
@@ -1781,6 +1846,7 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
                 if d.id == me.device {
                     d.push = ticket.clone();
                     d.clears = v["clears"] == true;
+                    d.stops = v["stops"] == true;
                 } else if d.push == ticket {
                     d.push = None;
                 }
@@ -1868,7 +1934,7 @@ mod tests {
 
     #[test]
     fn the_device_list_says_when_the_phone_needs_tailscale() {
-        let mut d = Device { id: "a".into(), key: [0; 32], label: "p".into(), mode: Mode::View, created_ms: 0, last_seen_ms: 0, tailnet: false, push: None, clears: false, remote: false };
+        let mut d = Device { id: "a".into(), key: [0; 32], label: "p".into(), mode: Mode::View, created_ms: 0, last_seen_ms: 0, tailnet: false, push: None, clears: false, stops: false, remote: false };
         assert_eq!(tailscale_need(&plan(&[true, true]), &d), Some("needs"), "no other address is served");
         assert_eq!(tailscale_need(&plan(&[false, true]), &d), None, "it came over the LAN");
         d.tailnet = true;

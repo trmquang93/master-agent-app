@@ -274,6 +274,54 @@ fn tidied(app: &mut App) -> Option<Vec<(String, Vec<String>)>> {
     Some(call["rules"].as_array().unwrap().iter().map(|r| (text(&r["mac"]), r["keep"].as_array().unwrap().iter().map(text).collect())).collect())
 }
 
+/// A finished turn: its notification stays until that chat is read, and a tap on it opens the chat at the newest reply.
+#[test]
+fn a_finished_turn_stays_until_its_chat_is_read_and_its_notification_opens_at_the_end() {
+    let Some(bin) = hub_bin() else { return };
+    let hub = Hub::start(&bin);
+    let mut app = paired("stopped", &hub.url);
+    app.tap(&format!("open-paired:{}", app.rt.app.macs[0].saved.id));
+    app.tap("consent:false");
+    let mac = app.rt.app.macs[0].saved.id.clone();
+    let master = Key::new(&mac, "levels", 1);
+    let stop = |a: &App| a.rt.app.pane(&master).and_then(|(_, _, p)| p.stop.clone());
+
+    // a chat long enough to scroll, left scrolled up
+    app.rt.resize(393.0, 420.0, rustcanvas::Insets { top: 59.0, left: 0.0, bottom: 34.0, right: 0.0 });
+    let list = format!("chat:{}/{}/{}", master.mac, master.master, master.pane);
+    let at_end = |a: &mut App| {
+        let max = a.rt.frame().scrolls.iter().find(|s| s.id == list).map_or(-1.0, |s| s.max_offset());
+        (max, a.rt.scroll_offset(&list))
+    };
+    app.chat(&master);
+    app.until("the chat loads", |a| a.rt.app.chats.get(&master).is_some_and(|c| !c.items.is_empty()));
+    for n in 0..3 {
+        app.cmd(&format!("focus composer:{}/{}/{}", master.mac, master.master, master.pane));
+        app.cmd(&format!("type round {n}"));
+        app.tap("send");
+        app.until("sent", |a| a.rt.app.outbox.is_empty());
+        app.until("the turn runs", |a| a.rt.app.pane(&master).is_some_and(|(_, _, p)| p.ui == "busy"));
+        app.until("the turn ends", |a| a.rt.app.pane(&master).is_some_and(|(_, _, p)| p.ui == "idle"));
+    }
+    app.rt.scroll_to(&list, 0.0);
+    app.settle();
+    assert!(at_end(&mut app).0 > 0.0, "the chat scrolls: {:?}", at_end(&mut app));
+    app.act(Action::Back);
+    tidied(&mut app);
+
+    app.until("the Mac says the turn is over", |a| stop(a).is_some());
+    let kept = format!("{}:{}:{}", master.master, master.pane, stop(&app).unwrap());
+    let keep = tidied(&mut app).expect("something new to keep").remove(0).1;
+    assert!(keep.contains(&kept), "not read yet: {keep:?}");
+
+    app.cmd(&format!("plugin push opened {}", serde_json::json!({"data": {"mac": mac, "master": "levels", "pane": 1}})));
+    assert!(matches!(app.rt.app.nav.top(), Screen::Chat(k) if *k == master), "{}", app.see());
+    let (max, offset) = at_end(&mut app);
+    assert!(max > 0.0 && (max - offset).abs() < 1.0, "at the newest: {offset} of {max}");
+    let keep = tidied(&mut app).expect("the chat is being read").remove(0).1;
+    assert!(!keep.contains(&kept), "read: {keep:?}");
+}
+
 #[test]
 fn notifications_that_are_over_or_being_read_are_removed() {
     let Some(bin) = hub_bin() else { return };

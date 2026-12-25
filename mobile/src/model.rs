@@ -43,6 +43,8 @@ pub struct Pane {
     pub held: Value,
     pub chat: bool,
     pub ask: Option<Ask>,
+    /// The master's last finished turn, as the hub told it to the notification; None for a worker.
+    pub stop: Option<String>,
     /// What the session runs on, as claude's status line says it; None from an older Mac, or before claude has said.
     pub model: Option<ModelUse>,
 }

@@ -119,7 +119,7 @@ After `welcome`: one `master` per window, then `ready`.
 | `view_only` | | | this device drops to view (only the Mac gives control back) |
 | `logout` | | | this device is forgotten, the connection ends |
 | `revoke` | ✓ | `device` | |
-| `push_register` | | `ticket` (≤ 2048), or `null` to stop; `clears`: this app removes notifications when told to | |
+| `push_register` | | `ticket` (≤ 2048), or `null` to stop; `clears`: this app removes notifications when told to; `stops`: it words the notification of a finished turn | |
 | `unlock` | ✓ | `password` (≤ 256 characters, none a control character) | after the attempt, up to 10 s |
 
 - **Feed.** No `after`: the last turns. Keep `offset`, pass it as `after` for what is new (poll while the chat is open). `reset`: replace. `more`: pass `start` as `before` for older. Items, keyed by (`o`, `i`), by `k`: `user` (`text`, `from`), `assistant` (`text`, `end`), `tool` (`id`, `name`, `cat`, `target`, `input`, `diff`, `todos`, `ask`), `result` (`id`, `text`, `err`, `cut`, `diff`, `pics`), `note` (`text`, `err`, `pic`). Pictures only for `control`.
@@ -206,21 +206,23 @@ The relay is [`relay/`](../../relay/README.md). `<relay>` is `welcome.relay` of 
 | Alert, Android | a data message `{"ma": <sealed>}`: the app words the notification |
 | Sealed | `base64(nonce 12 ‖ ciphertext ‖ tag)`, ChaCha20-Poly1305 (CryptoKit `SealedBox(combined:)`), random nonce, no associated data |
 | Key | HKDF-SHA256(ikm = device key, salt = empty, info = `"ma-hub/1 push"`), 32 bytes. Several Macs: try each |
-| Opened | `{"v":1,"at":<ms>,"mac":{"id","name"},"master":{"id","name"},"pane":n,"worker":<name>,"role":"master"\|"worker"\|"secret","ask":<ask id>,"open":["<pane>:<ask id>",…]}`. `open`: what waits in that window now; left out above 32. Names are cut at 60 characters. No command, path or text of the question. `secret`: a password or code is waited for; `worker` says which pane asks |
+| Opened | `{"v":1,"at":<ms>,"mac":{"id","name"},"master":{"id","name"},"pane":n,"worker":<name>,"role":"master"\|"worker"\|"secret","ask":<ask id>,"open":["<pane>:<ask id>",…]}`. `open`: what waits in that window now; left out above 32. Names are cut at 60 characters. No command, path or text of the question. `secret`: a password or code is waited for; `worker` says which pane asks. `stop` (only then): the master's turn is over, `ask` is the stop's id |
 | Clear, iOS | `{"aps":{"content-available":1},"ma_clear":<sealed>}`, push type `background`, priority 5. Android: `{"ma_clear"}` |
 | Clear, opened | `{"v":1,"at":<ms>,"mac":{"id"},"master":{"id"},"open":[…]}`. No `master`: every window of that Mac, `open` as `"<master>:<pane>:<ask id>"` |
+
+**A master's turn that ends** is told too, to a phone that registered with `stops`: once the master worked and then stayed idle for 6 seconds (claude is idle for a moment between a turn and a queued event). A turn that stops on a question is told by the question alone. The hub adds `"stop":<id>` to that master's pane in every `master` event, lists `"<pane>:<id>"` in `open`, and the app keeps the notification until that chat is read; a newer one replaces it. A turn shorter than the window's poll (2 s with no device watching) can go unseen.
 
 The hub sends one for each new question, to every phone with a ticket, connected or not: a phone that just went to sleep still looks connected. The app in front does not show it. A ticket the relay refuses, or whose token is dead, is forgotten. A simulator gets alerts from Apple's sandbox, not background pushes.
 
 ### Removing notifications
 
-A notification goes once what it announced is over, or is being read. There is at most one per waiting question.
+A notification goes once what it announced is over, or is being read. There is at most one per waiting question, and one for a master's finished turn.
 
 | When | Who removes | What |
 |---|---|---|
 | A new notification arrives | iOS service extension | the older one of that pane, and the window's others that are not in `open` |
 | A question ends and nothing new waits, or the phone is revoked | the app, woken by a clear | what is not in `open`, if older than the clear |
-| The app is in front | the app | of a connected or unpaired Mac: what no longer waits, and the pane on screen. An unreachable Mac's stay |
+| The app is in front | the app | of a connected or unpaired Mac: what no longer waits, and the pane on screen; a finished turn's only when its chat is on screen. An unreachable Mac's stay |
 | A Mac is forgotten | the app | all of that Mac's |
 
 The hub sends a clear (`POST <relay>/v1/clear` `{ticket, sealed}`) only to phones that registered with `clears`. A relay without that path answers 404: the hub says so once, and phones tidy up when the app is opened. **iOS does not guarantee a background push**: it is rate limited, held back in Low Power Mode, and not delivered to an app the user swiped away. Android does not handle `ma_clear` yet.

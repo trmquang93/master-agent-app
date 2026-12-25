@@ -42,6 +42,8 @@ pub struct Device {
     pub push: Option<String>,
     /// its app takes the silent push that removes notifications of questions that are over
     pub clears: bool,
+    /// its app words the notification of a master whose turn ended
+    pub stops: bool,
     /// it may come through the relay. A device paired before there was one stays without until it is switched on.
     pub remote: bool,
 }
@@ -111,7 +113,7 @@ impl Store {
     pub fn save_devices(&self, devices: &[Device]) -> std::io::Result<()> {
         let list: Vec<Value> = devices
             .iter()
-            .map(|d| json!({"id": d.id, "key": B64.encode(d.key), "label": d.label, "mode": d.mode.name(), "created_ms": d.created_ms, "last_seen_ms": d.last_seen_ms, "tailnet": d.tailnet, "push": d.push, "clears": d.clears, "remote": d.remote}))
+            .map(|d| json!({"id": d.id, "key": B64.encode(d.key), "label": d.label, "mode": d.mode.name(), "created_ms": d.created_ms, "last_seen_ms": d.last_seen_ms, "tailnet": d.tailnet, "push": d.push, "clears": d.clears, "stops": d.stops, "remote": d.remote}))
             .collect();
         write_private(&self.dir.join("devices.json"), &json!({"devices": list}))
     }
@@ -135,6 +137,7 @@ pub fn devices_in(dir: &Path) -> Vec<Device> {
                 tailnet: d["tailnet"].as_bool().unwrap_or(false),
                 push: d["push"].as_str().map(String::from),
                 clears: d["clears"].as_bool().unwrap_or(false),
+                stops: d["stops"].as_bool().unwrap_or(false),
                 remote: d["remote"].as_bool().unwrap_or(false),
             })
         })
@@ -146,7 +149,7 @@ mod tests {
     use super::*;
 
     fn device(last_seen_ms: u64) -> Device {
-        Device { id: "a1".into(), key: [9; 32], label: "iPhone".into(), mode: Mode::View, created_ms: 1, last_seen_ms, tailnet: true, push: Some("ticket".into()), clears: true, remote: true }
+        Device { id: "a1".into(), key: [9; 32], label: "iPhone".into(), mode: Mode::View, created_ms: 1, last_seen_ms, tailnet: true, push: Some("ticket".into()), clears: true, stops: true, remote: true }
     }
 
     #[test]
