@@ -126,7 +126,9 @@ pub struct Done {
     pub name: String,
     pub summary: String,
     pub ended_ms: u64,
+    /// `stopped` by its master, or `ended` by itself before that, with `status`.
     pub how: String,
+    pub status: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -108,6 +108,8 @@ pub enum Screen {
     Mac(String),
     /// One open item, whole: (mac, master, item id).
     Item(String, String, String),
+    /// One worker of the Done section, whole: (mac, master, worker name).
+    Done(String, String, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +131,8 @@ pub enum Action {
     OpenChat(Key),
     /// (mac, master, item id)
     OpenItem(String, String, String),
+    /// (mac, master, name of a worker in the Done section)
+    OpenDone(String, String, String),
     /// A picture of the chat, full screen; a tap on it zooms in and out; and closing it.
     ViewPic(String),
     ZoomPic,
@@ -710,6 +714,7 @@ impl App for Phone {
             Screen::Update(_) => "Update".into(),
             Screen::Mac(_) => "Mac".into(),
             Screen::Item(..) => "Item".into(),
+            Screen::Done(..) => "Done".into(),
         }
     }
 
@@ -738,6 +743,7 @@ impl App for Phone {
             A::OpenMaster(m, w) => format!("master:{m}/{w}"),
             A::OpenChat(k) => format!("chat:{}", k.id()),
             A::OpenItem(m, w, i) => format!("item:{m}/{w}/{i}"),
+            A::OpenDone(m, w, n) => format!("done:{m}/{w}/{n}"),
             A::ViewPic(name) => format!("view:{name}"),
             A::ZoomPic => "zoom-pic".into(),
             A::ClosePic => "close-pic".into(),
@@ -816,6 +822,11 @@ impl App for Phone {
                 let (w, i) = rest.split_once('/')?;
                 let (m, w, i) = (m.into(), w.into(), i.into());
                 if name == "item" { A::OpenItem(m, w, i) } else { A::AskMaster(m, w, i) }
+            }
+            "done" => {
+                let (m, rest) = arg.split_once('/')?;
+                let (w, n) = rest.split_once('/')?;
+                A::OpenDone(m.into(), w.into(), n.into())
             }
             "answer" => arg.split_once(':').and_then(|(n, ask)| Some(A::Answer(n.parse().ok()?, ask.into())))?,
             "key" => match arg.split_once(':') {
@@ -1170,6 +1181,7 @@ impl Phone {
             }
             Action::OpenChat(key) => self.show_chat(key, cx),
             Action::OpenItem(mac, master, id) => self.nav.push(Screen::Item(mac, master, id), cx),
+            Action::OpenDone(mac, master, name) => self.nav.push(Screen::Done(mac, master, name), cx),
             Action::AskMaster(mac, master, id) => {
                 let Some(pane) = self.mac(&mac).and_then(|m| m.master(&master)).map(|w| w.master_pane) else { return };
                 let key = Key::new(&mac, &master, pane);

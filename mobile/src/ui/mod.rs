@@ -3,6 +3,7 @@
 #![allow(clippy::too_many_arguments)]
 mod anywhere;
 mod chat;
+mod ended;
 mod sideways;
 mod events;
 mod home;
@@ -55,6 +56,7 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
                 Screen::Update(mac) => pair::update(app, &mut p, mac),
                 Screen::Mac(mac) => pair::mac(app, &mut p, mac),
                 Screen::Item(mac, w, id) => item::draw(app, &mut p, mac, w, id),
+                Screen::Done(mac, w, name) => ended::draw(app, &mut p, mac, w, name),
             }
         });
     }
