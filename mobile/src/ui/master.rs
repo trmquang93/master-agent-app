@@ -86,10 +86,12 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
                 p.avatar(&d.name, x + 13.0, y + 12.0, 40.0, c.raised, c.surface, "done");
                 let m = p.ui.snapshot();
                 p.t(&d.name, x + 66.0, y + 11.0, w - 130.0, 15.0, true, c.dim, L);
-                p.t(&d.summary, x + 66.0, y + 34.0, w - 80.0, 13.0, false, c.faint, L);
+                p.t(&d.summary, x + 66.0, y + 34.0, w - 100.0, 13.0, false, c.faint, L);
                 if d.ended_ms > 0 {
                     p.t(&age(now_ms().saturating_sub(d.ended_ms)), x + w - 66.0, y + 12.5, 52.0, 12.0, false, c.faint, R);
                 }
+                p.ic("right", x + w - 27.0, y + 34.0, 15.0, c.faint);
+                p.hit(x, y, w, 64.0, &format!("{}: {}", d.name, d.summary.lines().next().unwrap_or("")), Action::OpenDone(mac.saved.id.clone(), master.id.clone(), d.name.clone()));
                 p.ui.selectable_since(m, &format!("done:{}", d.name), Rect::new(x, y, w, 64.0), "");
                 y += 72.0;
             }
