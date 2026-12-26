@@ -80,22 +80,68 @@ pub fn png_of(d: &str) -> Option<Vec<u8>> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some(bytes);
     }
-    if !bytes.starts_with(&[0xFF, 0xD8]) {
+    let (pixels, w, h) = rgb_of(&bytes)?;
+    png_rgb(&pixels, w, h)
+}
+
+/// The pixels of a JPEG, three bytes each, with its width and height.
+fn rgb_of(jpeg: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB).set_max_width(MAX_SIDE).set_max_height(MAX_SIDE);
-    let mut jpeg = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&bytes), options);
-    let pixels = jpeg.decode().ok()?;
-    let (w, h) = jpeg.dimensions()?;
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    let pixels = decoder.decode().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    (w > 0 && h > 0 && pixels.len() == w * h * 3).then_some((pixels, w, h))
+}
+
+fn png_rgb(pixels: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut png = png::Encoder::new(&mut out, w as u32, h as u32);
     png.set_color(png::ColorType::Rgb);
     png.set_depth(png::BitDepth::Eight);
     png.set_compression(png::Compression::Fast);
     let mut writer = png.write_header().ok()?;
-    writer.write_image_data(&pixels).ok()?;
+    writer.write_image_data(pixels).ok()?;
     writer.finish().ok()?;
     Some(out)
+}
+
+/// The side of an attached picture's preview, in pixels (56 points on a 3x screen).
+const THUMB: usize = 168;
+
+/// The name the canvas draws the preview of attached picture `d` by.
+pub fn thumb_name(d: &str) -> String {
+    format!("att:{}.{}", d.len(), d.get(d.len().saturating_sub(24)..).unwrap_or(""))
+}
+
+/// The middle square of an attached JPEG, made small, as a PNG: what the preview draws.
+pub fn thumb_of(d: &str) -> Option<Vec<u8>> {
+    let (pixels, w, h) = rgb_of(&base64::engine::general_purpose::STANDARD.decode(d).ok()?)?;
+    let side = w.min(h);
+    let out = side.min(THUMB);
+    let (left, top) = ((w - side) / 2, (h - side) / 2);
+    // each pixel of the preview is the average of its block
+    let span = |from: usize, i: usize| from + i * side / out..from + (i + 1) * side / out;
+    let mut small = Vec::with_capacity(out * out * 3);
+    for y in 0..out {
+        for x in 0..out {
+            let mut sum = [0usize; 3];
+            let mut n = 0;
+            for row in span(top, y) {
+                for col in span(left, x) {
+                    let at = (row * w + col) * 3;
+                    for (s, v) in sum.iter_mut().zip(&pixels[at..at + 3]) {
+                        *s += *v as usize;
+                    }
+                    n += 1;
+                }
+            }
+            small.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    png_rgb(&small, out, out)
 }
 
 /// The picture shown full screen: how far it is zoomed and moved, and where that stood when the fingers went down.

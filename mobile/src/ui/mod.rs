@@ -283,11 +283,6 @@ pub(crate) fn summary(w: &Master) -> String {
     s.join(" · ")
 }
 
-/// The width of a pill-shaped chip.
-pub(crate) fn chip_w(s: &str) -> f32 {
-    measure(s, 13.0, true) + 26.0
-}
-
 /// `-autoplay`: 1 the sample data; 2 and more, a screen of it (for screenshots).
 pub fn autoplay(app: &mut Phone, n: u32, cx: &mut Cx) {
     let shop = |pane| Action::OpenChat(Key::new("sample-mbp", "shop", pane));

@@ -17,7 +17,7 @@ Removing a Mac in the app removes what was kept for it. Deleting the app removes
 
 | To | What |
 |---|---|
-| Your Mac | what you type, the answers you choose, the photos you pick. Encrypted end to end: directly on your network, or through our relay when you are away from it. Its login password when you tap **Unlock Mac**, sealed end to end the same way: away from the Mac it passes through our relay as ciphertext the relay cannot read |
+| Your Mac | what you type, the answers you choose, the photos you pick or paste. Encrypted end to end: directly on your network, or through our relay when you are away from it. Its login password when you tap **Unlock Mac**, sealed end to end the same way: away from the Mac it passes through our relay as ciphertext the relay cannot read |
 | The relay, when the phone reaches your Mac through it | it passes the encrypted messages on and cannot read them. It sees the IP addresses of the phone and the Mac, a random-looking id of the Mac, and the time and size of messages; none of it is stored or logged |
 | The relay, if you subscribe to remote access | the App Store's signed record of the subscription, to check it. It is not stored |
 | Your Mac, when it asks for a password or code | what you type in that field, sealed once more to a key made for that one request. The app does not keep, log or copy it |
