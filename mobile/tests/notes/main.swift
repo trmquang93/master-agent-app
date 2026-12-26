@@ -44,5 +44,26 @@ let app = NoteRule(json(#"{"mac":"m1","keep":["w1:3:c"]}"#))!
 check(removed([app], told(2, "a")) && removed([app], told(3, "old")) && !removed([app], told(3, "c")), "the app")
 check(removed([app], told(2, nil)) && !removed([app], told(3, nil)), "without an id the pane decides")
 
+// arriving while the app is open: a banner, unless it is about what is on screen
+func arrives(_ t: Told?, _ front: Front, ticket: Bool = false, quiet: Bool = false) -> Arrival { Arrival(t, ticket: ticket, quiet: quiet, front: front) }
+func stopped(_ pane: Int) -> Told { Told(["mac": "m1", "master": "w1", "pane": pane, "at": 10, "ask": "s1", "stop": true])! }
+
+check(arrives(told(2, "a"), Front()) == .banner && arrives(stopped(2), Front()) == .banner, "another screen")
+let reading = Front(["question": "m1:w1:2", "chat": "m1:w1:2"])
+check(arrives(told(2, "a"), reading) == .nothing, "the question being read")
+check(arrives(stopped(2), reading) == .nothing, "the chat being read")
+check(arrives(told(3, "c"), reading) == .banner, "another pane of the window")
+check(arrives(told(2, "a", master: "w2"), reading) == .banner && arrives(told(2, "a", mac: "m2"), reading) == .banner, "another window, another Mac")
+let listOfPanes = Front(["question": "m1:w1:2"])
+check(arrives(told(2, "a"), listOfPanes) == .nothing && arrives(stopped(2), listOfPanes) == .banner, "a finished turn is read in its chat only")
+// a password or code has no window and no pane: the sheet on screen is what reads it
+let secret = Told(["mac": ["id": "m1"], "master": ["id": ""], "pane": 0, "ask": "k7", "role": "secret"])!
+check(arrives(secret, Front()) == .banner && arrives(secret, Front(["secret": "k7"])) == .nothing, "the secret asked for")
+check(arrives(secret, Front(["secret": "other"])) == .banner, "another secret")
+check(arrives(nil, reading) == .banner, "a note no key opens is still a notification")
+check(arrives(nil, Front(), ticket: true) == .nothing, "the relay's ticket shows nothing, as before")
+check(arrives(told(2, "a"), Front(), quiet: true) == .listed, "a kind turned off arrives quietly")
+check(arrives(told(2, "a"), reading, quiet: true) == .nothing, "and not at all when it is read")
+
 if failed > 0 { exit(1) }
 print("ok")

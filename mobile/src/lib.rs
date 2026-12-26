@@ -464,6 +464,8 @@ pub struct Phone {
     push: PushState,
     /// the rules last handed to `notes`, so that only a change is
     tidied: Vec<Value>,
+    /// what was last said to be on screen
+    front: Value,
     /// a tapped notification whose pane is not here yet
     open_later: Option<(String, String, u64)>,
     /// a tapped notification still sealed
@@ -552,6 +554,7 @@ impl App for Phone {
             scan: None,
             push: PushState::default(),
             tidied: Vec::new(),
+            front: Value::Null,
             open_later: None,
             sealed_later: None,
             local_only: LOCAL_ONLY,
@@ -1542,6 +1545,21 @@ impl Phone {
         self.sync_slash(cx);
         self.sync_pictures(cx);
         self.tidy_notes(cx);
+        self.sync_front(cx);
+    }
+
+    /// What is being read goes to the Swift half: a notification about it shows no banner while the app is open.
+    fn sync_front(&mut self, cx: &mut Cx) {
+        let pane = |k: Key| (!self.locked(&k)).then(|| format!("{}:{}:{}", k.mac, k.master, k.pane));
+        let front = json!({
+            "question": ui::read_pane(self, self.screen_size.get().0).and_then(pane),
+            "chat": self.open_chat().cloned().and_then(pane),
+            "secret": self.secret.as_ref().filter(|s| s.shown && !s.answered).and_then(|s| s.asked["id"].as_str()),
+        });
+        if front != self.front {
+            notes::front(cx, &front);
+            self.front = front;
+        }
     }
 
     /// Delivered notifications that are over, or about the question being read, are removed. Only a Mac that just said what it
