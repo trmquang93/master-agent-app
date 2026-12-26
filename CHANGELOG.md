@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `worker_start` and a resume with a brief type the brief as written: the master's rules are no longer put after it. A worker follows the project's `CLAUDE.md` (and yours) as any claude session there does; a rule kept only in the master's notes that a worker needs has to be in the brief or in `CLAUDE.md`. The master's own `RULE` lines are unchanged. The manual and the `memory` tool say its rules are for managing workers, and that a rule about the project is suggested for the project's `CLAUDE.md` or `AGENTS.md`, written only with the user's yes.
 
 ### Fixed
+- **Quit** on a loaded Mac no longer shows "connection dropped" in a window that was behind on pane output: the window is given as long as it keeps reading. Needs a window restart.
 - Phone app: a long chat no longer freezes while you scroll it (iOS could then kill the app). Every touch sample laid out the whole history again; text is now laid out once, and the iPhone asks for a frame once per touch event.
 - Phone app: a big answer (one with a photo) on a slow link arrives, instead of the link being dropped after 40 s and the answer asked for again. The hub now sends a big message in parts. Needs the hub and the app of the same change.
 - Phone app on an iPad: the chat shown beside a waiting question loads and follows what is said without a tap, and its answer buttons work there.

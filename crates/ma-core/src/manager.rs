@@ -445,6 +445,11 @@ impl Manager {
         self.attach.lock().unwrap().is_some()
     }
 
+    /// How many frames the attached UI has been written; None: no UI is attached.
+    pub fn attach_written(&self) -> Option<u64> {
+        self.attach.lock().unwrap().as_ref().map(|t| t.written.load(Ordering::SeqCst))
+    }
+
     /// Daemon: send the panes' state to the attached UI every now and then (headers, status).
     pub fn spawn_state_ticker(self: &Arc<Self>) {
         let m = self.clone();

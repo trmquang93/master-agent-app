@@ -265,6 +265,19 @@ impl Ctl {
         serde_json::from_str(&line).unwrap()
     }
 
+    /// The window gives one focus request 2 s to show, which a debug build on a loaded machine can overrun ("did not focus"): ask again.
+    fn focus(&mut self, pane: u64) {
+        let end = Instant::now() + WAIT;
+        loop {
+            let r = self.call(json!({"op": "layout", "action": "focus", "pane": pane}));
+            if r["ok"] == true {
+                return;
+            }
+            assert!(Instant::now() < end, "focus {pane}: {r}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// a fake-claude worker pane, like worker_tui.py starts one
     fn worker(&mut self, name: &str, mode: &str, extra: &[(&str, &str)]) -> u64 {
         let mut env = json!({"PATH": std::env::var("PATH").unwrap(), "HOME": std::env::var("HOME").unwrap(), "FAKE_MODE": mode,
@@ -852,11 +865,15 @@ fn ui_terminal_restored_on_quit_sigterm_and_panic() {
     unsafe { libc::kill(o.child.process_id().unwrap() as i32, libc::SIGHUP) };
     assert_eq!(o.exited(10), Some(0));
     // panic
+    // (the panic comes 1.5 s after the window starts, on a loaded machine before the master ever shows idle and too fast for the screen to be
+    // looked at: that the window had taken the screen is read from what it wrote)
     let mut o = Outer::launch("restore-panic", 120, 30, &[("MASTER_AGENT_TEST_PANIC", "1")]);
-    o.wait_for("○ master");
-    let code = o.exited(15);
+    let code = o.exited(60);
     assert!(matches!(code, Some(c) if c != 0), "panic exits non-zero: {code:?}");
     std::thread::sleep(Duration::from_millis(200));
+    assert!(o.raw.lock().unwrap().windows(8).any(|w| w == b"\x1b[?1049h"), "the window had taken the screen");
+    let err = std::fs::read_to_string(o.dir.join("stderr.txt")).unwrap_or_default();
+    assert!(err.contains("MASTER_AGENT_TEST_PANIC"), "it ended with the test panic: {err}");
     assert_restored(&o);
 }
 
@@ -5057,7 +5074,7 @@ fn ui_restart_restores_focus_zoom_column_and_divider() {
     let id = |c: &mut Ctl, n: &str| pane_order(c).into_iter().find(|p| p.0 == n).unwrap().1;
     let (bob, cy) = (id(&mut c, "bob"), id(&mut c, "cy"));
     // 1: focus on bob, the divider dragged to the left
-    assert_eq!(c.call(json!({"op": "layout", "action": "focus", "pane": bob}))["ok"], true);
+    c.focus(bob);
     let i0 = wait_info(&mut c, "bob focused", |i| i["focus"].as_u64() == Some(bob));
     let x = master_width(&i0); // the divider is the column right of the master's content
     o.send(&mouse(0, x as u16, 5, true));
@@ -5194,7 +5211,7 @@ fn ui_restart_box_warns_about_an_unsent_draft_and_never_writes_it() {
     o.wait("ana idle after the brief", |t| t.contains("○ ana") && t.contains("answered"));
     // the user types in ana's pane (focus it, type, no Enter)
     let ana = pane_order(&mut c).into_iter().find(|p| p.0 == "ana").unwrap().1;
-    assert_eq!(c.call(json!({"op": "layout", "action": "focus", "pane": ana}))["ok"], true);
+    c.focus(ana);
     o.send("SECRET-DRAFT-123".as_bytes());
     o.wait_for("SECRET-DRAFT-123");
     o.send(PREFIX);
@@ -7452,6 +7469,11 @@ fn standalone_r_y_hands_the_panes_to_a_daemon_and_they_keep_running() {
     std::thread::sleep(Duration::from_millis(1500));
     let (win_pid, pids1, starts1) = (o.child.process_id().unwrap() as i64, pane_pids(&mut c), argv_starts(&o).len());
     let _left2 = Leftovers(PathBuf::from("/nonexistent"), sleeper.clone());
+    // the master was woken with ana's STOPPED: its answer to that comes first, or the screen noted here is one of a turn under way
+    until("the master answered ana's STOPPED", 60, || {
+        let s = screen_rows(&mut c, 1);
+        s.contains("answered") && !s.contains("Working")
+    });
     let (master_screen, ana_screen) = (screen_rows(&mut c, 1), screen_rows(&mut c, ana));
     assert!(ana_screen.contains("unsent draft text"), "{ana_screen}");
 
@@ -7646,8 +7668,7 @@ fn slow_pane(o: &Outer, c: &mut Ctl, then: &str) -> u64 {
     let r = c.call(json!({"op": "spawn", "name": "slow", "cwd": o.dir, "env": {"PATH": "/usr/bin:/bin"}, "argv": ["sh", "-c", script]}));
     assert_eq!(r["ok"], true, "{r}");
     let slow = r["pane"].as_u64().unwrap();
-    let r = c.call(json!({"op": "layout", "action": "focus", "pane": slow}));
-    assert_eq!(r["ok"], true, "{r}");
+    c.focus(slow);
     o.wait_focus("slow");
     until("the child put its terminal in raw mode", 30, || screen_rows(c, slow).contains("raw"));
     slow
@@ -7778,8 +7799,9 @@ fn the_home_screen_master_survives_the_handoff_and_quit_cleans_up_the_daemon() {
     o.wait_for("quit?");
     o.send(b"y");
     assert_eq!(o.exited(20), Some(0), "the window exits 0");
-    until("the daemon ended and removed its files", 20, || daemon_json(&o).is_none() && !std::path::Path::new(&dj["sock"].as_str().unwrap()).exists() && !std::path::Path::new(&shim).exists());
-    assert!(!pid_alive(dj["pid"].as_i64().unwrap()), "the daemon is gone");
+    until("the daemon removed its files", 60, || daemon_json(&o).is_none() && !std::path::Path::new(&dj["sock"].as_str().unwrap()).exists() && !std::path::Path::new(&shim).exists());
+    // (it removes them first and ends after: its process is still there for a moment, longer on a loaded machine)
+    until("the daemon's process is gone", 60, || !pid_alive(dj["pid"].as_i64().unwrap()));
 }
 
 /// Pass: after a handoff, e (restart everything) still works: the daemon ends its panes, the window starts a new daemon that resumes them.
