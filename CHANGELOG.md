@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- A PR URL that only appears in text (a test fixture in a diff, test or grep output, a commit in `git log`, a file a worker wrote) is no longer recorded as the worker's PR. Only Bash and REPL calls are read, a URL counts alone on its line or after a label like `PR:`, and a commit's "Merge pull request #N" counts only for a command that names that number. Needs a window restart.
+
 ## [0.12.1] - 2026-12-25
 
 ### Added

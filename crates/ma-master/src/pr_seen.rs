@@ -1,12 +1,14 @@
 //! The PRs and MRs a worker opened, read from its own tool hooks. A worker that starts in the main checkout and makes its own worktree and
 //! PR has no branch, worktree or PR recorded, so the PR lane (sweep.rs) cannot say whose PR it is. The PostToolUse hook of a Bash (or
-//! REPL) call hands this module the command that ran and what it printed; only a PR the output itself names is returned. Pure: no files,
-//! no processes (the layer records what this returns, worker_prs.rs).
+//! REPL) call hands this module the command that ran and what it printed; only a PR the output itself names is returned, and no other
+//! tool is read. Pure: no files, no processes (the layer records what this returns, worker_prs.rs).
 //!
 //! * A command counts when it runs `gh pr create|ready|edit|merge` or `glab mr create|update|merge|note` at a command position: after
 //!   `&&` `;` `|` a newline, `(`, a backtick, `sh -c '`, `VAR=x`, `sudo`. The text of a `grep "gh pr create"` or an `echo` does not.
-//! * The PR is named by a URL `…/pull/N` or `…/merge_requests/N` (any host, any subgroup depth) in the output, by gh's "pull request #N" /
-//!   "owner/repo#N", by glab's "merge request !N" or a line starting `!N`, or by a line holding only the number when the command asked for
+//! * The PR is named by a URL `…/pull/N` or `…/merge_requests/N` (any host, any subgroup depth) alone on a line of the output (or after
+//!   a label like "PR: "), by gh's "pull request #N" /
+//!   "owner/repo#N", by glab's "merge request !N" (for a command that names no target, only as a status line: a commit's "Merge pull
+//!   request #N" is no sign) or a line starting `!N`, or by a line holding only the number when the command asked for
 //!   the number (`--json number`, `.number`, `iid`). A URL, number or branch in the command's input names nothing.
 //! * A command that names its target (`gh pr ready 12`) is confirmed only by that number in the output; one that does not (the branch
 //!   checked out where it ran) takes the last PR the output names.
@@ -111,7 +113,8 @@ fn at_command_position(text: &str, at: usize) -> bool {
         '\'' | '"' => {
             let inner = before[..before.len() - 1].trim_end_matches([' ', '\t']);
             let tok = inner.rsplit(|c: char| c.is_whitespace()).next().unwrap_or("");
-            tok == "eval" || tok.ends_with('(') || (tok.starts_with('-') && !tok.starts_with("--") && tok.ends_with('c'))
+            // `("` is not `$("`: a script that writes a test holds bash("gh pr create")
+            tok == "eval" || tok.ends_with("$(") || (tok.starts_with('-') && !tok.starts_with("--") && tok.ends_with('c'))
         }
         _ => false,
     }
@@ -216,6 +219,27 @@ struct Named {
     number: i64,
     url: Option<String>,
     at: usize,
+    /// words that speak of a PR without being gh's or glab's own status line (a commit subject, a sentence): they only confirm a number
+    /// the command itself named
+    mention: bool,
+}
+
+/// Is what stands before "pull request" on its line the start of a status line ("✓ Squashed and merged ")? Not "Merge pull request"
+/// of a commit, and never a diff's + or -.
+fn status_line(output: &str, at: usize) -> bool {
+    static STATUS: OnceLock<Regex> = OnceLock::new();
+    let before = &output[output[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+    re(&STATUS, r"(?i)^[^\w+\-]{0,8}(?:(?:(?:squashed|rebased) and )?merged |updated )?$").is_match(before)
+}
+
+/// Is this URL printed as gh and glab print one: alone on its line, or after a plain label ("PR: …", "url=…")? A URL inside code, a
+/// diff line, a grep hit, an assertion or JSON is only a mention.
+fn stands_alone(output: &str, start: usize, end: usize) -> bool {
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    static TAIL: OnceLock<Regex> = OnceLock::new();
+    let before = &output[output[..start].rfind('\n').map_or(0, |i| i + 1)..start];
+    let after = output[end..].split('\n').next().unwrap_or("");
+    re(&LABEL, r"^ {0,2}(?:[A-Za-z][A-Za-z ]{0,30}[:=]\s*)?$").is_match(before) && re(&TAIL, r#"^(?:[/#?][^\s"'\\]*|[.,])?\s*$"#).is_match(after)
 }
 
 fn named(output: &str, asked_number: bool) -> Vec<Named> {
@@ -235,21 +259,26 @@ fn named(output: &str, asked_number: bool) -> Vec<Named> {
         let full = m.as_str();
         // the URL ends before the character that closed the match
         let end = full.rfind(|ch: char| ch.is_ascii_digit()).map_or(full.len(), |i| i + 1);
+        if !stands_alone(output, m.start(), m.start() + end) {
+            continue;
+        }
         let provider = Some(if c.get(1).is_some() { Provider::GitHub } else { Provider::GitLab });
-        v.push(Named { provider, number: c[3].parse().unwrap_or(0), url: Some(full[..end].to_string()), at: m.start() });
+        v.push(Named { provider, number: c[3].parse().unwrap_or(0), url: Some(full[..end].to_string()), at: m.start(), mention: false });
     }
     for c in gh.captures_iter(output) {
-        v.push(Named { provider: Some(Provider::GitHub), number: c[1].parse().unwrap_or(0), url: None, at: c.get(0).unwrap().start() });
+        let at = c.get(0).unwrap().start();
+        v.push(Named { provider: Some(Provider::GitHub), number: c[1].parse().unwrap_or(0), url: None, at, mention: !status_line(output, at) });
     }
     for c in gl.captures_iter(output) {
-        v.push(Named { provider: Some(Provider::GitLab), number: c[1].parse().unwrap_or(0), url: None, at: c.get(0).unwrap().start() });
+        let at = c.get(0).unwrap().start();
+        v.push(Named { provider: Some(Provider::GitLab), number: c[1].parse().unwrap_or(0), url: None, at, mention: !status_line(output, at) });
     }
     for c in gln.captures_iter(output) {
-        v.push(Named { provider: Some(Provider::GitLab), number: c[1].parse().unwrap_or(0), url: None, at: c.get(0).unwrap().start() });
+        v.push(Named { provider: Some(Provider::GitLab), number: c[1].parse().unwrap_or(0), url: None, at: c.get(0).unwrap().start(), mention: false });
     }
     if asked_number && v.is_empty() {
         for c in bare.captures_iter(output) {
-            v.push(Named { provider: None, number: c[1].parse().unwrap_or(0), url: None, at: c.get(0).unwrap().start() });
+            v.push(Named { provider: None, number: c[1].parse().unwrap_or(0), url: None, at: c.get(0).unwrap().start(), mention: false });
         }
     }
     v.retain(|n| n.number > 0);
@@ -345,7 +374,7 @@ pub fn seen(command: &str, output: &str, cwd: &str) -> Vec<Seen> {
         let mine: Vec<&Named> = names.iter().filter(|n| n.provider.is_none_or(|p| p == c.provider)).collect();
         let target = target_of(&c.args);
         let picked: Vec<&Named> = if target.is_empty() {
-            mine.last().copied().into_iter().collect()
+            mine.iter().rev().find(|n| !n.mention).copied().into_iter().collect()
         } else {
             mine.iter().filter(|n| target.contains(&n.number)).copied().collect()
         };
@@ -391,13 +420,24 @@ fn strings(v: &Value, skip: &[&str], out: &mut Vec<String>) {
     }
 }
 
-/// (what ran, what it printed, where) of a PostToolUse payload: tool_input's text (a Bash command, a REPL script) and every string of
-/// tool_response (stdout, stderr, or a string, or content blocks). The input is never read as output.
+/// (what ran, what it printed, where) of a PostToolUse payload. Only a tool that runs commands is read: a Bash command or a REPL script.
+/// A Write, Edit or Read carries text that only mentions a command and a PR. The output is what was printed (stdout, stderr, a REPL
+/// result), else every string of a response that has none of these (a string, content blocks); never the input, nor the diffs of
+/// changed files that come along.
 pub fn io_of(payload: &Value) -> (String, String, String) {
-    let (mut input, mut output) = (vec![], vec![]);
-    strings(&payload["tool_input"], &[], &mut input);
-    strings(&payload["tool_response"], &["command", "code", "input", "tool_input"], &mut output);
-    (input.join("\n"), output.join("\n"), payload["cwd"].as_str().unwrap_or("").to_string())
+    let input = match payload["tool_name"].as_str() {
+        Some("Bash") => payload["tool_input"]["command"].as_str(),
+        Some("REPL") => payload["tool_input"]["code"].as_str(),
+        _ => None,
+    };
+    let response = &payload["tool_response"];
+    let printed: Vec<&Value> = ["stdout", "stderr", "result"].iter().filter_map(|k| response.get(*k)).collect();
+    let mut output = vec![];
+    match printed.is_empty() {
+        true => strings(response, &["command", "code", "input", "tool_input"], &mut output),
+        false => printed.into_iter().for_each(|v| strings(v, &["command", "code", "input", "tool_input"], &mut output)),
+    }
+    (input.unwrap_or("").to_string(), output.join("\n"), payload["cwd"].as_str().unwrap_or("").to_string())
 }
 
 // -- what is kept and told ------------------------------------------------------------------------------------------------------
@@ -471,6 +511,37 @@ mod tests {
         assert_eq!((s.provider, s.number, s.state, s.here), (Provider::GitHub, 41, Some(State::Draft), true));
         assert_eq!(s.url.as_deref(), Some("https://github.com/o/r/pull/41"));
         assert_eq!(one("gh pr create --fill", "https://github.com/o/r/pull/42\n").state, Some(State::Ready));
+    }
+
+    #[test]
+    fn a_url_counts_alone_on_its_line_or_after_a_label_never_inside_other_text() {
+        for out in ["https://github.com/o/r/pull/41", "  https://github.com/o/r/pull/41  \n", "PR: https://github.com/o/r/pull/41\n", "url=https://github.com/o/r/pull/41/\n"] {
+            assert_eq!(one("gh pr create --fill", out).number, 41, "{out:?}");
+        }
+        for out in [
+            "+https://github.com/o/r/pull/21",
+            "-    t.bash(\"gh pr create\", \"https://github.com/o/r/pull/21\\n\");",
+            "docs/a.md:3: https://github.com/o/r/pull/21",
+            "  left: Some(\"https://github.com/o/r/pull/21\")",
+            "see https://github.com/o/r/pull/21 for more",
+            "+Merge pull request #21 from o/feat",
+            "    https://github.com/o/r/pull/61",
+            "#58 MERGED https://github.com/o/r/pull/58",
+        ] {
+            assert!(seen("gh pr create --fill", out, "/w").is_empty(), "{out:?}");
+        }
+        assert!(seen("x(\"gh pr create\")", "https://github.com/o/r/pull/21", "/w").is_empty(), "(\" is a string, $(\" runs it");
+        assert_eq!(one("await $(\"gh pr create --fill\")", "https://github.com/o/r/pull/21").number, 21);
+    }
+
+    #[test]
+    fn a_commit_subject_names_a_pr_only_when_the_command_named_it_too() {
+        let log = "47b4689c The browser remote approves only a question it can show whole (#64)\n132a7bb Merge pull request #58 from o/hub\nMerge pull request #61 from o/pics\n";
+        for c in ["gh pr create --fill; git log", "gh pr merge --merge; git log", "rg 'x|gh pr create' && git log"] {
+            assert!(seen(c, log, "/w").is_empty(), "{c}");
+        }
+        assert_eq!(one("gh pr merge 58 --merge && git log", log).number, 58);
+        assert_eq!(one("gh pr merge", "✓ Squashed and merged pull request o/r#5 (title)").number, 5);
     }
 
     #[test]
@@ -606,10 +677,12 @@ mod tests {
         assert_eq!((i.as_str(), c.as_str()), ("gh pr create --fill", "/w"));
         assert!(o.contains("pull/2") && !o.contains("pull/77"), "{o}");
         // a REPL script, and a response that is a string or content blocks
-        let p = json!({"tool_input": {"code": "await $\u{60}gh pr create\u{60}"}, "tool_response": [{"type": "text", "text": "https://github.com/o/r/pull/8"}]});
+        let p = json!({"tool_name": "REPL", "tool_input": {"code": "await $\u{60}gh pr create\u{60}"}, "tool_response": [{"type": "text", "text": "https://github.com/o/r/pull/8"}]});
         let (i, o, _) = io_of(&p);
         assert_eq!(seen(&i, &o, "/w")[0].number, 8);
-        assert_eq!(io_of(&json!({"tool_input": {"command": "x"}, "tool_response": "plain"})).1, "plain");
+        assert_eq!(io_of(&json!({"tool_name": "Bash", "tool_input": {"command": "x"}, "tool_response": "plain"})).1, "plain");
+        let p = json!({"tool_name": "Write", "tool_input": {"command": "gh pr create", "content": "gh pr create"}, "tool_response": "x"});
+        assert_eq!(io_of(&p).0, "", "a tool that runs no command");
     }
 
     #[test]
