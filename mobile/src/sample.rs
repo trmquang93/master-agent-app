@@ -72,6 +72,12 @@ fn ask_of(window: &str, pane: u64) -> Option<Value> {
     })
 }
 
+/// A master's pane with the last line of its latest answer.
+fn answered(mut p: Value, said: &str) -> Value {
+    p["said"] = said.into();
+    p
+}
+
 fn asking(mut p: Value, window: &str) -> Value {
     if let Some(a) = ask_of(window, p["pane"].as_u64().unwrap_or(0)) {
         p["line"] = if a["kind"] == "permission" { a["body"][1].clone() } else { a["title"].clone() };
@@ -135,7 +141,7 @@ fn chat(window: &str, pane: u64, name: &str) -> Vec<Value> {
         ],
         ("shop", 1) => vec![
             user("Where does each worker stand?"),
-            said("Here is where they stand:\n\n| Worker | State | What it is doing | Tests |\n|---|:---:|---|---:|\n| `checkout-tests` | **busy** | Fixing the rounding in `cart.rs` before the tax step | 47/48 |\n| `publish-build` | waiting | Ready to deploy the web build, needs your yes | 112/112 |\n| `schema-migrate` | waiting | Editing `0042_orders.sql` | 9/9 |\n| `price-api` | **busy** | Running `cargo test -p price` | — |\n\nAnswer the two that wait and the rest goes on by itself."),
+            said("Here is where they stand:\n\n| Worker | State | What it is doing | Tests |\n|---|:---:|---|---:|\n| `checkout-tests` | **busy** | Fixing the rounding in `cart.rs` before the tax step | 47/48 |\n| `publish-build` | waiting | Ready to deploy the web build, needs your yes | 112/112 |\n| `schema-migrate` | waiting | Editing `0042_orders.sql` | 9/9 |\n| `price-api` | **busy** | Running `cargo test -p price` | — |\n\nTwo wait for you; the rest goes on by itself."),
         ],
         ("api", 1) => vec![user("Merge every reviewed PR in this round"), {
             // an answer that names a file: the Mac sends its picture along, with the path as written
@@ -182,7 +188,13 @@ impl Window {
             let mut e = entry;
             e["o"] = f.len().into();
             e["i"] = 0.into();
-            f.push(e);
+            f.push(e.clone());
+            // the card of the window shows the master's latest answer
+            if e["k"] == "assistant" && n == 1 {
+                if let Some(p) = self.pane(n) {
+                    p["said"] = e["text"].clone();
+                }
+            }
         }
     }
 }
@@ -200,7 +212,7 @@ impl Sample {
             "shop",
             "shop-app",
             vec![
-                pane(1, "Master", "busy", MIN, "Waiting for 2 workers before merging"),
+                answered(pane(1, "Master", "busy", MIN, "Waiting for 2 workers before merging"), "Two wait for you; the rest goes on by itself."),
                 pane(2, "publish-build", "idle", 2 * MIN, ""),
                 pane(3, "schema-migrate", "idle", 6 * MIN, ""),
                 pane(4, "checkout-tests", "busy", 1000, "Fixing money rounding in cart.rs"),
@@ -214,7 +226,7 @@ impl Sample {
             "sample-mbp",
             "docs",
             "docs-site",
-            vec![pane(1, "Master", "busy", MIN, "Waiting for 3 workers"), pane(2, "api-pages", "busy", MIN, "Writing the API pages"), pane(3, "search", "busy", 2 * MIN, "Building the search index"), pane(4, "screenshots", "busy", 4 * MIN, "Retaking screenshots")],
+            vec![answered(pane(1, "Master", "busy", MIN, "Waiting for 3 workers"), "Three workers are on the docs: API pages, search and screenshots. I will merge when all three report."), pane(2, "api-pages", "busy", MIN, "Writing the API pages"), pane(3, "search", "busy", 2 * MIN, "Building the search index"), pane(4, "screenshots", "busy", 4 * MIN, "Retaking screenshots")],
             json!([item("i4", "wait", "Screenshots of the new build", "26 Dec")]),
             json!([]),
         );
@@ -222,7 +234,7 @@ impl Sample {
             "sample-mbp",
             "levels",
             "game-levels",
-            vec![pane(1, "Master", "idle", 14 * MIN, "Done for today"), pane(2, "level-editor", "idle", 14 * MIN, "Added 4 levels"), pane(3, "balance", "idle", 31 * MIN, "Tuned the difficulty")],
+            vec![answered(pane(1, "Master", "idle", 14 * MIN, "Done for today"), "Done for today: 4 new levels are in and the difficulty is tuned."), pane(2, "level-editor", "idle", 14 * MIN, "Added 4 levels"), pane(3, "balance", "idle", 31 * MIN, "Tuned the difficulty")],
             json!([]),
             json!([]),
         );
@@ -230,7 +242,7 @@ impl Sample {
             "sample-mini",
             "api",
             "api-v2",
-            vec![pane(1, "Master", "idle", 11 * MIN, ""), pane(2, "rate-limit", "busy", 2 * MIN, "Writing tests for the 429 limit"), pane(3, "migrate-ci", "busy", 5 * MIN, "Running CI on the release branch"), pane(4, "changelog", "idle", 40 * MIN, "Changelog written")],
+            vec![answered(pane(1, "Master", "idle", 11 * MIN, ""), "PR #218 passed review but QA is not done. Asking to be sure."), pane(2, "rate-limit", "busy", 2 * MIN, "Writing tests for the 429 limit"), pane(3, "migrate-ci", "busy", 5 * MIN, "Running CI on the release branch"), pane(4, "changelog", "idle", 40 * MIN, "Changelog written")],
             json!([item("i5", "ask", "Merge PR #218 now or wait for QA?", "today"), item("i6", "wait", "CI of the release branch", "today")]),
             json!([]),
         );

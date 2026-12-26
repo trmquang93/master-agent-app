@@ -44,9 +44,18 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     0xFF000000 | (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
-/// `s` cut with "…" to fit `w`.
+/// `s` cut with "…" to fit `w`, once for each text and width.
 pub fn fit(s: &str, w: f32, size: f32, bold: bool) -> String {
     let s = s.split('\n').next().unwrap_or("");
+    FITTED.with(|m| m.get(laid(s, w, size, bold), || cut(s, w, size, bold))).to_string()
+}
+
+/// `rustcanvas::text::measure`, once for each text and size.
+pub fn measured(s: &str, size: f32, bold: bool) -> f32 {
+    *MEASURED.with(|m| m.get(laid(s, 0.0, size, bold), || measure(s, size, bold)))
+}
+
+fn cut(s: &str, w: f32, size: f32, bold: bool) -> String {
     if measure(s, size, bold) <= w {
         return s.to_string();
     }
@@ -67,6 +76,10 @@ pub fn fit(s: &str, w: f32, size: f32, bold: bool) -> String {
 
 /// A folder of the Mac as a card shows it: the home as `~`, and when it is wider than `w`, cut at the start so the last folder stays.
 pub fn fit_path(path: &str, w: f32, size: f32) -> String {
+    PATHS.with(|m| m.get(laid(path, w, size, false), || cut_path(path, w, size))).to_string()
+}
+
+fn cut_path(path: &str, w: f32, size: f32) -> String {
     let home = path.strip_prefix("/Users/").or_else(|| path.strip_prefix("/home/"));
     let path = match home {
         Some(rest) => rest.find('/').map_or_else(|| "~".to_string(), |i| format!("~{}", &rest[i..])),
@@ -116,11 +129,13 @@ type Word = (String, Sty, bool, bool, Option<std::rc::Rc<str>>);
 pub struct Memo<K, V> {
     now: RefCell<HashMap<K, Rc<V>>>,
     before: RefCell<HashMap<K, Rc<V>>>,
+    /// counts what had to be made
+    made: &'static std::thread::LocalKey<Cell<u64>>,
 }
 
 impl<K: Hash + Eq + Clone, V> Memo<K, V> {
-    fn new() -> Self {
-        Memo { now: Default::default(), before: Default::default() }
+    fn new(made: &'static std::thread::LocalKey<Cell<u64>>) -> Self {
+        Memo { now: Default::default(), before: Default::default(), made }
     }
 
     pub fn get(&self, key: K, make: impl FnOnce() -> V) -> Rc<V> {
@@ -129,7 +144,7 @@ impl<K: Hash + Eq + Clone, V> Memo<K, V> {
         }
         let kept = self.before.borrow_mut().remove(&key);
         let v = kept.unwrap_or_else(|| {
-            SHAPED.with(|n| n.set(n.get() + 1));
+            self.made.with(|n| n.set(n.get() + 1));
             Rc::new(make())
         });
         self.now.borrow_mut().insert(key, v.clone());
@@ -150,16 +165,24 @@ fn laid(s: &str, w: f32, size: f32, bold: bool) -> Laid {
 
 thread_local! {
     static SHAPED: Cell<u64> = const { Cell::new(0) };
-    static RICH: Memo<Laid, Vec<Vec<Run>>> = Memo::new();
-    static WRAPPED: Memo<Laid, Vec<String>> = Memo::new();
-    static CARD: Memo<Laid, Vec<String>> = Memo::new();
-    static BUBBLE: Memo<Laid, (Vec<String>, f32)> = Memo::new();
+    static RICH: Memo<Laid, Vec<Vec<Run>>> = Memo::new(&SHAPED);
+    static WRAPPED: Memo<Laid, Vec<String>> = Memo::new(&SHAPED);
+    static CARD: Memo<Laid, Vec<String>> = Memo::new(&SHAPED);
+    static BUBBLE: Memo<Laid, (Vec<String>, f32)> = Memo::new(&SHAPED);
+    // single lines, counted apart
+    static CUT: Cell<u64> = const { Cell::new(0) };
+    static FITTED: Memo<Laid, String> = Memo::new(&CUT);
+    static PATHS: Memo<Laid, String> = Memo::new(&CUT);
+    static MEASURED: Memo<Laid, f32> = Memo::new(&CUT);
 }
 
 /// A new frame: what neither of the last two asked for is let go.
 pub fn next_frame() {
     RICH.with(Memo::turn);
     WRAPPED.with(Memo::turn);
+    FITTED.with(Memo::turn);
+    PATHS.with(Memo::turn);
+    MEASURED.with(Memo::turn);
     CARD.with(Memo::turn);
     BUBBLE.with(Memo::turn);
 }
@@ -167,6 +190,11 @@ pub fn next_frame() {
 /// How many texts this thread has laid out from scratch.
 pub fn shaped() -> u64 {
     SHAPED.with(Cell::get)
+}
+
+/// How many single lines this thread has measured or cut from scratch.
+pub fn cut_lines() -> u64 {
+    CUT.with(Cell::get)
 }
 
 /// `rustcanvas::text::wrap`, once for each text and width.

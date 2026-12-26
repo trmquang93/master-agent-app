@@ -88,13 +88,19 @@ fn item(id: &str, kind: &str, text: &str, due: &str) -> Value {
     json!({"id": id, "kind": kind, "text": text, "session": "", "worker": "", "since": "2026-12-22", "due": due})
 }
 
+/// A master's pane with the last line of its latest answer.
+fn answered(mut p: Value, said: &str) -> Value {
+    p["said"] = said.into();
+    p
+}
+
 fn windows() -> Vec<Window> {
     vec![
         Window {
             id: "shop",
             name: "shop-app",
             panes: vec![
-                pane(1, "master", "busy", MIN, "Đang chờ 2 worker trả kết quả rồi mới gộp"),
+                answered(pane(1, "master", "busy", MIN, "Đang chờ 2 worker trả kết quả rồi mới gộp"), "Trả lời 2 worker đang chờ, phần còn lại tự chạy tiếp."),
                 asking(pane(2, "publish-build", "idle", 2 * MIN, ""), "shop"),
                 asking(pane(3, "schema-migrate", "idle", 6 * MIN, ""), "shop"),
                 pane(4, "checkout-tests", "busy", 1000, "Sửa làm tròn tiền trong cart.rs"),
@@ -108,7 +114,7 @@ fn windows() -> Vec<Window> {
         Window {
             id: "docs",
             name: "docs-site",
-            panes: vec![pane(1, "master", "busy", MIN, "Chờ 3 worker"), pane(2, "api-pages", "busy", MIN, "Viết trang API"), pane(3, "search", "busy", 2 * MIN, "Đánh chỉ mục tìm kiếm"), pane(4, "screenshots", "busy", 4 * MIN, "Chụp lại ảnh")],
+            panes: vec![answered(pane(1, "master", "busy", MIN, "Chờ 3 worker"), "Đã giao 3 việc, đang chờ báo cáo."), pane(2, "api-pages", "busy", MIN, "Viết trang API"), pane(3, "search", "busy", 2 * MIN, "Đánh chỉ mục tìm kiếm"), pane(4, "screenshots", "busy", 4 * MIN, "Chụp lại ảnh")],
             items: json!([item("i4", "wait", "Ảnh chụp màn hình bản mới", "2026-12-26")]),
             done: json!([]),
             refused: false,
@@ -116,7 +122,7 @@ fn windows() -> Vec<Window> {
         Window {
             id: "levels",
             name: "game-levels",
-            panes: vec![pane(1, "master", "idle", 14 * MIN, "Xong việc của hôm nay"), pane(2, "level-editor", "idle", 14 * MIN, "Đã thêm 4 màn"), pane(3, "balance", "idle", 31 * MIN, "Đã chỉnh độ khó")],
+            panes: vec![answered(pane(1, "master", "idle", 14 * MIN, "Xong việc của hôm nay"), "Xong việc của hôm nay: 4 màn mới, độ khó đã chỉnh."), pane(2, "level-editor", "idle", 14 * MIN, "Đã thêm 4 màn"), pane(3, "balance", "idle", 31 * MIN, "Đã chỉnh độ khó")],
             items: json!([]),
             done: json!([]),
             refused: false,

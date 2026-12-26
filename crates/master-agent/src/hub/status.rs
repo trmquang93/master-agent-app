@@ -20,7 +20,7 @@ pub fn line(ask: &Value, working: bool, transcript: Option<&Path>, rows: &[Strin
     if !asked.is_empty() {
         return asked;
     }
-    transcript.and_then(|p| cached(p, working)).unwrap_or_else(|| on_screen(rows, title))
+    transcript.and_then(|p| cached(p, if working { Read::Current } else { Read::Outcome })).unwrap_or_else(|| on_screen(rows, title))
 }
 
 /// A question in one line, as the phone app words it.
@@ -173,11 +173,15 @@ fn outcome(records: &[(u64, Value)]) -> Option<String> {
     reply
 }
 
-fn read(path: &Path, len: u64, working: bool) -> Option<String> {
+fn read(path: &Path, len: u64, what: Read) -> Option<String> {
     for tail in TAILS {
         let from = len.saturating_sub(tail);
         let (records, _) = new_records(Some(path), from);
-        let line = if working { current(&records) } else { outcome(&records) };
+        let line = match what {
+            Read::Current => current(&records),
+            Read::Outcome => outcome(&records),
+            Read::Answer => answered(&records),
+        };
         if line.is_some() || from == 0 {
             return line;
         }
@@ -185,19 +189,40 @@ fn read(path: &Path, len: u64, working: bool) -> Option<String> {
     None
 }
 
+/// The last line that says something of claude's latest answer.
+fn answered(records: &[(u64, Value)]) -> Option<String> {
+    newest_first(records)
+        .filter(|(item, _)| item["k"] == "assistant")
+        .find_map(|(item, _)| said(&redact(item["text"].as_str().unwrap_or(""))).pop().map(|l| l.0))
+}
+
+/// What a device shows of the master's latest answer.
+pub fn answer(transcript: &Path) -> Option<String> {
+    cached(transcript, Read::Answer)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Read {
+    /// the line between turns
+    Outcome,
+    /// the line in a turn
+    Current,
+    Answer,
+}
+
 /// The panes are looked at twice a second: a transcript that has not changed is not read again.
-fn cached(path: &Path, working: bool) -> Option<String> {
-    type Seen = HashMap<(PathBuf, bool), (u64, Option<SystemTime>, Option<String>)>;
+fn cached(path: &Path, what: Read) -> Option<String> {
+    type Seen = HashMap<(PathBuf, Read), (u64, Option<SystemTime>, Option<String>)>;
     static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
     let meta = std::fs::metadata(path).ok()?;
-    let (len, modified, key) = (meta.len(), meta.modified().ok(), (path.to_path_buf(), working));
+    let (len, modified, key) = (meta.len(), meta.modified().ok(), (path.to_path_buf(), what));
     let seen = SEEN.get_or_init(Default::default);
     if let Some((l, m, line)) = seen.lock().unwrap().get(&key) {
         if (*l, *m) == (len, modified) {
             return line.clone();
         }
     }
-    let line = read(path, len, working);
+    let line = read(path, len, what);
     seen.lock().unwrap().insert(key, (len, modified, line.clone()));
     line
 }

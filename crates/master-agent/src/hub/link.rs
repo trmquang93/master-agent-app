@@ -176,7 +176,10 @@ fn pane_of(p: &ma_core::pane::Pane, master: u32) -> Value {
     // every state in which a turn is open: busy, or stopped on a dialog or a held message
     let working = s["proc"] == "alive" && !matches!(s["ui"].as_str(), Some("idle" | "starting"));
     let line = status::line(&ask, working, transcript, &p.screen_text(40, false), title);
+    // only the master's: a device shows it on the card of the window
+    let said = transcript.filter(|_| p.id == master).and_then(status::answer);
     json!({
+        "said": said,
         "pane": p.id, "pid": s["pid"], "name": p.name, "role": if p.id == master { "master" } else { "worker" },
         "proc": s["proc"], "ui": s["ui"], "since_ms": s["since_ms"], "ended_ms": s["ended_ms"], "exit_status": s["exit_status"],
         "line": text(&line), "title": text(unmarked(title)),
@@ -309,6 +312,8 @@ mod tests {
             line(&m)
         };
         assert_eq!(now("UserPromptSubmit", vec![]), "Working on: fix the login");
+        // before claude has answered there is nothing to show as its answer
+        assert!(super::status::answer(&path).is_none());
         assert_eq!(now("UserPromptSubmit", vec![said("I found it. Now the **session** check in `auth.rs`.")]), "Now the session check in auth.rs.");
         assert_eq!(now("UserPromptSubmit", vec![call("t1", "Bash", json!({"command": "cargo test -p auth", "description": "Run the auth tests"}))]), "Run the auth tests");
         assert_eq!(now("UserPromptSubmit", vec![result("t1"), call("t2", "Read", json!({"file_path": "/x/src/auth.rs"}))]), "Reading auth.rs");
@@ -316,6 +321,8 @@ mod tests {
         let reply = "## Result\n\n- **Fixed** the [login](https://example.com) with key sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nMore below.";
         let done = now("Stop", vec![said(reply)]);
         assert!(done.starts_with("Fixed the login with key ") && !done.contains("aaaaaaaa"), "{done}");
+        // the answer a device shows on the master's card is its last line
+        assert_eq!(super::status::answer(&path).as_deref(), Some("More below."));
         let report = call("r1", "mcp__master__report", json!({"text": "Login fixed, 12 tests pass.\nDetails follow."}));
         assert_eq!(now("Stop", vec![user("report"), report, result("r1"), said("Reported.")]), "Login fixed, 12 tests pass.");
         // a later turn with no report: its own reply, not the old report

@@ -2,6 +2,7 @@
 // drawing calls take a place, a size and colours
 #![allow(clippy::too_many_arguments)]
 mod anywhere;
+mod cards;
 mod chat;
 mod ended;
 mod sideways;
@@ -19,6 +20,7 @@ mod usage;
 
 pub use chat::scroll_id;
 pub use kit::shaped as texts_laid;
+pub use kit::cut_lines as lines_cut;
 pub(crate) use items::{reveal, STRIP};
 
 use crate::model::{Ask, Master, Pane};
@@ -131,8 +133,8 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
     next_frame();
     let v = ui.viewport;
     app.screen_size.set((v.w, v.h));
-    // only a ring drawn now asks for its numbers
-    app.usage_seen.replace(None);
+    // only a ring or a card drawn now asks for its numbers
+    app.usage_seen.borrow_mut().clear();
     let dark = app.dark();
     let c = if dark { DARK } else { LIGHT };
     let mut p = P { ui, c, draw: true };

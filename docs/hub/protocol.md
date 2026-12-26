@@ -92,6 +92,7 @@ After `welcome`: one `master` per window, then `ready`.
 | `since_ms` | how long `ui` has been so, **at `at`** (not re-sent as it grows) |
 | `ended_ms`, `exit_status` | for a pane that ended (`ended_ms` is an age, like `since_ms`) |
 | `line`, `title` | what the pane is doing, in one line: its question; in a turn the running tool or claude's latest sentence; else the first line of its report or last reply. Then the terminal title, without claude's spinner glyph (both redacted) |
+| `said` | the master only: the last line of claude's latest answer (redacted, 200 characters at most); null before one, absent from an older Mac |
 | `draft`, `held` | text is typed on the Mac and not sent; a message of another session waits |
 | `chat` | `feed` has a transcript; else show `screen` |
 | `ask` | null, or `{"id","kind","title","body":[line],"options":[{"n","text","cursor"}],"blind"?}` |

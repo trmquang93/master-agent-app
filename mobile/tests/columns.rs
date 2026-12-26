@@ -310,7 +310,9 @@ fn a_done_worker_stands_in_the_chats_column_and_back_returns_to_it() {
 
 /// The colour of the card under the row that answers to `id`: the last fill that is as big as the row.
 fn row_fill(app: &mut App, id: &str) -> u32 {
-    let [x, y, w, h] = hits(app, id)[0];
+    // a worker is also a row of its master's card in the sidebar, which has no card of its own
+    let all = hits(app, id);
+    let [x, y, w, h] = all.iter().copied().find(|r| r[0] >= 300.0).unwrap_or(all[0]);
     let fills = app.rt.frame().cmds.into_iter().filter_map(|c| match c {
         DrawCmd::RoundRect { x: fx, y: fy, w: fw, color, .. } if (fx - x - 1.0).abs() < 0.5 && (fy - y - 1.0).abs() < 0.5 && (fw - w + 2.0).abs() < 0.5 => Some(color),
         _ => None,
