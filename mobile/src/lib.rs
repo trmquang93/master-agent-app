@@ -49,6 +49,11 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// What this phone is called in the Mac's list of paired devices.
+fn device_name(android: bool) -> String {
+    (if android { "Android phone" } else { "iPhone" }).into()
+}
+
 /// A pane of a Mac.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key {
@@ -382,6 +387,8 @@ struct PushState {
 }
 
 pub struct Phone {
+    /// Which platform's words the screens use, and whether remote access is sold here (the App Store only).
+    pub android: bool,
     mailbox: Mailbox,
     store: Store,
     pub macs: Vec<Mac>,
@@ -546,6 +553,7 @@ impl App for Phone {
             local_only: LOCAL_ONLY,
             relay_only: cfg!(debug_assertions) && std::env::var_os("MA_RELAY_ONLY").is_some(),
             sub: Default::default(),
+            android: cfg!(target_os = "android"),
             passes: HashMap::new(),
             fetching: HashSet::new(),
             now: 0,
@@ -941,11 +949,12 @@ impl Phone {
         let (local_only, relay_only) = (self.local_only, self.relay_only);
         let mailbox = self.mailbox.clone();
         let pass = self.mac(id).and_then(|m| m.saved.remote.as_ref()).and_then(|r| self.passes.get(&r.url)).cloned();
+        let name = device_name(self.android);
         let Some(mac) = self.mac_mut(id) else { return };
         let Some(key) = mac.key.clone() else { return };
         let addrs = mac.saved.addrs.iter().filter(|a| !local_only || wire::is_local(a)).cloned().collect();
         let remote = mac.saved.remote.clone().filter(|_| !local_only);
-        let spec = Spec { conn, addrs, remote, pass, relay_only, start: Start::Paired { device: mac.saved.device.clone(), key }, name: "iPhone".into() };
+        let spec = Spec { conn, addrs, remote, pass, relay_only, start: Start::Paired { device: mac.saved.device.clone(), key }, name };
         mac.net = Net::Connecting;
         mac.ready = false;
         mac.link = Some(Link::open(spec, mailbox));
@@ -1381,7 +1390,7 @@ impl Phone {
                     m.saved.password = false;
                 }
                 self.save();
-                self.say("The Mac's password is removed from this iPhone.", cx);
+                self.say("The Mac's password is removed from this phone.", cx);
             }
             Action::Noop => {}
             Action::Banner => {
@@ -2024,7 +2033,7 @@ impl Phone {
                         return self.passed(what);
                     }
                     if why != FaceRefusal::Cancelled {
-                        let text = if why == FaceRefusal::Unavailable { "Set a passcode or Face ID on this phone, or switch the check off in Settings." } else { "Not recognised. The session stays locked." };
+                        let text = if why == FaceRefusal::Unavailable { if self.android { "Set a screen lock on this phone, or switch the check off in Settings." } else { "Set a passcode or Face ID on this phone, or switch the check off in Settings." } } else { "Not recognised. The session stays locked." };
                         self.say(text, cx);
                     }
                 }
@@ -2062,7 +2071,7 @@ impl Phone {
         self.next_conn += 1;
         let remote = url.remote.filter(|_| !self.local_only);
         let anywhere = remote.is_some();
-        let spec = Spec { conn, addrs: addrs.clone(), remote, pass: None, relay_only: self.relay_only, start: Start::Pair { secret: url.secret }, name: "iPhone".into() };
+        let spec = Spec { conn, addrs: addrs.clone(), remote, pass: None, relay_only: self.relay_only, start: Start::Pair { secret: url.secret }, name: device_name(self.android) };
         self.pairing = Some(Pairing { conn, link: Link::open(spec, self.mailbox.clone()), addrs, anywhere });
         while self.nav.can_pop() {
             self.nav.pop(cx);
@@ -2613,7 +2622,12 @@ impl Phone {
             PushEvent::Failed { why, .. } => {
                 self.settings.notify = false;
                 self.save();
-                let text = if why == "denied" { "Notifications are off for this app in the iPhone's Settings." } else { "Apple did not answer: notifications are not on yet." };
+                let text = match (why == "denied", self.android) {
+                    (true, true) => "Notifications are off for this app in the phone's Settings.",
+                    (true, false) => "Notifications are off for this app in the iPhone's Settings.",
+                    (false, true) => "Google did not answer: notifications are not on yet.",
+                    (false, false) => "Apple did not answer: notifications are not on yet.",
+                };
                 self.say(text, cx);
             }
             PushEvent::Received(note) => {

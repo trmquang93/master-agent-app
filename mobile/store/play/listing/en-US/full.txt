@@ -1,0 +1,25 @@
+Your Mac runs the work. Your phone tells you when it needs you.
+
+Master Agent Remote is the phone companion for master-agent, the open-source tool that runs a master and its worker sessions of AI coding agents on your Mac. You need master-agent running on a Mac to use it.
+
+WHAT YOU CAN DO
+• Pair a Mac by scanning a QR code
+• See every master and worker, what each is doing and which one is waiting
+• Answer questions and permission prompts with one tap
+• Chat with a session: send messages, commands and photos
+• Follow open items
+• Get a notification when a question is waiting or a master has finished
+
+PRIVATE BY DESIGN
+• End-to-end encrypted between your phone and your Mac
+• Notifications are sealed on your Mac: the services that carry them cannot read them
+• Sessions can be locked behind your screen lock or fingerprint
+• No account, no ads, no analytics
+
+HOW IT CONNECTS
+The phone reaches your Mac on the same Wi-Fi, over Tailscale, or through a relay you run yourself. The Mac must be awake.
+
+NO MAC AT HAND?
+Tap "Try the demo" to look around with made-up sample data.
+
+Master Agent is an independent app. It is not made by or affiliated with Anthropic.

@@ -33,7 +33,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
 
     let session = crate::Key::new(mac_id, master_id, master.master_pane);
     if tablet.is_none() && app.locked(&session) {
-        return super::chat::locked(p, r, &session);
+        return super::chat::locked(p, r, &session, app.android);
     }
     let slash = tablet.is_none().then(|| super::chat::slash_height(app, &session, r.h - top)).flatten();
     // the master's model pill and Stop over its message box, where the "/" list goes while one is typed

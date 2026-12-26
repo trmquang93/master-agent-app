@@ -41,7 +41,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
     };
     let top = nav(p, r, name, &format!("{state} · {} · {}", master.name, mac.saved.name), col, !tablet, 0.0);
     if app.locked(key) {
-        return locked(p, r, key);
+        return locked(p, r, key, app.android);
     }
     let bottom_inset = p.ui.insets.bottom;
     let sample = if app.sample_on() && tablet { 70.0 } else { 0.0 };
@@ -76,12 +76,13 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
 }
 
 /// A session Face ID has not opened: nothing of it is drawn.
-pub fn locked(p: &mut P, r: Rect, key: &Key) {
+pub fn locked(p: &mut P, r: Rect, key: &Key, android: bool) {
     let c = p.c;
     let y = r.y + r.h * 0.34;
-    p.ic("face", r.x + r.w / 2.0 - 24.0, y, 48.0, c.dim);
+    p.ic(if android { "lock" } else { "face" }, r.x + r.w / 2.0 - 24.0, y, 48.0, c.dim);
     p.t("Locked", r.x, y + 68.0, r.w, 17.0, true, c.fg, C);
-    p.t("Face ID opens this session.", r.x, y + 94.0, r.w, 14.0, false, c.dim, C);
+    let opens = if android { "Your screen lock opens this session." } else { "Face ID opens this session." };
+    p.t(opens, r.x, y + 94.0, r.w, 14.0, false, c.dim, C);
     p.fill(r.x + r.w / 2.0 - 90.0, y + 130.0, 180.0, 46.0, 14.0, c.primary);
     p.t("Unlock", r.x + r.w / 2.0 - 90.0, y + 143.0, 180.0, 15.0, true, c.on_primary, C);
     p.hit(r.x + r.w / 2.0 - 90.0, y + 130.0, 180.0, 46.0, "Unlock", Action::Unlock(key.clone()));
