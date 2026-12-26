@@ -18,6 +18,41 @@ const NO_SESSION: &[&str] = &[
     "--help",
 ];
 
+/// The mod that reads the logs of cloud workers for their panes (ma_master::cloud): path in the plugin folder, and its text.
+const CLOUD_READER: &[(&str, &str)] = &[
+    (".claude-plugin/plugin.json", include_str!("../mods/cloud-reader/.claude-plugin/plugin.json")),
+    ("hooks/hooks.json", include_str!("../mods/cloud-reader/hooks/hooks.json")),
+    ("hooks/register.ts", include_str!("../mods/cloud-reader/hooks/register.ts")),
+];
+
+pub fn write_cloud_reader(dir: &Path) -> std::io::Result<()> {
+    for (name, text) in CLOUD_READER {
+        let f = dir.join(name);
+        if let Some(p) = f.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        if std::fs::read_to_string(&f).map_or(true, |had| had != *text) {
+            std::fs::write(f, text)?;
+        }
+    }
+    Ok(())
+}
+
+/// The master's claude loads the reader mod written to `dir`; nothing for a single-shot run, a subcommand, or a `dir` not written.
+pub fn add_cloud_reader(mut args: Vec<String>, dir: &Path) -> Vec<String> {
+    // inject_args put its flags in front, so the user's first word follows them
+    let own = |a: &String| a == "--settings" || a.starts_with("--mcp-config=");
+    let first = args.iter().enumerate().find(|(i, a)| !own(a) && !(*i > 0 && args[i - 1] == "--settings")).map(|x| x.1.as_str());
+    if first.is_some_and(|f| NO_SESSION.contains(&f)) || args.iter().any(|a| a == "-p" || a == "--print") || !dir.join(CLOUD_READER[0].0).is_file() {
+        return args;
+    }
+    let flag = format!("--plugin-dir={}", dir.display());
+    if !args.contains(&flag) {
+        args.insert(0, flag);
+    }
+    args
+}
+
 pub fn mcp_config(exe: &Path) -> Value {
     // alwaysLoad: the tools are in the model's prompt from the first turn, never behind tool search (claude 2.1.348 accepts the key)
     json!({"mcpServers": {SERVER_NAME: {"command": exe.display().to_string(), "args": ["mcp"], "alwaysLoad": true}}})
@@ -122,6 +157,23 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
     const HOOKS: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'/x/master-agent' hook Stop"}]}]}}"#;
+
+    #[test]
+    fn the_master_loads_the_cloud_reader_once() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("cloud-reader");
+        let base = inject_args(&v(&["--model", "opus"]), Some(HOOKS), &exe());
+        assert_eq!(add_cloud_reader(base.clone(), &dir), base, "not written: not loaded");
+        write_cloud_reader(&dir).unwrap();
+        let out = add_cloud_reader(base.clone(), &dir);
+        assert_eq!(out[0], format!("--plugin-dir={}", dir.display()));
+        assert_eq!(&out[1..], &base[..]);
+        assert_eq!(add_cloud_reader(out.clone(), &dir), out);
+        for a in [&["-p", "hi"][..], &["mcp", "list"]] {
+            let as_is = inject_args(&v(a), Some(HOOKS), &exe());
+            assert_eq!(add_cloud_reader(as_is.clone(), &dir), as_is, "{a:?}");
+        }
+    }
 
     fn setting_of(args: &[String]) -> Value {
         let i = args.iter().rposition(|a| a == "--settings").unwrap();

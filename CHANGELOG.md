@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - Phone app (iPhone): a notification that arrives while the app is open shows as a banner at the top, with the same words as on the lock screen; a tap opens its question or chat. None for the question or chat you are reading.
+- **Cloud workers**: `worker_start` with `cloud: true` runs the worker as a session on claude.ai instead of on this machine, started from a clean clone of the pushed branch (unpushed work never leaves). Its pane follows the session, its result or question arrives as a `STOPPED` event, `worker_send` answers and `worker_stop` sends it a stop (the session stays on claude.ai). It needs the repository on github.com and reachable from your claude.ai account, a folder you already trust, and counts against the same plan usage. Results are read by a small mod loaded into the master's claude through the `RemoteTrigger` tool, which Claude Code documents for scheduled runs only: where that fails, the pane gives the claude.ai link instead. A window that was already open needs a restart.
 - Phone app: a notification each time a master's turn ends and it waits for you ("<window> finished"). A tap opens that chat at the newest reply; it stays until the chat is read. Sealed like every notification. Turn its sound off with **The master calls or stops** in Settings. Needs the hub and the app of the same change; open windows need no restart.
 
 ### Changed

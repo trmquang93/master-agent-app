@@ -1,5 +1,6 @@
 //! The commands behind the tools: worker.py start / send / read / stop / viewer / resume and focus.py own / move / claim, on the
 //! Manager (the window's panes) instead of worker.py's socket client. Names of functions follow worker_tui.py.
+use crate::cloud_tools::{in_window, is_cloud};
 use crate::done::clean_summary;
 use crate::worker::{Inner, Out};
 use crate::worker_files::*;
@@ -102,13 +103,13 @@ fn which(prog: &str, path: &str) -> Option<String> {
 }
 
 // -- arguments -----------------------------------------------------------------------------------------------------
-fn sarg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+pub(crate) fn sarg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k).and_then(|v| v.as_str())
 }
 fn req<'a>(a: &'a Value, k: &str) -> R<&'a str> {
     sarg(a, k).filter(|s| !s.is_empty()).ok_or_else(|| BErr(format!("{k} is required")))
 }
-fn flag(a: &Value, k: &str) -> bool {
+pub(crate) fn flag(a: &Value, k: &str) -> bool {
     a.get(k).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 fn list(a: &Value, k: &str) -> Vec<String> {
@@ -163,7 +164,7 @@ impl Inner {
         self.notes.my_focus(ctx).map_err(BErr)
     }
 
-    fn master_env(&self, ctx: &CallCtx) -> BTreeMap<String, String> {
+    pub(crate) fn master_env(&self, ctx: &CallCtx) -> BTreeMap<String, String> {
         if let Some(e) = &self.cfg.base_env {
             return e.clone();
         }
@@ -185,11 +186,11 @@ impl Inner {
     }
 
     /// The master's Claude account: its CLAUDE_CONFIG_DIR ('' = the default, ~/.claude). A worker always runs under it.
-    fn account(&self, ctx: &CallCtx) -> String {
+    pub(crate) fn account(&self, ctx: &CallCtx) -> String {
         self.master_env(ctx).get("CLAUDE_CONFIG_DIR").cloned().unwrap_or_default()
     }
 
-    fn home(&self) -> PathBuf {
+    pub(crate) fn home(&self) -> PathBuf {
         self.cfg
             .home
             .clone()
@@ -199,6 +200,10 @@ impl Inner {
     }
 
     pub(crate) fn transcript(&self, meta: &Value) -> Option<PathBuf> {
+        if is_cloud(meta) {
+            // the one its pane writes from the cloud log
+            return meta["transcript"].as_str().map(PathBuf::from).filter(|p| p.is_file());
+        }
         let acct = meta["account"].as_str().filter(|s| !s.is_empty()).map(String::from).or_else(|| {
             self.cfg.base_env.as_ref().map_or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok(), |e| e.get("CLAUDE_CONFIG_DIR").cloned())
         });
@@ -275,6 +280,11 @@ impl Inner {
         let Some(info) = self.pane_info(meta) else { return ("gone", false) };
         if info["proc"] != "alive" {
             return ("dead", false);
+        }
+        if is_cloud(meta) {
+            // its screen is a log, never a dialog
+            let busy = self.dir(meta["name"].as_str().unwrap_or("")).map_or(false, |d| crate::cloud::State::load(&d).busy(crate::cloud::sends(&d).len()));
+            return ("alive", busy);
         }
         let ui = info["ui"].as_str().unwrap_or("");
         if DIALOG_UI.contains(&ui) {
@@ -389,7 +399,7 @@ impl Inner {
     }
 
     /// A pane whose process ends on its own tells the owning focus (worker.py _tui_died): `[pane ended, exit status S]`.
-    fn watch(self: &Arc<Self>, meta: &Value, pane: u32) {
+    pub(crate) fn watch(self: &Arc<Self>, meta: &Value, pane: u32) {
         let me = self.clone();
         let (name, sid) = (meta["name"].as_str().unwrap_or("").to_string(), meta["session_id"].as_str().unwrap_or("").to_string());
         let pid = self.m.pane(pane).map(|p| p.state()["pid"].clone()).unwrap_or(Value::Null);
@@ -413,7 +423,7 @@ impl Inner {
     fn pane_ended(&self, name: &str, sid: &str, status: Option<i32>) {
         let Ok(d) = self.dir(name) else { return };
         let Ok(Some(meta)) = load_json(&meta_path(&d)) else { return };
-        if meta["backend"] != "tui" || truthy(&meta["stopped"]) || meta["session_id"] != sid {
+        if !in_window(&meta) || truthy(&meta["stopped"]) || meta["session_id"] != sid {
             return;
         }
         let owner = self.notes.owner_of(&format!("cli_{sid}")).or_else(|| self.notes.owner_of(sid));
@@ -540,6 +550,9 @@ impl Inner {
         if !buffered && py_strip(&text).is_empty() {
             return Err(BErr::new("empty message"));
         }
+        if is_cloud(&meta) {
+            return self.send_cloud(ctx, a, o, name, &d, &meta, &text);
+        }
         if meta["backend"] != "tui" {
             return Err(BErr(format!("worker {name} is not a window worker (backend {})", meta["backend"].as_str().unwrap_or("?"))));
         }
@@ -586,6 +599,9 @@ impl Inner {
         let meta = load_meta(&d)?;
         self.check_owner(ctx, a, name, &meta)?;
         let keys = list(a, "keys");
+        if is_cloud(&meta) {
+            return Err(BErr(format!("worker {name} is a cloud worker: it takes no keys, only messages (worker_send)")));
+        }
         if meta["backend"] != "tui" {
             return Err(BErr(format!("worker {name} is not a window worker (backend {})", meta["backend"].as_str().unwrap_or("?"))));
         }
@@ -618,7 +634,7 @@ impl Inner {
 
     // -- worker_start --------------------------------------------------------------------------------------------------------
     /// What `focus.py own --worker cli_<sid> --name N` does: the Stop hook reports the session as `cli_<sid>`.
-    fn register(&self, ctx: &CallCtx, o: &mut Out, sid: &str, name: &str) -> R<()> {
+    pub(crate) fn register(&self, ctx: &CallCtx, o: &mut Out, sid: &str, name: &str) -> R<()> {
         let worker = format!("cli_{sid}");
         match self.notes.own(ctx, &worker, Some(name), false) {
             Ok(lines) => {
@@ -704,7 +720,7 @@ impl Inner {
     #[allow(clippy::too_many_arguments)]
     fn start_locked(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, old: &Value, brief: &str, focus: &str, cwd: &str) -> R<()> {
         if d.is_dir() {
-            let (state, _) = if old["backend"] == "tui" { self.state_and_busy(old) } else { ("gone", false) };
+            let (state, _) = if in_window(old) { self.state_and_busy(old) } else { ("gone", false) };
             if state == "alive" || state == "dialog" {
                 return Err(BErr(format!(
                     "worker {name} is running (pane {}): send to it, or stop it first",
@@ -715,6 +731,9 @@ impl Inner {
                 self.kill_pane(old);
             }
             std::fs::remove_dir_all(d).map_err(|e| BErr(format!("cannot remove {}: {e}", d.display())))?;
+        }
+        if flag(a, "cloud") {
+            return self.start_cloud(ctx, a, o, name, d, brief, focus, cwd);
         }
         let sid = uuid4();
         let account = self.account(ctx);
@@ -767,13 +786,16 @@ impl Inner {
     /// focus that cannot be told is a notice, not a refusal.
     pub(crate) fn resume(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, focus: &str, restoring: bool) -> R<()> {
         let meta = load_meta(d)?;
-        if meta["backend"] != "tui" {
+        if !in_window(&meta) {
             return Err(BErr(format!("worker {name} is not a window worker (backend {})", meta["backend"].as_str().unwrap_or("headless"))));
         }
         let brief = match sarg(a, "brief") {
             Some(b) if !b.trim().is_empty() => crate::worker_text::with_rules(&self.brief(b)?, &self.notes.rules(ctx)),
             _ => String::new(),
         };
+        if is_cloud(&meta) {
+            return self.resume_cloud(ctx, o, name, d, &meta, focus, &brief, restoring);
+        }
         let (state, _) = self.state_and_busy(&meta);
         if state == "alive" || state == "dialog" {
             return Err(BErr(format!("worker {name} is running (pane {}): send to it", meta["pane"])));
@@ -849,6 +871,9 @@ impl Inner {
         if let Err(e) = self.record_ended(ctx, &meta, name, &summary, how, status) {
             o.out(&["NOTICE", &format!("worker {name}: its summary is not kept for the board: {}", e.0)]);
         }
+        if is_cloud(&meta) && !truthy(&meta["stopped"]) {
+            self.leave_cloud(ctx, o, name, &d, &meta);
+        }
         self.kill_pane(&meta);
         update_meta(&d, &[("stopped", json!(true))])?;
         o.out(&["WORKER_STOPPED", name, sid]);
@@ -874,7 +899,7 @@ impl Inner {
     }
 
     /// A worker that runs again is no ended one any more.
-    fn forget_ended(&self, ctx: &CallCtx, meta: &Value, name: &str) {
+    pub(crate) fn forget_ended(&self, ctx: &CallCtx, meta: &Value, name: &str) {
         if let Ok(fid) = self.done_focus(ctx, meta) {
             if crate::done::forget(&self.root(), &fid, name).unwrap_or(false) {
                 self.nudge();
@@ -991,7 +1016,7 @@ impl Inner {
         for n in names {
             let Ok(d) = self.dir(&n) else { continue };
             let Ok(Some(meta)) = load_json(&meta_path(&d)) else { continue };
-            if meta["backend"] != "tui" {
+            if !in_window(&meta) {
                 continue;
             }
             let (state, busy) = self.state_and_busy(&meta);
@@ -1006,9 +1031,13 @@ impl Inner {
             };
             let sid = meta["session_id"].as_str().filter(|s| !s.is_empty()).unwrap_or("-");
             out.out(&[
-                "CLI_WORKER", &n, state, "tui", &meta["pane"].as_u64().map_or("-".to_string(), |p| p.to_string()),
+                "CLI_WORKER", &n, state, meta["backend"].as_str().unwrap_or("tui"), &meta["pane"].as_u64().map_or("-".to_string(), |p| p.to_string()),
                 meta["cwd"].as_str().unwrap_or("-"), sid, &format!("busy={}", if busy { "yes" } else { "no" }), &format!("last={last}s"), &format!("acct={acct}"),
             ]);
+            if is_cloud(&meta) {
+                let problem = self.dir(&n).map(|d| crate::cloud::State::load(&d).problem).unwrap_or_default();
+                out.out(&["CLOUD", &n, meta["url"].as_str().unwrap_or("-"), &problem]);
+            }
             if state == "dead" || state == "gone" {
                 out.out(&["PANE_GONE", &n, state]);
             } else if state == "dialog" {
@@ -1042,7 +1071,7 @@ impl Inner {
         let Ok(rd) = std::fs::read_dir(self.root().join("workers")) else { return };
         for e in rd.filter_map(|e| e.ok()) {
             let Ok(Some(meta)) = load_json(&meta_path(&e.path())) else { continue };
-            if meta["backend"] == "tui" && meta["pane"].as_u64() == Some(pane as u64) && truthy(&meta["job"]) && !truthy(&meta["stopped"]) && !truthy(&meta["job_done"]) {
+            if in_window(&meta) && meta["pane"].as_u64() == Some(pane as u64) && truthy(&meta["job"]) && !truthy(&meta["stopped"]) && !truthy(&meta["job_done"]) {
                 let (me, name) = (self.clone(), e.file_name().to_string_lossy().into_owned());
                 std::thread::spawn(move || me.finish_job(&name));
                 return;

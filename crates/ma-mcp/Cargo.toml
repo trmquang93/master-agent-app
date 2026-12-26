@@ -13,3 +13,6 @@ categories.workspace = true
 ma-core = { version = "0.12.1", path = "../ma-core" }
 ma-proto = { version = "0.12.1", path = "../ma-proto" }
 serde_json = "1.0.157"
+
+[dev-dependencies]
+tempfile = "3.27.0"

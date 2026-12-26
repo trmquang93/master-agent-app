@@ -1,5 +1,6 @@
 //! What a window restart needs from the worker side: a snapshot of the workers in pane order (before the panes end), one worker
 //! brought back under its own session id (after), and the one fixed message that continues a turn the restart cut.
+use crate::cloud_tools::{in_window, is_cloud};
 use crate::worker::{Inner, Out};
 use crate::worker_files::*;
 use crate::worker_tools::truthy;
@@ -30,7 +31,7 @@ pub struct WorkerSnap {
     pub account: Option<String>,
     /// the paths it claimed (the notes keep them: this is a copy for whoever reads the saved state)
     pub claim: Vec<String>,
-    /// "tui" (a window worker): the only kind that is saved
+    /// "tui" (a window worker) or "cloud" (the view of a cloud session): the kinds that are saved
     pub backend: String,
     /// the focus that owns it
     pub focus: String,
@@ -85,7 +86,7 @@ impl Inner {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let meta = load_json(&meta_path(&self.dir(&name).ok()?)).ok()??;
                 let (state, busy) = self.state_and_busy(&meta);
-                if meta["backend"] != "tui" || !matches!(state, "alive" | "dialog" | "dead") {
+                if !in_window(&meta) || !matches!(state, "alive" | "dialog" | "dead") {
                     return None;
                 }
                 let info = self.pane_info(&meta).unwrap_or(Value::Null);
@@ -99,7 +100,8 @@ impl Inner {
                     sid: meta["session_id"].as_str().unwrap_or("").to_string(),
                     pane: meta["pane"].as_u64().unwrap_or(0) as u32,
                     state: state.to_string(),
-                    cut: if busy { cut_turn(self.transcript(&meta).as_deref()) } else { None },
+                    // a cloud turn is not cut by a restart: it runs on there
+                    cut: if busy && !is_cloud(&meta) { cut_turn(self.transcript(&meta).as_deref()) } else { None },
                     dialog: (state == "dialog").then(|| info["ui"].as_str().unwrap_or("dialog").to_string()),
                     held: truthy(&meta["buffered"]),
                     draft: info["draft"] == json!(true),

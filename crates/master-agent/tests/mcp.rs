@@ -332,6 +332,8 @@ fn the_claude_shim_adds_the_flags_once_and_keeps_the_users_own() {
             .arg(&real)
             .args(args)
             .env("MASTER_AGENT_SETTINGS", hooks)
+            // not the folder of a window that runs on this machine: its cloud reader mod would be added too
+            .env("MASTER_AGENT_DIR", &dir)
             .env("ARGS_OUT", &out)
             .status()
             .unwrap();
@@ -372,7 +374,8 @@ fn spawn_master_with_dash_dash_claude_adds_the_flags() {
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     let d = Daemon::start("spawn-master", &["claude", "--model", "haiku"], &[("PATH", &path), ("ARGS_OUT", out.to_str().unwrap())]);
     let a: Vec<String> = wait_for("claude args", 10, || std::fs::read_to_string(&out).ok().map(|t| t.lines().map(str::to_string).collect()));
-    assert!(a[0].starts_with("--mcp-config={"), "{a:?}");
+    assert!(a[0].starts_with("--plugin-dir=") && a[0].ends_with("/cloud-reader"), "the master reads the logs of cloud workers: {a:?}");
+    assert!(a[1].starts_with("--mcp-config={"), "{a:?}");
     assert_eq!(a.iter().filter(|x| *x == "--settings").count(), 1, "{a:?}");
     assert_eq!(&a[a.len() - 2..], ["--model", "haiku"]);
     assert!(a.iter().any(|x| x.contains("mcp__master__*") && x.contains("hook Stop")), "{a:?}");

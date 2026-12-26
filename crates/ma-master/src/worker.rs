@@ -68,6 +68,10 @@ pub struct WorkerCfg {
     pub home: Option<PathBuf>,
     /// the master-agent binary: when set, a worker's claude gets the `master` MCP server (ask_master, report) and its allow rule
     pub mcp_exe: Option<PathBuf>,
+    /// the command of a cloud worker's pane, its folder added; None: `master-agent cloud-view` (what the hooks run)
+    pub viewer: Option<Vec<String>>,
+    /// how long `claude --cloud` has to print the session it made
+    pub cloud_wait: Duration,
 }
 
 impl Default for WorkerCfg {
@@ -82,6 +86,8 @@ impl Default for WorkerCfg {
             claude: None,
             home: None,
             mcp_exe: None,
+            viewer: None,
+            cloud_wait: Duration::from_secs(120),
         }
     }
 }

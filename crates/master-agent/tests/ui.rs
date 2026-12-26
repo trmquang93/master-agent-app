@@ -5098,6 +5098,23 @@ fn focus_name_is(i: &Value, panes: &[(String, u64)], want: &str) -> bool {
     panes.iter().any(|p| p.0 == want && Some(p.1) == i["focus"].as_u64())
 }
 
+/// A cloud worker's turn runs on claude.ai: a restart cuts nothing of it, so it is not listed as busy and there is nothing to wait for.
+#[test]
+fn ui_restart_box_does_not_wait_for_a_busy_cloud_pane() {
+    let mut o = restorable("rcloud", 160, 40, &[]);
+    o.wait_for("○ master");
+    let mut c = o.ctl();
+    wait_master_sid(&mut c);
+    let p = c.worker("cl", "idle", &[]);
+    let r = c.call(json!({"op": "hook", "pane": p, "event": "CloudState", "payload": {"task": "far away", "busy": true}}));
+    assert_eq!(r["ok"], true, "{r}");
+    o.wait("cloud pane busy", |t| t.contains("● cl"));
+    o.send(PREFIX);
+    o.send(b"R");
+    let t = o.wait_for("restart?");
+    assert!(!t.contains("Busy: cl") && !t.contains("wait for the busy ones"), "{t}");
+}
+
 /// Pass: with a busy worker, the box offers w; nothing new is sent while it waits (tools say so); the restart happens by itself when the last
 /// turn ends; Esc cancels the wait and lifts the hold; the cap (10 min, here 3 s) gives up with a word.
 #[test]

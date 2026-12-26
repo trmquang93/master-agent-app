@@ -210,6 +210,8 @@ struct Info {
     stopped: bool,
     /// the input box holds text the user typed
     draft: bool,
+    /// a cloud worker's pane: a restart cuts nothing of its turn
+    cloud: bool,
     /// the dashboard's card data (`board::Worker`): time since the pane wrote, time since it ended, the dialog question
     quiet_ms: u64,
     ended_ms: Option<u64>,
@@ -1067,8 +1069,9 @@ impl App {
         self.mode = Mode::Restart;
     }
 
+    /// Panes a restart would cut mid-turn.
     fn busy_names(&self) -> Vec<String> {
-        self.all().iter().filter_map(|id| self.info.get(id)).filter(|i| i.ui == "busy").map(|i| i.name.clone()).collect()
+        self.all().iter().filter_map(|id| self.info.get(id)).filter(|i| i.ui == "busy" && !i.cloud).map(|i| i.name.clone()).collect()
     }
 
     fn draft_names(&self) -> Vec<String> {
@@ -1116,6 +1119,7 @@ impl App {
                     exit_status: s["exit_status"].as_i64(),
                     stopped: s["stopped"].as_bool().unwrap_or(false),
                     draft: s["draft"] == serde_json::json!(true),
+                    cloud: s["cloud"] == serde_json::json!(true),
                     quiet_ms: s["signals"]["quiet_ms"].as_u64().unwrap_or(0),
                     ended_ms: s["ended_ms"].as_u64(),
                     dialog_title: s["dialog_title"].as_str().unwrap_or("").to_string(),
@@ -1676,7 +1680,7 @@ impl App {
 
     /// "Busy: ana, bob (their turn is cut)." when a pane is in the middle of a turn
     fn busy_line(&self) -> Option<String> {
-        let busy: Vec<String> = self.all().iter().filter_map(|id| self.info.get(id)).filter(|i| i.ui == "busy").map(|i| i.name.clone()).collect();
+        let busy = self.busy_names();
         (!busy.is_empty()).then(|| format!("Busy: {} (their turn is cut).", busy.join(", ")))
     }
 

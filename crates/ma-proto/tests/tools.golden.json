@@ -42,10 +42,14 @@
       "name": "master_status"
     },
     {
-      "description": "Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message.",
+      "description": "Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "branch": {
+            "description": "with cloud: the pushed branch it starts from (default: cwd's current branch)",
+            "type": "string"
+          },
           "brief": {
             "description": "what the worker must do, self-contained",
             "type": "string"
@@ -56,6 +60,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "cloud": {
+            "description": "run it in a cloud session, from a clean clone of the pushed branch of cwd's GitHub origin",
+            "type": "boolean"
           },
           "cwd": {
             "description": "absolute folder the worker runs in",

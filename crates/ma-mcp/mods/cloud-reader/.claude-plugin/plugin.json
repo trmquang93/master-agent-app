@@ -1,0 +1,5 @@
+{
+  "name": "master-agent-cloud-reader",
+  "version": "1.0.0",
+  "description": "Reads the logs of master-agent's cloud workers through the built-in RemoteTrigger tool, with no model turn."
+}

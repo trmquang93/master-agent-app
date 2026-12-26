@@ -1,3 +1,4 @@
+mod cloud_view;
 mod commands;
 mod handoff;
 mod home;
@@ -118,6 +119,9 @@ enum Cmd {
     },
     /// Run by claude's hooks: forward the event (stdin JSON) to the pane's master-agent; never fails
     Hook { event: String },
+    /// The pane of a cloud worker: shows its claude.ai session from what the reader mod writes
+    #[command(hide = true)]
+    CloudView { dir: PathBuf },
     /// Run by the master's claude as a background hook (asyncRewake): waits for the window's events, then prints them and exits 2, which wakes claude
     #[command(hide = true)]
     WaitEvents,
@@ -238,12 +242,16 @@ fn serve(sock: Option<PathBuf>, state_file: Option<PathBuf>) -> Result<()> {
 /// Forwards the event to the pane's window. Never fails and prints nothing, unless the window's tool layer answers with a reply
 /// (ma_proto::tool::HookReply): then its stdout / stderr are printed and its exit code is ours (2 = claude blocks the action).
 fn hook(event: String) -> i32 {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw).ok();
+    send_hook(&event, serde_json::from_str(&raw).unwrap_or(Value::Null))
+}
+
+/// One hook of this pane to its window; also what the pane of a cloud worker tells the window with.
+pub(crate) fn send_hook(event: &str, payload: Value) -> i32 {
     (|| -> Result<i32> {
         let sock = std::env::var("MASTER_AGENT_SOCK")?;
         let pane: u32 = std::env::var("MASTER_AGENT_PANE")?.parse()?;
-        let mut raw = String::new();
-        std::io::stdin().read_to_string(&mut raw).ok();
-        let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
         // the socket may be absent for a moment (its daemon between two lives of it): wait for it, inside the 2 s the hook has in all
         let began = std::time::Instant::now();
         let mut line = String::new();
@@ -420,6 +428,7 @@ fn main() -> Result<()> {
         Some(Cmd::Adopt { fd }) => handoff::adopt_cmd(fd),
         Some(Cmd::Attach { prefix, master_pct, claude }) => attach_cmd(prefix, master_pct, claude, cli.no_auto_update),
         Some(Cmd::Hook { event }) => std::process::exit(hook(event)),
+        Some(Cmd::CloudView { dir }) => std::process::exit(cloud_view::run(&dir)),
         Some(Cmd::WaitEvents) => std::process::exit(wait_events()),
         Some(Cmd::Update { check, rollback, args }) => std::process::exit(update::run(cli.no_auto_update, check, rollback, &args)),
         Some(Cmd::Home { out }) => home_cmd(out),
@@ -535,7 +544,11 @@ exec "$real" "$@"
 fn claude_shim(real: &str, args: &[String]) -> ! {
     let hooks = std::env::var("MASTER_AGENT_SETTINGS").ok().filter(|s| !s.is_empty());
     let args = match std::env::current_exe() {
-        Ok(exe) => ma_guard::finish_args(ma_mcp::inject::inject_args(args, hooks.as_deref(), &exe)),
+        Ok(exe) => {
+            let args = ma_guard::finish_args(ma_mcp::inject::inject_args(args, hooks.as_deref(), &exe));
+            // the master only: it is what reads the logs of cloud workers
+            if hooks.is_some() { ma_mcp::inject::add_cloud_reader(args, &cloud_reader_dir()) } else { args }
+        }
         Err(_) => args.to_vec(),
     };
     let e = std::os::unix::process::CommandExt::exec(
@@ -544,6 +557,10 @@ fn claude_shim(real: &str, args: &[String]) -> ! {
     );
     eprintln!("claude: cannot start {real}: {e}");
     std::process::exit(127)
+}
+
+fn cloud_reader_dir() -> PathBuf {
+    server::socket_dir().join("cloud-reader")
 }
 
 /// Spawn the master pane: `-- <cmd>` as given, or the prompt that asks for the claude command. Returns the pane id and the shim dir (to remove at the end).
@@ -555,11 +572,16 @@ fn spawn_master(m: &std::sync::Arc<Manager>, token: &str, claude: &[String], siz
     } else {
         claude.to_vec()
     };
+    // without it cloud workers still run; their panes say that the result cannot be read here
+    if let Err(e) = ma_mcp::inject::write_cloud_reader(&cloud_reader_dir()) {
+        eprintln!("cloud reader mod not written: {e}");
+    }
     // hooks tell the window exactly when the master works / waits (and give the transcript overlay its file)
     let is_claude = std::path::Path::new(&argv[0]).file_name().map_or(false, |n| n == "claude");
     if is_claude {
         // the window's hooks, the master MCP server and its allow rule, merged into the user's own --settings / --mcp-config
         let rest = ma_guard::finish_args(ma_mcp::inject::inject_args(&argv[1..], Some(&m.master_hook_settings()), &m.cfg.exe));
+        let rest = ma_mcp::inject::add_cloud_reader(rest, &cloud_reader_dir());
         argv.truncate(1);
         argv.extend(rest);
     }
