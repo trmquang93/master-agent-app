@@ -262,6 +262,8 @@ enum Pending {
     Send(Key),
     /// one picture a feed left for later; `open`: a tap on its link waits to show it
     Pic { key: Key, id: String, open: bool },
+    /// the picture on the full screen with the source's pixels; `light`: the copy the viewer shows until then
+    Full { key: Key, id: String, light: String },
     Answer(Key),
     Keys,
     Ticket,
@@ -408,6 +410,8 @@ pub struct Phone {
     /// the pictures of the chats the canvas holds, by name, with their size in pixels ((0, 0): one that cannot be drawn)
     pub pictures: std::collections::HashMap<String, (u32, u32)>,
     pub viewer: Option<pictures::Viewer>,
+    /// the one full picture kept, the last looked at
+    pub full: Option<pictures::Full>,
     screen_size: std::cell::Cell<(f32, f32)>,
     pub expanded: HashSet<String>,
     /// something was opened since the chat was last drawn
@@ -511,6 +515,7 @@ impl App for Phone {
             photos: Vec::new(),
             pictures: Default::default(),
             viewer: None,
+            full: None,
             screen_size: Default::default(),
             expanded: HashSet::new(),
             opened: Cell::new(false),
@@ -1061,6 +1066,44 @@ impl Phone {
         self.request(&mac, req, Pending::Pic { key, id, open }, cx);
     }
 
+    /// The viewer opened on the chat's light copy of picture `name`: the one with the source's pixels is shown in its place, from here or from
+    /// the Mac. The light copy stays on screen until it arrives, and for good with a Mac that cannot send it.
+    fn ask_full(&mut self, name: &str, cx: &mut Cx) {
+        let Some(key) = self.open_chat().cloned() else { return };
+        let found = self.chats.get(&key).and_then(|c| {
+            c.items.iter().find_map(|e| pictures::listed(e).into_iter().find(|p| p.name.as_deref() == Some(name)).map(|p| ((e.o, e.i), p.id.to_string())))
+        });
+        let Some(((o, i), id)) = found.filter(|(_, id)| !id.is_empty()) else { return };
+        if let Some(full) = self.full.as_ref().filter(|f| f.key == key && f.id == id) {
+            if let Some(v) = self.viewer.as_mut() {
+                v.name = full.name.clone();
+            }
+            return;
+        }
+        let asked = self.pending.values().any(|(_, p)| matches!(p, Pending::Full { key: k, id: x, .. } if *k == key && *x == id));
+        if asked || !self.mac(&key.mac).is_some_and(|m| m.net == Net::Online) {
+            return;
+        }
+        let (mac, req) = (key.mac.clone(), json!({"op": "pic", "master": key.master, "pane": key.pane, "o": o, "i": i, "pic": id, "full": true}));
+        self.request(&mac, req, Pending::Full { key, id, light: name.to_string() }, cx);
+    }
+
+    /// The full picture arrived: it takes the place of the one kept before, and of the light copy if the viewer still shows that.
+    fn keep_full(&mut self, key: Key, id: String, light: &str, d: &str, cx: &mut Cx) {
+        let name = format!("full:{}.{id}", key.pane);
+        let Some(size) = pictures::png_of(d).and_then(|png| cx.put_image(name.clone(), png)) else { return };
+        if let Some(old) = self.full.replace(pictures::Full { key, id, name: name.clone() }).filter(|old| old.name != name) {
+            cx.remove_image(old.name.clone());
+            self.pictures.remove(&old.name);
+        }
+        self.pictures.insert(name.clone(), size);
+        let screen = self.screen_size.get();
+        if let Some(v) = self.viewer.as_mut().filter(|v| v.name == light) {
+            v.name = name;
+            v.hold(size, screen);
+        }
+    }
+
     /// The name the canvas draws picture `id` of a chat by, once it is here.
     fn picture_named(&self, key: &Key, id: &str) -> Option<String> {
         self.chats.get(key)?.items.iter().find_map(|e| pictures::listed(e).into_iter().find(|p| p.id == id)?.name)
@@ -1116,7 +1159,8 @@ impl Phone {
             Action::ViewPic(name) => {
                 if self.pictures.get(&name).is_some_and(|s| s.0 > 0) {
                     cx.dismiss_keyboard();
-                    self.viewer = Some(pictures::Viewer::new(name));
+                    self.viewer = Some(pictures::Viewer::new(name.clone()));
+                    self.ask_full(&name, cx);
                 }
             }
             Action::ZoomPic => {
@@ -1567,7 +1611,11 @@ impl Phone {
     fn sync_pictures(&mut self, cx: &mut Cx) {
         let wanted: std::collections::HashMap<String, &str> = self.chats.values().flat_map(|c| &c.items).flat_map(pictures::of).collect();
         let new: Vec<(String, Option<Vec<u8>>)> = wanted.iter().filter(|(n, _)| !self.pictures.contains_key(*n)).map(|(n, d)| (n.clone(), pictures::png_of(d))).collect();
-        let gone: Vec<String> = self.pictures.keys().filter(|n| !wanted.contains_key(*n)).cloned().collect();
+        // the full picture stays while its chat still lists it
+        let listed = |f: &pictures::Full| self.chats.get(&f.key).is_some_and(|c| c.items.iter().any(|e| pictures::listed(e).iter().any(|p| p.id == f.id)));
+        self.full = self.full.take().filter(listed);
+        let full = self.full.as_ref().map(|f| &f.name);
+        let gone: Vec<String> = self.pictures.keys().filter(|n| !wanted.contains_key(*n) && full != Some(*n)).cloned().collect();
         for (name, png) in new {
             let size = png.and_then(|png| cx.put_image(name.clone(), png)).unwrap_or((0, 0));
             self.pictures.insert(name, size);
@@ -2490,6 +2538,12 @@ impl Phone {
                         _ => msg["error"].as_str().unwrap_or("The model was not changed."),
                     };
                     self.say(why, cx);
+                }
+            }
+            Pending::Full { key, id, light } => {
+                if let Some(d) = msg["pic"]["d"].as_str().filter(|_| ok) {
+                    self.keep_full(key, id, &light, d, cx);
+                    cx.animate(50.0);
                 }
             }
             Pending::Pic { key, id, open } => {

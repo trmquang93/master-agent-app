@@ -17,6 +17,8 @@ const TAIL_CHARS: usize = 100_000;
 const LOOK_BYTES: u64 = 64 << 20;
 const DELTA_ITEMS: usize = 200;
 const ANSWER_CHARS: usize = 4000;
+/// The end of a turn's reply that was cut: the hub reads there what the master needs from the person (hub/summary.rs).
+const TAIL_OF_ANSWER: usize = 2000;
 const RESULT_CHARS: usize = 600;
 const RESULT_LINES: usize = 8;
 const COMMAND_NAME_CHARS: usize = 40;
@@ -534,8 +536,12 @@ pub fn items_of_with(offset: u64, record: &Value, mut pics: Option<&mut Pics>) -
                         out.push(json!({"k": "note", "text": cut(t, 240).0, "err": true}));
                         continue;
                     }
+                    let tail = (end && t.chars().count() > ANSWER_CHARS).then(|| t.chars().skip(t.chars().count() - TAIL_OF_ANSWER).collect::<String>());
                     let (text, cut) = cut(t, ANSWER_CHARS);
                     let mut v = json!({"k": if kind == "user" { "user" } else { "assistant" }, "text": text});
+                    if let Some(tail) = tail {
+                        v["tail"] = tail.into();
+                    }
                     if let Some(from) = &peer {
                         v["from"] = from.clone().into();
                     }
@@ -1121,6 +1127,15 @@ mod tests {
         let f = read(&p, None).unwrap();
         let chars: usize = f.items.iter().map(diff_chars).sum();
         assert!(chars <= TAIL_CHARS + DIFF_CHARS + DIFF_ROWS * 8 && f.items.len() < 12 && f.more, "{} items, {chars} chars", f.items.len());
+    }
+
+    #[test]
+    fn a_turns_cut_reply_keeps_its_end_for_the_notification() {
+        let said = |end: &str, text: &str| items_of(0, &json!({"type": "assistant", "message": {"stop_reason": end, "content": [{"type": "text", "text": text}]}}));
+        let long = format!("{}Need from you: approve", "word ".repeat(ANSWER_CHARS / 5));
+        let item = &said("end_turn", &long)[0];
+        assert!(item["cut"] == true && item["tail"].as_str().is_some_and(|t| t.ends_with("Need from you: approve") && t.chars().count() == TAIL_OF_ANSWER), "{item}");
+        assert!(said("tool_use", &long)[0]["tail"].is_null() && said("end_turn", "short")[0]["tail"].is_null());
     }
 
     #[test]

@@ -6,8 +6,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - Phone app: a notification each time a master's turn ends and it waits for you ("<window> finished"). A tap opens that chat at the newest reply; it stays until the chat is read. Sealed like every notification. Turn its sound off with **The master calls or stops** in Settings. Needs the hub and the app of the same change; open windows need no restart.
+- The notification of a finished turn says what the master reported and, when its reply has such a part, what it needs from you, as plain words (at most 300 characters, secrets redacted, sealed like the rest). Needs the new hub; the app before it shows the words after "The master stopped: read its reply ·", the new one alone. Open windows need no restart, except for the end of a reply over 4000 characters.
+
+### Fixed
+- A worker (a `job` too) that sends its report and then ends its turn with a few closing words wakes the master once, for the report. A turn with no report, or with more work after it, is still told. Needs a window restart.
+- Phone app: a picture opened full screen was blurry, above all a screenshot with small text: the Mac sent a copy at most 1024 px long (1600 for a file an answer names). The chat still loads that light copy; opening it now loads the picture at its own size (lossless when that is under 1 MB). Needs the hub and the app of the same change.
+- Only what you typed in the master's pane counts as your words (`user_quote`: rules, take-overs, `force`, dialog answers). Claude Code's own prompts there (a scheduled job or `/loop` wakeup, the continuation after a usage limit, a task's notification, another session's message) counted too. Needs a window restart.
+- Only what you typed in a worker's pane reaches the master as your message. Claude Code's own prompts there (a background task's notification, a scheduled job, the continuation after a usage limit, another session's message) no longer do. Needs a window restart.
 
 ### Changed
+- The master is told to run one task per worker: a brief with one task and goal, `worker_stop` when done, a new worker for new work (manual, `worker_start`, `worker_send`). Nothing is refused.
+- `master_status` shows stopped workers as one `STOPPED_WORKERS` line (count and the five latest names) instead of one line each. Live, dead and gone workers are listed as before; `resume` by name still works.
 - Phone app: a code edit is folded in with the other calls around it (one row, with the lines added and removed) and shows its whole change only when you open it. While an open group is scrolled, its title stays at the top, and a tap there closes it.
 
 ## [0.12.1] - 2026-12-25

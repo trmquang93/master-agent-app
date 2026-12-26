@@ -29,7 +29,8 @@ final class NotificationService: UNNotificationServiceExtension {
         content.title = "\(window) needs you"
         if note["stop"] as? Bool == true {
             content.title = "\(window) finished"
-            content.body = "The master stopped: read its reply · \(macName)"
+            // `said`: the Mac put what the master reported where its name goes, which an app without this line shows too
+            content.body = note["said"] as? Bool == true ? macName : "The master stopped: read its reply · \(macName)"
         } else if let worker = note["worker"] as? String, !worker.isEmpty, !isMaster {
             content.body = "\(worker) is waiting for an answer · \(macName)"
         } else {

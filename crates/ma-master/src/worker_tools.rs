@@ -5,7 +5,7 @@ use crate::worker::{Inner, Out};
 use crate::worker_files::*;
 use crate::worker_redact::redact;
 use crate::worker_text::{clean_text, guard_text, one_line, py_strip};
-use crate::worker_transcript::{last_finished_turn, new_records, render, report_lines, turn_end};
+use crate::worker_transcript::{ends_on_report, last_finished_turn, new_records, render, report_lines, turn_end};
 use ma_core::pane::ApiErr;
 use ma_proto::tool::CallCtx;
 use ma_proto::{code, SpawnReq};
@@ -980,6 +980,7 @@ impl Inner {
         o.finish(None).text
     }
 
+    /// Without `only`, the stopped workers (nothing to do about them) are one `STOPPED_WORKERS` line with the latest names.
     pub fn status_lines(&self, only: Option<&str>) -> Vec<String> {
         let root = self.root().join("workers");
         let mut names: Vec<String> = match only {
@@ -988,6 +989,7 @@ impl Inner {
         };
         names.sort();
         let mut out = Out::new(self.cfg.words);
+        let mut stopped = vec![];
         for n in names {
             let Ok(d) = self.dir(&n) else { continue };
             let Ok(Some(meta)) = load_json(&meta_path(&d)) else { continue };
@@ -995,6 +997,11 @@ impl Inner {
                 continue;
             }
             let (state, busy) = self.state_and_busy(&meta);
+            if state == "stopped" && only.is_none() {
+                // meta.json was last written when the worker stopped
+                stopped.push((std::fs::metadata(meta_path(&d)).and_then(|m| m.modified()).ok(), n));
+                continue;
+            }
             let age = file_age(self.transcript(&meta).as_deref());
             let last = if age < 1e8 { age as i64 } else { age_seconds(meta["started"].as_str()).min(1e9) as i64 };
             let acct = match meta.get("account") {
@@ -1015,6 +1022,11 @@ impl Inner {
                 let ui = self.pane_info(&meta).and_then(|i| i["ui"].as_str().map(String::from));
                 self.needs_dialog(&mut out, &n, ui.as_deref(), truthy(&meta["buffered"]));
             }
+        }
+        if !stopped.is_empty() {
+            stopped.sort_by(|a, b| b.cmp(a));
+            let recent: Vec<&str> = stopped.iter().take(5).map(|s| s.1.as_str()).collect();
+            out.out(&["STOPPED_WORKERS", &stopped.len().to_string(), &format!("recent: {}", recent.join(", "))]);
         }
         out.lines
     }
@@ -1062,7 +1074,7 @@ impl Inner {
         let Ok(d) = self.dir(name) else { return };
         let Ok(_lock) = self.worker_lock(name) else { return };
         let Ok(meta) = update_meta(&d, &[("job_done", json!(true))]) else { return };
-        self.events.job_report(name, &redact(&result.0), result.1);
+        self.events.job_report(name, &redact(&result.0), result.1, ends_on_report(self.transcript(&meta).as_deref()));
         if !truthy(&meta["job_keep"]) {
             self.events.job_closed(name, meta["session_id"].as_str().unwrap_or("-"));
         }

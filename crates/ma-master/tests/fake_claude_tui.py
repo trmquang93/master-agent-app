@@ -16,6 +16,7 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      FAKE_HOOKS=1    run the hooks of the --settings JSON argument like claude does (stdin JSON payload)
      FAKE_TRANSCRIPT the transcript (default ~/.claude/projects/fake/<session id>.jsonl, the id from --session-id/--resume):
                      a user record on every submit, an assistant end_turn record (FAKE_ANSWER) when the turn ends
+     FAKE_TOOLS      comma-separated tool names: before that record, an assistant tool_use record for each
      FAKE_ENV_DUMP   a file that gets {env, argv, cwd} at start
      FAKE_DRAFT_FILE when this file exists its content is typed into the input box (no Enter) and the file removed
      FAKE_EXIT_CODE  status of /exit (default 0)
@@ -83,6 +84,8 @@ def hook(event, **extra):
                 p.stdin.close()
             except OSError:
                 pass
+            if event == "UserPromptSubmit" and not wakes:
+                p.wait()  # claude waits for it, before it writes the prompt down
 
 
 wakes = []  # (time, text, the line it shows) of background hooks that exited 2
@@ -201,8 +204,6 @@ def submit():
     text = raw.decode("utf-8", "replace").replace("\r", "\n")
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps({"text": text, "nbytes": len(raw), "sid": SID}, ensure_ascii=False) + "\n")
-    with open(TRANSCRIPT, "a") as f:
-        f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": text}}) + "\n")
     state["text"] = text
     wakes.extend(kept)
     kept.clear()
@@ -210,6 +211,8 @@ def submit():
         hook("SessionEnd")
         sys.exit(int(os.environ.get("FAKE_EXIT_CODE", "0")))
     hook("UserPromptSubmit", prompt=text if os.environ.get("FAKE_FULL_PROMPT") else text[:50])  # the real claude gives the whole prompt
+    with open(TRANSCRIPT, "a") as f:
+        f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}) + "\n")
     state["last"] = ["❯ " + text.split("\n")[0][:80]]
     state["busy_until"] = time.time() + WORK
     state["pending_answer"] = len(text.split("\n"))
@@ -224,6 +227,9 @@ def finish_turn():
     state["last"].append("⏺ answered %d lines" % state.pop("pending_answer", 1))
     answer = os.environ.get("FAKE_ANSWER") or "answer to: " + state.get("text", "").split("\n")[0][:60]
     with open(TRANSCRIPT, "a") as f:
+        for name in filter(None, os.environ.get("FAKE_TOOLS", "").split(",")):
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use",
+                                                                 "content": [{"type": "tool_use", "name": name, "input": {}}]}}) + "\n")
         f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
                                                               "content": [{"type": "text", "text": answer}]}}) + "\n")
     hook("Stop")

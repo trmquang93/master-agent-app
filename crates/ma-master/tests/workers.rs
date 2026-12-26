@@ -257,7 +257,8 @@ fn stop_removes_the_pane_keeps_the_session_says_nothing_to_the_owner_and_resume_
     assert_eq!(out, [format!("REMOVED\tcli_{sid}\t{FOCUS}"), format!("WORKER_STOPPED\tapi\t{sid}")]);
     assert!(h.m.pane(pane).is_err());
     assert!(h.notes.workers_of(FOCUS).is_empty());
-    assert_eq!(fields(&h.layer.status_lines(None), "CLI_WORKER")[0][2], "stopped");
+    assert_eq!(fields(&h.layer.status_lines(None), "STOPPED_WORKERS")[0], ["STOPPED_WORKERS", "1", "recent: api"]);
+    assert_eq!(fields(&h.layer.status_lines(Some("api")), "CLI_WORKER")[0][2], "stopped");
     std::thread::sleep(Duration::from_millis(1500));
     assert!(h.notes.inbox().is_empty(), "a stop on purpose is no news");
     assert!(h.rec.ended.lock().unwrap().is_empty());
@@ -271,6 +272,26 @@ fn stop_removes_the_pane_keeps_the_session_says_nothing_to_the_owner_and_resume_
     let out = h.ok("worker_stop", json!({"name": "api", "keep": true}));
     assert!(out[0].starts_with("REMOVED\t") && out[1].starts_with("NOTICE\t"), "{out:?}");
     assert_eq!(h.state("api")["proc"], "alive");
+}
+
+/// Stopped workers must not fill master_status (every call pays for each line); those that may need action stay listed.
+#[test]
+fn status_collapses_stopped_workers_and_lists_the_rest() {
+    let h = H::new();
+    for n in ["s1", "s2", "s3", "s4", "s5", "s6", "live", "dead"] {
+        h.start(n, "b");
+        h.settle(n);
+    }
+    for n in ["s1", "s2", "s3", "s4", "s5", "s6"] {
+        h.ok("worker_stop", json!({"name": n, "summary": "done"}));
+    }
+    h.ok("worker_send", json!({"name": "dead", "text": "/exit", "force": true, "user_quote": "GO"}));
+    h.until("dead", || h.state("dead")["proc"] == "dead");
+    let lines = h.layer.status_lines(None);
+    let listed: Vec<_> = fields(&lines, "CLI_WORKER").into_iter().map(|f| (f[1].clone(), f[2].clone())).collect();
+    assert_eq!(listed, [("dead".to_string(), "dead".to_string()), ("live".into(), "alive".into())]);
+    assert!(lines.contains(&"PANE_GONE\tdead\tdead".to_string()), "{lines:?}");
+    assert_eq!(fields(&lines, "STOPPED_WORKERS"), [["STOPPED_WORKERS", "6", "recent: s6, s5, s4, s3, s2"]]);
 }
 
 #[test]

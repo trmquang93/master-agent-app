@@ -206,13 +206,13 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "master_status",
             roles: M,
-            description: "Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items, pending events. Read-only.",
+            description: "Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items, pending events. Stopped workers are one STOPPED_WORKERS line (count, latest names). Read-only.",
             schema: || obj(vec![], &[]),
         },
         ToolDef {
             name: "worker_start",
             roles: M,
-            description: "Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message.",
+            description: "Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task.",
             schema: || {
                 obj(
                     vec![
@@ -232,7 +232,7 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "worker_send",
             roles: M,
-            description: "Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft.",
+            description: "Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft. Only for the worker's own task: new work is a new worker_start, never a send to an old worker.",
             schema: || {
                 obj(
                     vec![

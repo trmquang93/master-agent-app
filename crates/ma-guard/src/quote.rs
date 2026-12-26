@@ -11,7 +11,10 @@
 //!   what was typed before it;
 //! * the blocks of a prompt that are not the user's typing (`<cross-session-message>`, `<side-sessions-event>`, `<ci-monitor-event>`,
 //!   `<task-notification>`, `<system-reminder>`, `<pasted_content>`, see [`strip_foreign_blocks`]): the ledger keeps what is left;
-//! * text of a worker pane, a tool result, or anything else: only the master pane's UserPromptSubmit feeds the ledger.
+//! * text of a worker pane, a tool result, or anything else: only the master pane's UserPromptSubmit feeds the ledger;
+//! * a prompt the hook reports but nobody typed (a scheduled job or wakeup, the continuation after a usage limit, a task's
+//!   notification, another session's message): the hook's payload does not tell them apart, claude's transcript does, so a submitted
+//!   prompt counts only once [`TypedCheck`] says the user typed it.
 //!
 //! Normalization (both sides): lower case, curly quotes and dashes made plain, zero-width characters dropped, whitespace runs one
 //! space. A quote must be at least [`MIN_QUOTE_CHARS`] characters, or the whole of a prompt ("yes").
@@ -30,10 +33,16 @@ pub const ENVELOPE_HEADER: &str = "[master-agent events";
 pub const KEEP_PROMPTS: usize = 20;
 const KEEP_SENT: usize = 64;
 
+/// Whether the user typed a submitted prompt. `None`: not known yet (claude writes it down after the hook), asked again later.
+pub type TypedCheck = Box<dyn FnMut() -> Option<bool> + Send>;
+
 /// Where the user's prompts of the master pane are kept. Implemented here by [`MemLedger`]; the daemon feeds it.
 pub trait PromptLedger: Send + Sync {
-    /// The `prompt` of a UserPromptSubmit hook of master pane `pane`, as claude reported it (unfiltered: the ledger filters).
+    /// A prompt of master pane `pane` that the caller knows the user typed (unfiltered: the ledger filters).
     fn record_prompt(&self, pane: u32, text: &str);
+    /// The `prompt` of a UserPromptSubmit hook, as claude reported it. The hook also carries prompts nobody typed (a scheduled job, the
+    /// continuation after a usage limit, a task's notification), so it counts only once `typed` says the user typed it.
+    fn record_submitted(&self, pane: u32, text: &str, typed: TypedCheck);
     /// Text the TUI is about to type into pane `pane` (an event envelope, a nudge). Call it BEFORE typing, so the UserPromptSubmit
     /// hook that follows is recognised.
     fn record_tui_text(&self, pane: u32, text: &str);
@@ -102,8 +111,28 @@ pub fn normalize(s: &str) -> String {
 
 #[derive(Default)]
 struct PaneLedger {
-    prompts: VecDeque<String>,
+    prompts: VecDeque<Prompt>,
     sent: VecDeque<String>,
+}
+
+struct Prompt {
+    text: String,
+    /// still to be asked whether the user typed it; None: they did
+    unsure: Option<TypedCheck>,
+}
+
+impl PaneLedger {
+    /// Ask the open checks: a prompt nobody typed is dropped.
+    fn settle(&mut self) {
+        self.prompts.retain_mut(|p| match p.unsure.as_mut().and_then(|typed| typed()) {
+            Some(true) => {
+                p.unsure = None;
+                true
+            }
+            Some(false) => false,
+            None => true,
+        });
+    }
 }
 
 /// The ledger in memory (the daemon keeps one for its lifetime: a restart forgets the prompts, so a quote needs a fresh prompt).
@@ -118,15 +147,15 @@ impl MemLedger {
     }
 }
 
-fn push_capped(q: &mut VecDeque<String>, s: String, cap: usize) {
+fn push_capped<T>(q: &mut VecDeque<T>, s: T, cap: usize) {
     if q.len() == cap {
         q.pop_front();
     }
     q.push_back(s);
 }
 
-impl PromptLedger for MemLedger {
-    fn record_prompt(&self, pane: u32, text: &str) {
+impl MemLedger {
+    fn record(&self, pane: u32, text: &str, unsure: Option<TypedCheck>) {
         // the blocks are cut from the text as reported: normalizing first would turn a near miss (another case, a zero-width character) into a closer
         let mut raw = text;
         // in the message that woke claude, the envelope first: a worker's text in it that closes a block must not put its next words outside
@@ -145,6 +174,7 @@ impl PromptLedger for MemLedger {
         }
         let mut panes = self.panes.lock().unwrap();
         let l = panes.entry(pane).or_default();
+        l.settle(); // a prompt nobody typed must not push a typed one out
         for s in &l.sent {
             if *s == p {
                 return; // exactly what the TUI typed
@@ -155,8 +185,18 @@ impl PromptLedger for MemLedger {
         }
         let p = normalize(&p);
         if !p.is_empty() {
-            push_capped(&mut l.prompts, p, KEEP_PROMPTS);
+            push_capped(&mut l.prompts, Prompt { text: p, unsure }, KEEP_PROMPTS);
         }
+    }
+}
+
+impl PromptLedger for MemLedger {
+    fn record_prompt(&self, pane: u32, text: &str) {
+        self.record(pane, text, None);
+    }
+
+    fn record_submitted(&self, pane: u32, text: &str, typed: TypedCheck) {
+        self.record(pane, text, Some(typed));
     }
 
     fn record_tui_text(&self, pane: u32, text: &str) {
@@ -169,7 +209,10 @@ impl PromptLedger for MemLedger {
     }
 
     fn user_prompts(&self, pane: u32) -> Vec<String> {
-        self.panes.lock().unwrap().get(&pane).map(|l| l.prompts.iter().cloned().collect()).unwrap_or_default()
+        let mut panes = self.panes.lock().unwrap();
+        let Some(l) = panes.get_mut(&pane) else { return vec![] };
+        l.settle();
+        l.prompts.iter().filter(|p| p.unsure.is_none()).map(|p| p.text.clone()).collect()
     }
 }
 

@@ -2,6 +2,7 @@
 //! key of that phone's pairing and handed to the relay (relay/) with the phone's ticket, so the relay, Apple and Google see a ticket, a
 //! time and a length. docs/hub/protocol.md, "Notifications".
 use super::server::{Attention, Over, Push};
+use super::summary;
 use super::wire;
 use serde_json::json;
 use std::io::Write as _;
@@ -20,6 +21,8 @@ const NAME: usize = 60;
 const QUEUE: usize = 64;
 /// More waiting questions than this do not fit a note: it then names none, and nothing is removed on its word.
 const OPEN: usize = 32;
+/// The bytes of a note before it is sealed: what the relay takes of a sealed one (3000 characters) holds 2222.
+const PLAIN: usize = 2200;
 
 struct Job {
     /// the relay's path: a silent one has its own, which an older relay refuses instead of ringing the phone
@@ -118,7 +121,8 @@ fn cut(s: &str) -> String {
     s.chars().take(NAME).collect()
 }
 
-/// What the phone reads: enough to say who needs it and to open that pane. No command, path or text of the question.
+/// What the phone reads: enough to say who needs it and to open that pane. No command, path or text of the question. Of a finished
+/// turn, also what the master reported.
 fn note(what: &Attention, at_ms: u64) -> String {
     let mut note = json!({"v": 1, "at": at_ms, "mac": {"id": what.mac_id, "name": cut(what.mac)}, "master": {"id": what.master_id, "name": cut(what.master)},
                           "pane": what.pane, "worker": cut(what.worker), "role": what.role, "ask": what.ask});
@@ -127,6 +131,19 @@ fn note(what: &Attention, at_ms: u64) -> String {
     }
     if what.stop {
         note["stop"] = true.into();
+    }
+    // `said`: what the master reported stands where the Mac's name does, so that an app from before this shows it too. It gets
+    // what room is left.
+    let mut text = what.text.to_string();
+    while !text.is_empty() {
+        let mut said = note.clone();
+        said["said"] = true.into();
+        said["mac"]["name"] = text.as_str().into();
+        let said = said.to_string();
+        if said.len() <= PLAIN {
+            return said;
+        }
+        text = summary::cut(&text, text.chars().count().saturating_sub(20));
     }
     note.to_string()
 }
@@ -177,7 +194,7 @@ mod tests {
     fn a_note_opens_with_its_phones_key_alone_and_fits_a_notification() {
         let long = "ệ".repeat(500);
         let open: Vec<String> = (0..OPEN).map(|n| format!("{}:{}", 1000 + n, "f".repeat(24))).collect();
-        let what = Attention { devices: &[], mac_id: "m", mac: &long, master_id: "w", master: &long, pane: 2, worker: &long, role: "worker", ask: "a1", stop: true, open: &open };
+        let what = Attention { devices: &[], mac_id: "m", mac: &long, master_id: "w", master: &long, pane: 2, worker: &long, role: "worker", ask: "a1", stop: true, text: &long, open: &open };
         let plain = note(&what, 7);
         let sealed = wire::seal_push(&[1; 32], &plain);
         assert!(sealed.len() <= 3000, "the relay refuses more: {}", sealed.len());
@@ -185,6 +202,19 @@ mod tests {
         assert_eq!(wire::open_push(&[2; 32], &sealed), None);
         assert_ne!(sealed, wire::seal_push(&[1; 32], &plain), "a new nonce each time");
         assert_eq!(wire::open_push(&[1; 32], "AAAA"), None);
+    }
+
+    #[test]
+    fn a_stop_says_what_was_reported_where_the_macs_name_stands() {
+        let what = Attention { devices: &[], mac_id: "m", mac: "Mini", master_id: "w", master: "alpha", pane: 2, worker: "", role: "master", ask: "stop-1", stop: true, text: "Đã xong.\nCần bạn: duyệt", open: &[] };
+        let read = |w: &Attention| serde_json::from_str::<serde_json::Value>(&note(w, 7)).unwrap();
+        let said = read(&what);
+        assert_eq!((said["mac"]["name"].as_str(), said["said"].as_bool()), (Some("Đã xong.\nCần bạn: duyệt"), Some(true)));
+        let unknown = read(&Attention { text: "", ..what });
+        assert_eq!((unknown["mac"]["name"].as_str(), unknown["said"].as_bool()), (Some("Mini"), None));
+        // the longest the summary gets is kept whole when the note is otherwise short
+        let long = "ệ".repeat(300);
+        assert_eq!(read(&Attention { text: &long, ..what })["mac"]["name"], long.as_str());
     }
 
     #[test]

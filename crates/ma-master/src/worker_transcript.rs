@@ -4,7 +4,7 @@ use crate::worker_redact::redact;
 use crate::worker_text::{one_line, py_strip, strip_control};
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const REPORT_CHARS: usize = 4000;
 
@@ -88,6 +88,62 @@ fn scan_turn<'a>(records: impl Iterator<Item = &'a Value>, end: u64) -> Option<(
         }
     }
     ended.then_some((end, text, interrupted))
+}
+
+/// Whether claude's last act was its `report` call: no tool use after it, waiting (Poll) aside. A tool called from a REPL script has a record
+/// of its own after the script's, so a report from a script and work later in the same script count too.
+pub fn ends_on_report(path: Option<&Path>) -> bool {
+    let report = format!("mcp__{}__report", ma_proto::tool::SERVER_NAME);
+    let mut last = false;
+    for (_, r) in &new_records(path, 0).0 {
+        // other record types (request logs) repeat earlier messages
+        if r["type"] != "assistant" || r["isSidechain"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        for b in r["message"]["content"].as_array().into_iter().flatten() {
+            if b["type"] == "tool_use" && b["name"] != "Poll" {
+                last = b["name"] == report.as_str();
+            }
+        }
+    }
+    last
+}
+
+/// Whether `record` is the transcript's entry for the submitted `prompt`, and if so whether the user typed it. Claude Code says who made
+/// a prompt only here (`origin`), not in the hook's payload: a task notification, a scheduled job, a usage-limit continuation and another
+/// session's message all come through UserPromptSubmit like typing. A prompt typed while claude works is a `queued_command` attachment, a
+/// slash command is recorded as its tags. None: not that prompt's record.
+pub fn typed_by_user(record: &Value, prompt: &str) -> Option<bool> {
+    if record["isSidechain"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let (content, origin) = match record["type"].as_str() {
+        Some("user") => (&record["message"]["content"], &record["origin"]),
+        Some("attachment") if record["attachment"]["type"] == "queued_command" => (&record["attachment"]["prompt"], &record["attachment"]["origin"]),
+        _ => return None,
+    };
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(bs) => bs.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => return None,
+    };
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let command = prompt.split_whitespace().next().filter(|w| w.starts_with('/'));
+    let same = words(&text) == words(prompt) || command.is_some_and(|c| text.contains(&format!("<command-name>{c}</command-name>")));
+    same.then(|| origin["kind"] == "human")
+}
+
+/// [`typed_by_user`] for a prompt just submitted: ask the returned check until its record is there (claude writes it after the hook).
+pub fn typed_check(transcript: PathBuf, prompt: String) -> ma_guard::TypedCheck {
+    let mut offset = std::fs::metadata(&transcript).map_or(0, |m| m.len());
+    Box::new(move || {
+        let (records, end) = new_records(Some(&transcript), offset);
+        let typed = records.iter().find_map(|(_, r)| typed_by_user(r, &prompt));
+        if typed.is_none() {
+            offset = end;
+        }
+        typed
+    })
 }
 
 /// A user record that starts a turn: a typed prompt, not a tool result.
@@ -268,6 +324,22 @@ mod tests {
             say("thinking", "tool_use"),
         ]);
         assert_eq!(last_finished_turn(Some(&p)), Some(("first answer".into(), false)));
+    }
+
+    #[test]
+    fn ends_on_report_until_a_tool_is_used_after_it() {
+        let used = |name: &str| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name}]}});
+        let ends = |recs: &[Value]| ends_on_report(Some(&file(recs).1));
+        let report = used("mcp__master__report");
+        assert!(ends(&[used("REPL"), report.clone(), used("Poll"), say("bye", "end_turn")]));
+        assert!(!ends(&[report.clone(), used("REPL")]), "another script");
+        assert!(!ends(&[used("REPL"), report.clone(), used("Bash")]), "work later in the report's own script");
+        assert!(ends(&[used("Bash"), report.clone(), json!({"type": "api-request-blob", "message": used("Bash")["message"]})]), "a request log repeats old calls");
+        let mut sub = used("Bash");
+        sub["isSidechain"] = json!(true);
+        assert!(ends(&[report, sub]), "a subagent's tools are not the worker's");
+        assert!(!ends(&[used("Bash"), say("bye", "end_turn")]), "never reported");
+        assert!(!ends_on_report(None));
     }
 
     #[test]

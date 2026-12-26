@@ -150,6 +150,7 @@ fn any_ledger_implementation_feeds_the_gate() {
     struct Fixed;
     impl PromptLedger for Fixed {
         fn record_prompt(&self, _: u32, _: &str) {}
+        fn record_submitted(&self, _: u32, _: &str, _: ma_guard::TypedCheck) {}
         fn record_tui_text(&self, _: u32, _: &str) {}
         fn user_prompts(&self, _: u32) -> Vec<String> {
             vec![normalize("Take over the checkout focus")]

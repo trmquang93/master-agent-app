@@ -35,6 +35,25 @@ fn noise_of(seed: u32, w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// A screenshot full of small text: lines of one-pixel strokes on white, which any resize or lossy step smears.
+fn text_of(w: u32, h: u32) -> Vec<u8> {
+    let mut x = 0x2545_f491u32;
+    let pixels: Vec<u8> = (0..w * h)
+        .flat_map(|n| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            [if (n / w) % 20 < 12 && x & 1 == 0 { 0 } else { 255 }; 3]
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut png = png::Encoder::new(&mut out, w, h);
+    png.set_color(png::ColorType::Rgb);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header().unwrap().write_image_data(&pixels).unwrap();
+    out
+}
+
 fn image_block(bytes: &[u8]) -> Value {
     use base64::Engine as _;
     json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(bytes)}})
@@ -48,9 +67,10 @@ fn transcript(cwd: &Path) -> String {
         out.push(json!({"type": "assistant", "cwd": cwd, "message": {"content": [{"type": "tool_use", "id": id, "name": "mcp__browser__screenshot", "input": {}}]}}));
         out.push(json!({"type": "user", "cwd": cwd, "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": "Screenshot taken"}, image_block(&noise(n))]}]}}));
     }
-    for (name, seed) in [("a", 10), ("b", 11), ("c", 12), ("d", 13), ("a-again", 10), ("e", 14)] {
+    for (name, seed) in [("a", 10), ("b", 11), ("c", 12), ("d", 13), ("a-again", 10)] {
         std::fs::write(cwd.join(format!("{name}.png")), noise(seed)).unwrap();
     }
+    std::fs::write(cwd.join("e.png"), text_of(1600, 3000)).unwrap();
     let say = |text: &str| json!({"type": "assistant", "cwd": cwd, "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}});
     out.push(say("Here: [a](a.png), [b](b.png), [c](c.png), [d](d.png), [again](a-again.png)."));
     out.push(json!({"type": "user", "cwd": cwd, "message": {"content": "One more"}}));
@@ -258,6 +278,18 @@ fn run(name: &str, over_relay: bool) {
     let last = *in_row(&mut app).last().expect("still the same row, scrolled");
     app.cmd(&format!("tap {} {}", last[0] + last[2] / 2.0, last[1] + last[3] / 2.0));
     assert!(app.rt.app.viewer.is_some(), "{}", app.see());
+    app.act(Action::ClosePic);
+
+    // a screenshot with small text: the chat has a light copy of it, full screen gets every pixel of the file
+    let shown = |a: &App| a.rt.app.viewer.as_ref().and_then(|v| a.rt.app.pictures.get(&v.name).copied());
+    app.act(Action::OpenLink("e.png".into()));
+    app.until("the screenshot full screen", |a| a.rt.app.viewer.is_some());
+    app.until("as sharp as the file", |a| shown(a) == Some((1600, 3000)));
+    // the chat keeps its light copy, and the full one is not asked for again
+    assert!(app.rt.app.pictures.values().any(|s| *s == (639, 1200)), "{:?}", app.rt.app.pictures.values().collect::<Vec<_>>());
+    app.act(Action::ClosePic);
+    app.act(Action::OpenLink("e.png".into()));
+    assert_eq!(shown(&app), Some((1600, 3000)), "kept from the last look");
 }
 
 #[test]

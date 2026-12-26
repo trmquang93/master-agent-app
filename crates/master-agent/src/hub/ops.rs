@@ -42,7 +42,7 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
                 return no("view_only", "this device may only view");
             }
             let (Some(o), Some(i), Some(id)) = (req["o"].as_u64(), req["i"].as_u64(), req["pic"].as_str()) else { return no("bad_request", "which picture?") };
-            match transcript().and_then(|p| remote::feed::picture(&p, o, i, id, remote::pics::Pics::only(id))) {
+            match transcript().and_then(|p| remote::feed::picture(&p, o, i, id, remote::pics::Pics::only(id).full(req["full"] == true))) {
                 Some(p) => json!({"ok": true, "pic": p}),
                 None => no("image", "that picture is not there any more"),
             }

@@ -19,6 +19,7 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      FAKE_IGNORE_INITIAL=1  a SessionStart hook's initialUserMessage starts no turn (what the real 2.1.352 does when interactive)
      FAKE_HOOKS=1    run the hooks of the --settings JSON argument like claude does (stdin JSON payload)
      FAKE_TRANSCRIPT a file that grows on every submit (the transcript)
+     FAKE_REPLY=md   the words that end a turn (needs FAKE_TRANSCRIPT; default "done")
      FAKE_EXIT_CODE  status of /exit (default 0)
      FAKE_ARGV       a file that gets the argument list (json, one line) of every start; --resume / --session-id X sets the session id
      FAKE_WINCH      a file that gets one line (rows cols) per SIGWINCH
@@ -82,6 +83,8 @@ for _flag in ("--resume", "--session-id"):  # like claude: the session id it was
 TRANSCRIPT = os.environ.get("FAKE_TRANSCRIPT") or (os.path.join(os.path.expanduser("~"), ".claude", "projects", "fake", SID + ".jsonl") if os.environ.get("FAKE_SESSIONS") else "")
 if TRANSCRIPT:
     os.makedirs(os.path.dirname(TRANSCRIPT), exist_ok=True)
+# where prompts are written down: the transcript, else (a claude always has one) a file of its own, which nothing else reads
+PROMPTS = TRANSCRIPT or (os.environ["FAKE_LOG"] + ".prompts" if os.environ.get("FAKE_HOOKS") else "")
 if os.environ.get("FAKE_ARGV"):  # one json line per start: what the window launched this claude with
     with open(os.environ["FAKE_ARGV"], "a") as _f:
         _f.write(json.dumps(sys.argv[1:]) + "\n")
@@ -207,7 +210,7 @@ def hook(event, **extra):
     first = None
     for group in HOOKS.get(event, []):
         for h in group.get("hooks", []):
-            payload = {"session_id": SID, "transcript_path": TRANSCRIPT, "cwd": os.getcwd(),
+            payload = {"session_id": SID, "transcript_path": PROMPTS if event == "UserPromptSubmit" else TRANSCRIPT, "cwd": os.getcwd(),
                        "hook_event_name": event, **extra}
             if h.get("asyncRewake"):  # in the background, like claude's
                 threading.Thread(target=background_hook, args=(event, h, payload), daemon=True).start()
@@ -225,6 +228,8 @@ def hook(event, **extra):
                 p.stdin.close()
             except OSError:
                 pass
+            if event == "UserPromptSubmit":
+                p.wait()  # claude waits for it, before it writes the prompt down
     return first
 
 
@@ -420,19 +425,22 @@ def submit(woken=None):
         entry["images"] = images
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    if TRANSCRIPT:
+    record = None
+    if PROMPTS:
         content = text
         if images:  # the path becomes a chip and the picture a block of the message, as claude records a pasted image
             shown = text
             for n, im in enumerate(images, 1):
                 shown = shown.replace(im["path"].replace(" ", "\\ "), "[Image #%d]" % n)
             content = [{"type": "text", "text": shown}] + [{"type": "image", "source": {"type": "base64", "media_type": "image/" + im.get("kind", "png")}} for im in images]
-        with open(TRANSCRIPT, "a") as f:
-            f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "len": len(raw), "message": {"role": "user", "content": content}}) + "\n")
+        record = {"type": "user", "uuid": str(uuid.uuid4()), "len": len(raw), "origin": {"kind": "task-notification" if woken else "human"}, "message": {"role": "user", "content": content}}
     if text.strip() == "/exit":
         hook("SessionEnd")
         sys.exit(int(os.environ.get("FAKE_EXIT_CODE", "0")))
     hook("UserPromptSubmit", prompt=text if woken else text[:50])
+    if record:
+        with open(PROMPTS, "a") as f:
+            f.write(json.dumps(record) + "\n")
     state["last"] = ["⏺ " + woken if woken else "❯ " + text.split("\n")[0][:80]]
     state["busy_until"] = time.time() + WORK
     state["pending_answer"] = 1 if woken else len(text.split("\n"))
@@ -464,13 +472,13 @@ def finish_turn():
     seen = [("%s %s %dB" % (im["kind"], "x".join(map(str, im["size"])) if im.get("size") else "?", im["bytes"])) for im in state.pop("pending_images", []) if "bytes" in im]
     if seen:
         state["last"].append("⏺ I see: " + "; ".join(seen))
-    if TRANSCRIPT and any(os.environ.get(k) for k in ("FAKE_SESSIONS", "FAKE_TOOLS", "FAKE_MODEL")):
+    if TRANSCRIPT and any(os.environ.get(k) for k in ("FAKE_SESSIONS", "FAKE_TOOLS", "FAKE_MODEL", "FAKE_REPLY")):
         with open(TRANSCRIPT, "a") as f:
             if os.environ.get("FAKE_TOOLS"):  # a turn as claude writes it: some words and a tool call, the tool's result, then the answer
                 tid = "toolu_" + uuid.uuid4().hex[:12]
                 f.write(answer({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "plan"}, {"type": "text", "text": "Let me look at the folder."}, {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": "ls -la src", "description": "list the sources"}}]}}))
                 f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "total 8\nmain.rs\nlib.rs\nAPI_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]}}) + "\n")
-            f.write(answer({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done" + (" (I see: " + "; ".join(seen) + ")" if seen else "")}]}}))
+            f.write(answer({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": os.environ.get("FAKE_REPLY") or "done" + (" (I see: " + "; ".join(seen) + ")" if seen else "")}]}}))
     hook("Stop")
 
 
