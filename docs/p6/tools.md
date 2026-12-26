@@ -133,7 +133,7 @@ Callable by: master.
 
 ## memory
 
-The shared plain-text notes of the project: add a line, read them, or edit (replace old by new).
+The master's plain-text notes of the project: add a line, read them, or edit (replace old by new). Rules kept here are for managing workers: workers never see them. For a rule about the project, suggest saving it in the project's CLAUDE.md (if it has one) or AGENTS.md; write that file only after the user's yes.
 
 Callable by: master.
 

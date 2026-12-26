@@ -88,6 +88,18 @@ fn instructions_carry_the_delivery_contract_and_no_workflow_rules() {
     }
 }
 
+/// Protects: the master's rules are not sent to workers, so the manual and the memory tool send a project rule to the project's own file,
+/// and only with the user's yes.
+#[test]
+fn a_project_rule_is_suggested_for_the_projects_file_never_written_unasked() {
+    let memory = def("memory").unwrap().description;
+    for text in [INSTRUCTIONS, &memory[..]] {
+        for part in ["workers", "never see", "CLAUDE.md", "AGENTS.md", "suggest", "yes"] {
+            assert!(text.contains(part), "{part:?} is missing: {text}");
+        }
+    }
+}
+
 #[test]
 fn tool_reference_is_current() {
     let got = tool_reference();

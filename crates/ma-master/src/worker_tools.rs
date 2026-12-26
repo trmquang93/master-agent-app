@@ -677,7 +677,7 @@ impl Inner {
         if cwd.is_empty() || !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
             return Err(BErr(format!("--cwd must be an absolute path of an existing folder: {cwd}")));
         }
-        let brief = crate::worker_text::with_rules(&self.brief(sarg(a, "brief").unwrap_or(""))?, &self.notes.rules(ctx));
+        let brief = self.brief(sarg(a, "brief").unwrap_or(""))?;
         let claim = list(a, "claim");
         if !claim.is_empty() {
             self.claim_for_start(ctx, o, name, &claim)?;
@@ -790,7 +790,7 @@ impl Inner {
             return Err(BErr(format!("worker {name} is not a window worker (backend {})", meta["backend"].as_str().unwrap_or("headless"))));
         }
         let brief = match sarg(a, "brief") {
-            Some(b) if !b.trim().is_empty() => crate::worker_text::with_rules(&self.brief(b)?, &self.notes.rules(ctx)),
+            Some(b) if !b.trim().is_empty() => self.brief(b)?,
             _ => String::new(),
         };
         if is_cloud(&meta) {

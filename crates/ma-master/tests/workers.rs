@@ -716,26 +716,17 @@ fn a_job_that_is_stopped_after_its_report_leaves_the_report_as_its_summary() {
     assert_eq!((r["name"].as_str(), r["summary"].as_str(), r["how"].as_str()), (Some("api"), Some("all done"), Some("stopped")), "{r}");
 }
 
-/// Protects: a worker never has to infer the master's rules: the window puts them after the brief itself, in code.
+/// Protects: the master's rules stay with the master: a brief, and a resume's brief, are typed as written, with nothing put after them.
 #[test]
-fn the_brief_carries_the_masters_rules_in_code() {
+fn a_brief_is_typed_as_written_also_when_the_master_has_rules() {
     let h = H::new();
-    h.notes.set_rules(&["2026-12-01 10:00 [web-aaaa] rule: never deploy on Friday", "keep the changelog short\n  one more line"]);
-    h.start("api", "build the thing");
-    let typed = h.typed();
-    assert_eq!(typed.len(), 1, "{typed:?}");
-    let brief = &typed[0];
-    assert!(brief.starts_with("build the thing\n\n"), "{brief}");
-    assert!(brief.contains("You cannot add or change one"), "{brief}");
-    assert!(brief.contains("\nRULE\t2026-12-01 10:00 [web-aaaa] rule: never deploy on Friday\nRULE\tkeep the changelog short\n  one more line"), "{brief}");
-    let ledger = std::fs::read_to_string(h.notes_dir().join("workers/api/sent.jsonl")).unwrap();
-    assert!(ledger.contains(&echo_hash(brief)), "what is recorded as sent is what was typed");
-}
-
-/// Protects: with no rule the brief is typed as it is.
-#[test]
-fn a_brief_without_rules_is_typed_as_it_is() {
-    let h = H::new();
+    h.notes.set_rules(&["2026-12-01 10:00 [web-aaaa] rule: never deploy on Friday"]);
     h.start("api", "build the thing");
     assert_eq!(h.typed(), ["build the thing"]);
+    let ledger = std::fs::read_to_string(h.notes_dir().join("workers/api/sent.jsonl")).unwrap();
+    assert!(ledger.contains(&echo_hash("build the thing")), "what is recorded as sent is what was typed");
+    h.ok("worker_stop", json!({"name": "api", "summary": "built"}));
+    h.ok("worker_start", json!({"name": "api", "cwd": h.repo, "brief": "welcome back", "resume": true}));
+    h.until("the resume's brief", || h.typed().len() == 2);
+    assert_eq!(h.typed()[1], "welcome back");
 }
