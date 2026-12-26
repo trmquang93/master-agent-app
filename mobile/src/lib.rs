@@ -16,6 +16,7 @@ pub mod remote;
 pub mod sample;
 pub mod store;
 mod ui;
+pub use ui::texts_laid;
 pub mod unlock;
 pub mod usage;
 pub mod wire;

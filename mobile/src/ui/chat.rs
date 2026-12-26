@@ -472,9 +472,8 @@ fn block(app: &Phone, p: &mut P, b: &Block, x: f32, y: f32, w: f32, wide: &mut S
 fn bubble(p: &mut P, text: &str, from: Option<&str>, x: f32, y: f32, w: f32) -> f32 {
     let c = p.c;
     let bw = w * 0.86;
-    // a tab is measured narrower than it is drawn
-    let lines: Vec<String> = wrap(&text.replace('\t', "    "), bw - 26.0, 16.0, false).into_iter().take(40).collect();
-    let tw = lines.iter().map(|l| measure(l, 16.0, false)).fold(0.0, f32::max) + 28.0;
+    let said = bubble_lines(text, bw - 26.0);
+    let (lines, tw) = (&said.0, said.1 + 28.0);
     let head = if from.is_some() { 18.0 } else { 0.0 };
     let bh = lines.len() as f32 * 22.4 + 18.0;
     if let Some(f) = from {
@@ -786,7 +785,10 @@ fn tools(app: &Phone, p: &mut P, run: &[(&Entry, Option<&Entry>)], x: f32, y: f3
         h += 4.0;
     }
     p.boxed(x, y, w, h, 12.0, c.surface, c.line);
-    tool_head(p, run, x, y, w, open);
+    // only words and a tap target: a measure needs neither
+    if p.draw {
+        tool_head(p, run, x, y, w, open);
+    }
     let mut at = y + HEAD;
     for (call, tall) in inner {
         p.fill(x, at, w, 1.0, 0.0, c.line);
@@ -867,7 +869,7 @@ fn plan(p: &mut P, e: &Entry, x: f32, y: f32, w: f32) -> f32 {
     let c = p.c;
     let todos = e.todos.as_array().map(Vec::as_slice).unwrap_or_default();
     // every word of a step: the plan is nowhere else on the phone
-    let tall: Vec<f32> = todos.iter().map(|t| wrap(t["text"].as_str().unwrap_or(""), w - 50.0, 14.0, t["status"] == "in_progress").len().max(1) as f32 * 19.6 + 8.4).collect();
+    let tall: Vec<f32> = todos.iter().map(|t| wrapped(t["text"].as_str().unwrap_or(""), w - 50.0, 14.0, t["status"] == "in_progress").len().max(1) as f32 * 19.6 + 8.4).collect();
     let h = 38.0 + tall.iter().sum::<f32>() + 6.0;
     let done = todos.iter().filter(|t| t["status"] == "completed").count();
     p.boxed(x, y, w, h, 12.0, c.surface, c.line);

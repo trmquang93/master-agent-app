@@ -85,7 +85,7 @@ struct ContentView: View {
                     .onChange(of: timeline.date) { sync() }
                 }
                 // Every finger goes to Rust with a stable id; Rust decides what they mean (tap, scroll, pinch).
-                .overlay { TouchSurface(handle: touchHandle) { id, phase, p in send(id, phase, p) } }
+                .overlay { TouchSurface(handle: touchHandle) { id, phase, points in send(id, phase, points) } }
                 // Native widgets (a web view, a map): their real views sit above the canvas, empty space stays the canvas's.
                 .overlay { NativeOverlay(layer: plugins.native) }
                 // The text fields are real text views: suggestions, cursor drag, selection and the edit menu are the system's.
@@ -270,8 +270,11 @@ struct ContentView: View {
         return lead > 24 ? lead : 0
     }
 
-    private func send(_ id: UInt32, _ phase: PointerPhase, _ p: CGPoint) {
-        if app.touch(id: id, phase: phase, x: Float(p.x), y: Float(p.y)) { frame += 1 }
+    /// The samples of one finger's event, oldest first.
+    private func send(_ id: UInt32, _ phase: PointerPhase, _ points: [CGPoint]) {
+        var changed = false
+        for p in points where app.touch(id: id, phase: phase, x: Float(p.x), y: Float(p.y)) { changed = true }
+        if changed { frame += 1 }
         sync()
     }
 
@@ -520,7 +523,7 @@ final class TouchHandle {
 /// the fingers mean (tap, scroll, drag, long press, pinch).
 struct TouchSurface: UIViewRepresentable {
     let handle: TouchHandle
-    var onTouch: (UInt32, PointerPhase, CGPoint) -> Void
+    var onTouch: (UInt32, PointerPhase, [CGPoint]) -> Void
 
     func makeUIView(context: Context) -> TouchView {
         let v = TouchView()
@@ -531,7 +534,7 @@ struct TouchSurface: UIViewRepresentable {
 }
 
 final class TouchView: UIView {
-    var onTouch: (UInt32, PointerPhase, CGPoint) -> Void = { _, _, _ in }
+    var onTouch: (UInt32, PointerPhase, [CGPoint]) -> Void = { _, _, _ in }
     private var ids: [ObjectIdentifier: UInt32] = [:]
     private var nextId: UInt32 = 0
 
@@ -545,7 +548,7 @@ final class TouchView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
             ids[ObjectIdentifier(t)] = nextId
-            onTouch(nextId, .down, t.location(in: self))
+            onTouch(nextId, .down, [t.location(in: self)])
             nextId &+= 1
         }
     }
@@ -554,19 +557,20 @@ final class TouchView: UIView {
         for t in touches {
             guard let id = ids[ObjectIdentifier(t)] else { continue }
             // Every sample the panel took since the last event (up to 240 Hz), so a fast stroke stays a curve.
-            for c in event?.coalescedTouches(for: t) ?? [t] { onTouch(id, .move, c.location(in: self)) }
+            // Together: the host asks Rust for its status once for them, which builds a frame.
+            onTouch(id, .move, (event?.coalescedTouches(for: t) ?? [t]).map { $0.location(in: self) })
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
-            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .up, t.location(in: self)) }
+            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .up, [t.location(in: self)]) }
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
-            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .cancel, .zero) }
+            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .cancel, [.zero]) }
         }
     }
 }
