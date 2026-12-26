@@ -1058,13 +1058,16 @@ fn blocked(app: &Phone, key: &Key) -> Option<&'static str> {
     }
 }
 
+/// The row of previews above the message box, while pictures are attached.
+const THUMB_ROW: f32 = 66.0;
+
 fn draft_lines(app: &Phone, key: &Key, w: f32) -> usize {
     app.drafts.get(key).map_or(1, |d| if d.is_empty() { 1 } else { wrap(d, w - 108.0, 16.0, false).len() }).clamp(1, 5)
 }
 
 pub fn composer_height(app: &Phone, p: &P, key: &Key, w: f32) -> f32 {
     let _ = p;
-    let photos = if app.photos.is_empty() || app.composer_key().as_ref() != Some(key) { 0.0 } else { 34.0 };
+    let photos = if app.photos.is_empty() || app.composer_key().as_ref() != Some(key) { 0.0 } else { THUMB_ROW };
     (draft_lines(app, key, w - 24.0) as f32 * LINE_H + 29.0).max(50.0) + photos
 }
 
@@ -1074,16 +1077,22 @@ pub fn composer(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32, hint:
     let mut y = y;
     if !app.photos.is_empty() && app.composer_key().as_ref() == Some(key) {
         let mut px = x + 4.0;
-        for i in 0..app.photos.len() {
-            let s = format!("Photo {}", i + 1);
-            let pw = chip_w(&s) + 18.0;
-            p.boxed(px, y, pw, 28.0, 14.0, c.surface, c.line2);
-            p.t(&s, px + 12.0, y + 5.5, pw, 13.0, false, c.fg, L);
-            p.ic("x", px + pw - 24.0, y + 7.0, 14.0, c.dim);
-            p.hit(px, y - 4.0, pw, 36.0, &format!("Remove {s}"), Action::DropPhoto(i));
-            px += pw + 8.0;
+        for (i, d) in app.photos.iter().enumerate() {
+            p.boxed(px, y, 58.0, 58.0, 8.0, c.surface, c.line2);
+            let name = crate::pictures::thumb_name(d);
+            if app.pictures.get(&name).is_some_and(|size| *size != (0, 0)) {
+                if p.draw {
+                    p.ui.sprite(&name, Rect::new(px + 1.0, y + 1.0, 56.0, 56.0));
+                }
+            } else {
+                p.ic("image", px + 17.0, y + 17.0, 24.0, c.faint);
+            }
+            p.dot(px + 40.0, y - 4.0, 22.0, c.raised);
+            p.ic("x", px + 45.0, y + 1.0, 12.0, c.fg);
+            p.hit(px, y - 4.0, 62.0, 62.0, &format!("Remove Photo {}", i + 1), Action::DropPhoto(i));
+            px += 68.0;
         }
-        y += 34.0;
+        y += THUMB_ROW;
     }
     let lines = draft_lines(app, key, w);
     let h = (lines as f32 * LINE_H + 29.0).max(50.0);

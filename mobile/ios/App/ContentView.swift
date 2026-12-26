@@ -124,6 +124,10 @@ struct ContentView: View {
                     fields.onBlur = { if app.blurField(id: $0) { frame += 1 }; sync() }
                     fields.onEdit = input.onEdit
                     fields.onReturn = input.onReturn
+                    // a picture pasted into the message box is attached, as one from the picker
+                    let photos = rustCanvasPlugins.compactMap { $0 as? PhotosPlugin }.first
+                    fields.takesImages = { $0.hasPrefix("composer:") }
+                    fields.onPasteImages = { _, images in photos?.attach(images) }
                     app.setDensity(pixelsPerPoint: Float(displayScale))
                     resize(geo.size, outer.safeAreaInsets)
                     sync()

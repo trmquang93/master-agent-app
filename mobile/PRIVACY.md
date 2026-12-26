@@ -17,7 +17,7 @@ Remove the password on that Mac's screen. Removing a Mac in the app removes what
 
 | To | What |
 |---|---|
-| Your Mac | what you type, the answers you choose, the photos you pick. Encrypted end to end, directly on your network (or through a relay, below). Its login password when you tap **Unlock Mac**, sealed end to end the same way |
+| Your Mac | what you type, the answers you choose, the photos you pick or paste. Encrypted end to end, directly on your network (or through a relay, below). Its login password when you tap **Unlock Mac**, sealed end to end the same way |
 | Your Mac, when it asks for a password or code | what you type in that field, sealed once more to a key made for that one request. The app does not keep, log or copy it |
 | The relay, when the phone reaches your Mac through it (iPhone and iPad with the Remote Access subscription, or a relay of your own) | it passes the encrypted messages on and cannot read them. It sees the IP addresses of the phone and the Mac, a random-looking id of the Mac, and the time and size of messages; none of it is stored or logged |
 | The relay, if you subscribe to remote access (iPhone and iPad only) | the App Store's signed record of the subscription, to check it. It is not stored |
@@ -36,7 +36,7 @@ Nothing is sold, and nothing is used for advertising or tracking. Everything sen
 | Local network | to reach your Mac |
 | Notifications | to tell you a question is waiting, or a master has finished |
 
-Photos are picked in the system's own picker: the app sees only those you pick.
+Photos are picked in the system's own picker: the app sees only those you pick or paste.
 
 ## Questions and deletion
 

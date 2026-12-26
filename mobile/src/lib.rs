@@ -1572,10 +1572,17 @@ impl Phone {
         }
     }
 
-    /// Gives the canvas the pictures the chats hold, and takes back those they no longer do.
+    /// Gives the canvas the pictures the chats hold and the previews of those attached to the message being written, and takes
+    /// back those no longer there.
     fn sync_pictures(&mut self, cx: &mut Cx) {
-        let wanted: std::collections::HashMap<String, &str> = self.chats.values().flat_map(|c| &c.items).flat_map(pictures::of).collect();
-        let new: Vec<(String, Option<Vec<u8>>)> = wanted.iter().filter(|(n, _)| !self.pictures.contains_key(*n)).map(|(n, d)| (n.clone(), pictures::png_of(d))).collect();
+        let in_chats = self.chats.values().flat_map(|c| &c.items).flat_map(pictures::of).map(|(n, d)| (n, (d, false)));
+        let attached = self.photos.iter().map(|d| (pictures::thumb_name(d), (d.as_str(), true)));
+        let wanted: std::collections::HashMap<String, (&str, bool)> = in_chats.chain(attached).collect();
+        let new: Vec<(String, Option<Vec<u8>>)> = wanted
+            .iter()
+            .filter(|(n, _)| !self.pictures.contains_key(*n))
+            .map(|(n, &(d, preview))| (n.clone(), if preview { pictures::thumb_of(d) } else { pictures::png_of(d) }))
+            .collect();
         let gone: Vec<String> = self.pictures.keys().filter(|n| !wanted.contains_key(*n)).cloned().collect();
         for (name, png) in new {
             let size = png.and_then(|png| cx.put_image(name.clone(), png)).unwrap_or((0, 0));
@@ -1963,7 +1970,10 @@ impl Phone {
         }
         if let Some(images) = photos::parse(&ev) {
             self.photos.extend(images);
-            self.photos.truncate(4);
+            if self.photos.len() > 4 {
+                self.photos.truncate(4);
+                self.say("Up to 4 photos in a message.", cx);
+            }
             return;
         }
         if let Some(q) = QrEvent::parse(&ev) {
