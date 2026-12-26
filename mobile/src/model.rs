@@ -45,6 +45,8 @@ pub struct Pane {
     pub ask: Option<Ask>,
     /// The master's last finished turn, as the hub told it to the notification; None for a worker.
     pub stop: Option<String>,
+    /// The last line of the master's latest answer; None for a worker, before any answer, and from an older Mac.
+    pub said: Option<String>,
     /// What the session runs on, as claude's status line says it; None from an older Mac, or before claude has said.
     pub model: Option<ModelUse>,
 }

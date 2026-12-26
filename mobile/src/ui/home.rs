@@ -94,7 +94,11 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
                 }
                 y += 48.0;
             } else {
-                y += master_rows(p, x, y, w, mac, selected);
+                for (i, m) in mac.saved.masters.iter().enumerate() {
+                    y += if i > 0 { 10.0 } else { 0.0 };
+                    let sel = selected == Some((mac.saved.id.as_str(), m.id.as_str()));
+                    y += super::cards::draw(app, p, x, y, w, mac, m, sel);
+                }
             }
             y += 18.0;
         }
@@ -196,7 +200,7 @@ pub(crate) fn unlock_button(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac) -> f32
     58.0
 }
 
-pub(crate) fn master_rows(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac, selected: Option<(&str, &str)>) -> f32 {
+pub(crate) fn master_rows(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac) -> f32 {
     let c = p.c;
     let rows = &mac.saved.masters;
     // a line more for the folder; a hub that says none keeps the shorter card
@@ -205,21 +209,15 @@ pub(crate) fn master_rows(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac, selected
     p.boxed(x, y, w, total, 14.0, c.surface, c.line);
     let off = mac.net != Net::Online;
     let now = now_ms();
-    let mut marked = false;
     let mut ry = y;
     for (i, m) in rows.iter().enumerate() {
         let rh = height(m);
         // where the line under the name (and the folder) starts
         let below = ry + rh - 29.0;
-        let sel = selected == Some((mac.saved.id.as_str(), m.id.as_str()));
-        let mut under = c.surface;
-        if sel {
-            under = mix(c.accent, c.surface, 0.18);
-            p.fill(x + 4.0, ry + 4.0, w - 8.0, rh - 8.0, 10.0, under);
-        } else if i > 0 && !marked {
+        let under = c.surface;
+        if i > 0 {
             p.fill(x + 64.0, ry, w - 78.0, 1.0, 0.0, c.line);
         }
-        marked = sel;
         let asks = m.panes.iter().filter(|x| x.ask.is_some()).count();
         let state = if off {
             "off"

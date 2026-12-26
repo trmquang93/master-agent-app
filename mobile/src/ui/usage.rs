@@ -37,17 +37,31 @@ fn arc(p: &mut P, cx: f32, cy: f32, r: f32, part: f32, color: u32) {
     p.ui.path(&points, PathOpts { closed: false, fill: 0, stroke: color, width: 3.0 });
 }
 
+/// The current session's limit as held for `master`, and whether it may be out of date. Asking is what has it read.
+fn seen<'a>(app: &'a Phone, mac: &Mac, master: &str, now: u64) -> (Option<&'a Limit>, bool) {
+    let key = (mac.saved.id.clone(), master.to_string());
+    let report = app.usage.get(&key).and_then(|u| u.report.as_ref());
+    app.usage_seen.borrow_mut().push(key);
+    let old = mac.net != Net::Online || report.is_some_and(|r| r.stale(now));
+    (report.and_then(|r| r.session()).filter(|l| !l.over(now)), old)
+}
+
+/// What a master's card says of the current session, and its colour: a dash while there is no number.
+pub(super) fn line(app: &Phone, p: &P, mac: &Mac, master: &str) -> (String, u32) {
+    match seen(app, mac, master, now_ms()) {
+        (Some(l), old) => (format!("{:.0}% used", l.percent), if old { p.c.faint } else if l.severity.as_deref().is_none_or(|s| s == "normal") { p.c.dim } else { ink(p, l, false) }),
+        (None, _) => ("usage –".to_string(), p.c.faint),
+    }
+}
+
 /// The ring, its left edge at `x`, in a bar that starts at `top`. Drawing it is what asks for the numbers.
 pub(super) fn ring(app: &Phone, p: &mut P, x: f32, top: f32, mac: &Mac, master: &str) {
     if !p.draw {
         return;
     }
-    app.usage_seen.borrow_mut().replace((mac.saved.id.clone(), master.to_string()));
     let c = p.c;
     let now = now_ms();
-    let report = app.usage.get(&(mac.saved.id.clone(), master.to_string())).and_then(|u| u.report.as_ref());
-    let old = mac.net != Net::Online || report.is_some_and(|r| r.stale(now));
-    let session = report.and_then(|r| r.session()).filter(|l| !l.over(now));
+    let (session, old) = seen(app, mac, master, now);
     let (cx, cy, r) = (x + RING_W / 2.0, top + 26.0, 14.5);
     arc(p, cx, cy, r, 1.0, c.line2);
     let (text, label) = match session {

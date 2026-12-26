@@ -16,7 +16,7 @@ pub mod remote;
 pub mod sample;
 pub mod store;
 mod ui;
-pub use ui::texts_laid;
+pub use ui::{lines_cut, texts_laid};
 pub mod unlock;
 pub mod usage;
 pub mod wire;
@@ -429,8 +429,8 @@ pub struct Phone {
     pub switching: Option<Key>,
     /// by (mac, master); kept in memory only
     pub usage: HashMap<(String, String), usage::Usage>,
-    /// the master whose ring was last drawn: its numbers are asked for
-    usage_seen: RefCell<Option<(String, String)>>,
+    /// the masters whose ring or card was last drawn: their numbers are asked for
+    usage_seen: RefCell<Vec<(String, String)>>,
     pub photos: Vec<String>,
     /// the pictures of the chats the canvas holds, by name, with their size in pixels ((0, 0): one that cannot be drawn)
     pub pictures: std::collections::HashMap<String, (u32, u32)>,
@@ -2040,10 +2040,13 @@ impl Phone {
         self.request(&mac.clone(), req, Pending::Usage(mac, master), cx);
     }
 
-    /// The numbers behind the ring on screen.
+    /// The numbers behind the rings and cards on screen.
     fn want_usage(&mut self, cx: &mut Cx) {
+        if self.away {
+            return;
+        }
         let seen = self.usage_seen.borrow().clone();
-        if let Some((mac, master)) = seen.filter(|_| !self.away) {
+        for (mac, master) in seen {
             self.ask_usage(mac, master, usage::EVERY_MS, false, cx);
         }
     }
@@ -2175,7 +2178,7 @@ impl Phone {
         self.chats.retain(|k, _| !k.mac.starts_with("sample-"));
         self.drafts.retain(|k, _| !k.mac.starts_with("sample-"));
         self.usage.retain(|k, _| !k.0.starts_with("sample-"));
-        self.usage_seen.replace(None);
+        self.usage_seen.borrow_mut().clear();
         self.outbox.retain(|o| !o.key.mac.starts_with("sample-"));
         self.banner = None;
         self.sheet = None;
@@ -2950,7 +2953,7 @@ impl Phone {
         self.chats.retain(|k, _| k.mac != id);
         self.outbox.retain(|o| o.key.mac != id);
         self.usage.retain(|k, _| k.0 != id);
-        self.usage_seen.replace(None);
+        self.usage_seen.borrow_mut().clear();
         self.save();
         while self.nav.can_pop() {
             self.nav.pop(cx);

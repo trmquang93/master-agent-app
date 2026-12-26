@@ -46,7 +46,7 @@ pub fn paired(app: &Phone, p: &mut P, mac_id: &str) {
         if n > 0 {
             p.lane("Masters", &n.to_string(), 16.0, y, w - 32.0, false);
             y += 23.0;
-            y += home::master_rows(p, 16.0, y, w - 32.0, mac, None) + 14.0;
+            y += home::master_rows(p, 16.0, y, w - 32.0, mac) + 14.0;
         }
         p.boxed(16.0, y, w - 32.0, 62.0, 14.0, c.surface, c.line);
         p.ic("shield", 32.0, y + 20.0, 22.0, c.idle);
