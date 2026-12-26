@@ -16,7 +16,7 @@ enum NoteCenter {
         return nil
     }
 
-    private static func told(_ content: UNNotificationContent) -> Told? {
+    static func told(_ content: UNNotificationContent) -> Told? {
         if let opened = content.userInfo["opened"] as? String,
            let note = (try? JSONSerialization.jsonObject(with: Data(opened.utf8))) as? [String: Any],
            let data = note["data"] as? [String: Any] {

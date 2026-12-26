@@ -9,6 +9,8 @@ struct Told {
     var pane: Int
     var ask: String?
     var at: Int64?
+    /// a finished turn, not a question
+    var stop: Bool
 
     init?(_ note: [String: Any]) {
         // the sealed note has {"mac":{"id"}}, the data the extension kept has "mac": id
@@ -20,6 +22,43 @@ struct Told {
         self.pane = pane
         ask = note["ask"] as? String
         at = (note["at"] as? NSNumber)?.int64Value
+        stop = note["stop"] as? Bool ?? false
+    }
+}
+
+/// What of the Macs is on screen, as the app says it: "mac:master:pane" of the question and of the chat being read, and the id of
+/// the password or code being asked for.
+struct Front {
+    var question: String?
+    var chat: String?
+    var secret: String?
+
+    init(question: String? = nil, chat: String? = nil, secret: String? = nil) {
+        (self.question, self.chat, self.secret) = (question, chat, secret)
+    }
+
+    init(_ json: [String: Any]) {
+        self.init(question: json["question"] as? String, chat: json["chat"] as? String, secret: json["secret"] as? String)
+    }
+
+    /// A question is read on its pane's screen, a finished turn in its chat only, a password or code (no window) on its sheet.
+    func shows(_ t: Told) -> Bool {
+        if t.master.isEmpty { return t.ask != nil && t.ask == secret }
+        return "\(t.mac):\(t.master):\(t.pane)" == (t.stop ? chat : question)
+    }
+}
+
+/// How a notification that arrives while the app is open is shown: `listed` goes to the notification centre with no banner.
+enum Arrival: Equatable {
+    case banner, listed, nothing
+
+    /// `told` is missing from a note no key opens; `ticket` is the relay's "notifications are on"; `quiet`: a kind turned off.
+    init(_ told: Told?, ticket: Bool, quiet: Bool, front: Front) {
+        if ticket || told.map(front.shows) == true {
+            self = .nothing
+        } else {
+            self = quiet ? .listed : .banner
+        }
     }
 }
 

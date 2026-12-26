@@ -42,6 +42,7 @@ final class NotificationService: UNNotificationServiceExtension {
         data["pane"] = note["pane"]
         data["ask"] = note["ask"]
         data["at"] = note["at"]
+        data["stop"] = note["stop"]
         if let json = try? JSONSerialization.data(withJSONObject: ["title": content.title, "body": content.body, "data": data]) {
             content.userInfo["opened"] = String(decoding: json, as: UTF8.self)
         }

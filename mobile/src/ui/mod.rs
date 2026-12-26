@@ -27,6 +27,16 @@ use rustcanvas::*;
 /// Wide enough for the three levels side by side.
 const TABLET_W: f32 = 900.0;
 
+/// The three columns, not the stack of screens.
+fn wide(app: &Phone, w: f32) -> bool {
+    w >= TABLET_W && matches!(app.nav.top(), Screen::Home | Screen::Master(..) | Screen::Chat(_)) && !app.macs.is_empty()
+}
+
+/// The pane whose question is on screen: the one the composer writes to, or on a wide screen the right column's.
+pub(crate) fn read_pane(app: &Phone, width: f32) -> Option<Key> {
+    if wide(app, width) { tablet::picked(app).1 } else { app.composer_key() }
+}
+
 pub fn view(app: &Phone, ui: &mut Ui<Action>) {
     let v = ui.viewport;
     app.screen_size.set((v.w, v.h));
@@ -34,7 +44,7 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
     let c = if dark { DARK } else { LIGHT };
     let mut p = P { ui, c, draw: true };
     p.fill(0.0, 0.0, v.w, v.h, 0.0, c.bg);
-    let tablet = v.w >= TABLET_W && matches!(app.nav.top(), Screen::Home | Screen::Master(..) | Screen::Chat(_)) && !app.macs.is_empty();
+    let tablet = wide(app, v.w);
     let screens = p.ui.snapshot();
     if tablet {
         tablet::draw(app, &mut p);

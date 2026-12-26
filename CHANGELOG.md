@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Phone app (iPhone): a notification that arrives while the app is open shows as a banner at the top, with the same words as on the lock screen; a tap opens its question or chat. None for the question or chat you are reading.
 - Phone app: a notification each time a master's turn ends and it waits for you ("<window> finished"). A tap opens that chat at the newest reply; it stays until the chat is read. Sealed like every notification. Turn its sound off with **The master calls or stops** in Settings. Needs the hub and the app of the same change; open windows need no restart.
 
 ### Changed
