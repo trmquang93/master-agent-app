@@ -27,7 +27,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
         Net::Offline => "Offline",
     };
     let pill_w = measure(word, 12.0, true) + if ms.is_empty() { 0.0 } else { measure(&ms, 12.0, false) + 5.0 } + 34.0;
-    let sub = format!("{} · {}", mac.saved.name, master.path);
+    let sub = format!("{} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0));
     let top = nav(p, r, &master.name, &sub, c.dim, tablet.is_none(), pill_w + 8.0);
     p.conn(word, &ms, state, r.right() - 14.0, r.y + 13.0);
 
