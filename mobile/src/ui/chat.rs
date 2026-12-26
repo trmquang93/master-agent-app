@@ -39,9 +39,14 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
     } else {
         ("Idle", c.idle_t)
     };
-    let top = nav(p, r, name, &format!("{state} · {} · {}", master.name, mac.saved.name), col, !tablet, 0.0);
+    // beside the workers, the ring is in their bar already
+    let ring = if tablet { 0.0 } else { super::usage::RING_W + 8.0 };
+    let top = nav(p, r, name, &format!("{state} · {} · {}", master.name, mac.saved.name), col, !tablet, ring);
     if app.locked(key) {
         return locked(p, r, key, app.android);
+    }
+    if !tablet {
+        super::usage::ring(app, p, r.right() - ring, r.y, mac, &key.master);
     }
     let bottom_inset = p.ui.insets.bottom;
     // the message box and what is over it: no wider than they read well

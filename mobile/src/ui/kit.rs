@@ -333,6 +333,7 @@ impl P<'_> {
             "globe" => { closed.push(ring(12.0, 12.0, 8.5, 0.0, 360.0)); open.push(vec![(3.5, 12.0), (20.5, 12.0)]); closed.push((0..=28).map(|i| { let a = (i as f32 / 28.0 * 360.0).to_radians(); (12.0 + 3.8 * a.cos(), 12.0 + 8.5 * a.sin()) }).collect()) }
             "image" => { closed.push(rr(4.0, 5.0, 16.0, 14.0, 2.5)); open.push(vec![(4.5, 17.0), (9.5, 11.5), (13.5, 15.5), (16.0, 13.0), (19.5, 16.5)]); solid.push(ring(15.5, 9.5, 1.5, 0.0, 360.0)) }
             "mic" => { closed.push(rr(9.0, 3.5, 6.0, 11.0, 3.0)); open.push(ring(12.0, 11.5, 6.0, 0.0, 180.0)); open.push(vec![(12.0, 17.5), (12.0, 20.5)]) }
+            "refresh" => { open.push(ring(12.0, 12.0, 8.0, 40.0, 340.0)); open.push(vec![(19.9, 4.6), (19.6, 9.3), (15.0, 9.0)]) }
             _ => debug_assert!(false, "no icon {name}"),
         }
         let tr = |v: Vec<(f32, f32)>| -> Vec<(f32, f32)> { v.into_iter().map(|(a, b)| (x + a * k, y + b * k)).collect() };
