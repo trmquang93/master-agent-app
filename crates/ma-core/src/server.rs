@@ -396,6 +396,7 @@ fn attach_session(m: &Arc<Manager>, id: &Value, terminal: Option<&str>, out: &mu
                 if writeln!(out, "{line}").is_err() || line["ev"] == "bye" || line["ev"] == "quit" {
                     break;
                 }
+                tap.written.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,

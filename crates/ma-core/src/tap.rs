@@ -1,7 +1,7 @@
 //! What the daemon streams to an attached UI, and what a mirrored pane (the UI side) calls back.
 use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 pub enum Frame {
@@ -18,12 +18,14 @@ pub struct Tap {
     pub overflow: AtomicBool,
     /// the terminal this client is in, when it can show notifications (said in its attach request)
     pub terminal: OnceLock<&'static str>,
+    /// frames written to the client so far: a daemon that ends waits while this still grows
+    pub written: AtomicU64,
 }
 
 impl Tap {
     pub fn new(cap: usize) -> (Arc<Tap>, Receiver<Frame>) {
         let (tx, rx) = bounded(cap);
-        (Arc::new(Tap { tx, overflow: AtomicBool::new(false), terminal: OnceLock::new() }), rx)
+        (Arc::new(Tap { tx, overflow: AtomicBool::new(false), terminal: OnceLock::new(), written: AtomicU64::new(0) }), rx)
     }
 
     /// false when the client is gone or too slow

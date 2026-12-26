@@ -263,6 +263,19 @@ impl Ctl {
         serde_json::from_str(&line).unwrap()
     }
 
+    /// The window gives one focus request 2 s to show, which a debug build on a loaded machine can overrun ("did not focus"): ask again.
+    fn focus(&mut self, pane: u64) {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let r = self.call(json!({"op": "layout", "action": "focus", "pane": pane}));
+            if r["ok"] == true {
+                return;
+            }
+            assert!(Instant::now() < end, "focus {pane}: {r}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn worker(&mut self, name: &str, mode: &str) -> u64 {
         let env = json!({"PATH": std::env::var("PATH").unwrap(), "HOME": std::env::var("HOME").unwrap(), "FAKE_MODE": mode,
             "FAKE_LOG": self.dir.join(format!("{name}.log")), "FAKE_RAW": self.dir.join(format!("{name}.raw")), "FAKE_HOOKS": "1"});
@@ -327,6 +340,11 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
+/// A row of the right column is exactly `n` (a bare number is also inside pids, temp paths and ages: ".../ma-d-22993-same" has a "299").
+fn log_row(t: &str, n: &str) -> bool {
+    t.lines().any(|l| l.rsplit('│').next().is_some_and(|r| r.trim() == n))
+}
+
 /// A window with a master (fake claude), a worker and a log pane with scrollback, attached.
 fn busy_world(name: &str) -> (World, Win) {
     let w = World::new(name);
@@ -335,7 +353,14 @@ fn busy_world(name: &str) -> (World, Win) {
     let mut c = w.ctl();
     c.worker("ana", "idle");
     c.log_pane();
-    win.wait("three panes", |t| t.contains("ana") && t.contains("300"));
+    win.wait("three panes", |t| t.contains("ana") && log_row(t, "300"));
+    // drawn is not yet sized: the window resizes a pane it had sized before only 50 ms after the layout that moved it, so ana could still have
+    // the whole column here (a test that takes a size now as its baseline would take that one)
+    c.until("the three panes at their laid-out sizes", |c| {
+        let info = c.call(json!({"op": "layout", "action": "info"}));
+        let (laid, list) = (info["panes"].as_array().cloned().unwrap_or_default(), c.list());
+        laid.len() == 3 && laid.iter().all(|p| list.iter().any(|l| l["pane"] == p["pane"] && l["size"] == json!([p["content"]["h"], p["content"]["w"]])))
+    });
     (w, win)
 }
 
@@ -378,7 +403,7 @@ fn reattach_shows_the_same_screens_incl_scrollback() {
     assert_eq!(win.exited(10), Some(0));
     // the second window starts from the daemon's snapshots
     let win2 = w.attach(160, 40, false);
-    win2.wait("the panes are back", |t| t.contains("ana") && t.contains("300") && t.contains("draft text"));
+    win2.wait("the panes are back", |t| t.contains("ana") && log_row(t, "300") && t.contains("draft text"));
     std::thread::sleep(Duration::from_millis(1200));
     let after = trim(norm(&win2.text()));
     if before != after {
@@ -397,9 +422,9 @@ fn reattach_shows_the_same_screens_incl_scrollback() {
         std::thread::sleep(Duration::from_millis(30));
     }
     // the whole condition, not a part of it: a frame read half drawn has the row of 299 rewritten and the row of 300 not yet
-    win2.wait("older log lines", |t| !t.contains("299") && !t.contains("300") && t.contains("2"));
+    win2.wait("older log lines", |t| t.contains("[scroll +") && !log_row(t, "299") && !log_row(t, "300"));
     let t = win2.text();
-    assert!(!t.contains("300"), "scrolled back into the replayed scrollback:\n{t}");
+    assert!(!log_row(&t, "300"), "scrolled back into the replayed scrollback:\n{t}");
 }
 
 #[test]
@@ -438,7 +463,7 @@ fn a_dropped_ssh_hangs_the_ui_up_and_the_panes_survive() {
     assert!(panes.iter().all(|p| p["proc"] == "alive"), "{panes:?}");
     // "log in again": the screens come back
     let win2 = w.attach(120, 32, false);
-    win2.wait("everything is back", |t| t.contains("ana") && t.contains("Claude Code") && t.contains("300"));
+    win2.wait("everything is back", |t| t.contains("ana") && t.contains("Claude Code") && log_row(t, "300"));
 }
 
 #[test]
@@ -625,13 +650,19 @@ fn a_deliberate_quit_reaches_a_window_that_is_behind_on_pane_output() {
     r.read_line(&mut line).unwrap();
     std::fs::write(w.dir.join("go"), "").unwrap();
     std::thread::sleep(Duration::from_millis(800)); // the daemon's writes to this client are blocked by now
-    assert_eq!(c.call(json!({"op": "shutdown"}))["ok"], true);
-    let pid = w.daemon_pid();
-    // the client catches up: every frame up to the end of the connection
+    // (both before the shutdown: a daemon with little left to write is gone at once, and then its state file is too and the socket takes no option)
     ws.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let pid = w.daemon_pid();
+    assert_eq!(c.call(json!({"op": "shutdown"}))["ok"], true);
+    // the client catches up: every frame up to the end of the connection, the first of them slowly (a loaded machine: longer than the 5 s the
+    // daemon once gave a window in all)
     std::thread::sleep(Duration::from_millis(700));
+    let slow = Instant::now() + Duration::from_secs(7);
     let mut last = String::new();
     loop {
+        if Instant::now() < slow {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         line.clear();
         match r.read_line(&mut line) {
             Ok(n) if n > 0 => last = line.clone(),
@@ -886,7 +917,7 @@ fn worker_view_focus_by_name_reaches_every_worker_in_grid_and_dashboard() {
             assert!(who.starts_with(&format!("FOCUSED\t{}\t{}", names[k], pane[k])), "{who}");
         }
         // the master has the focus
-        assert_eq!(c.call(json!({"op": "layout", "action": "focus", "pane": 1}))["ok"], true);
+        c.focus(1);
         let who = tool(&mut c, "worker_view", json!({"action": "focused"}));
         assert!(who.starts_with("FOCUSED\tmaster\t1"), "{who}");
     }
@@ -969,7 +1000,7 @@ fn restart_in_attach_mode_restores_every_session_and_the_layout() {
         st("ana") == "idle" && st("cy") == "busy" && st("dee") == "trust"
     });
     let ana = pane_named(&mut c, "ana").unwrap()["pane"].as_u64().or(pane_named(&mut c, "ana").unwrap()["id"].as_u64()).unwrap();
-    assert_eq!(c.call(json!({"op": "layout", "action": "focus", "pane": ana}))["ok"], true);
+    c.focus(ana);
     c.until("the window focused ana", |c| c.call(json!({"op": "layout", "action": "info"}))["focus"].as_u64() == Some(ana));
     let before = names_in_pane_order(&mut c);
     assert_eq!(before, ["master", "ana", "cy", "dee"]);
@@ -1383,11 +1414,16 @@ fn open_items_reach_an_attached_window_in_the_reply_and_as_events() {
 
 // ---- R in attach mode restarts the window only: the daemon, its panes, their tool processes, screens and drafts stay -----------------------
 
-/// (without the master's background hook: it ends with every message it brings, and a new one starts)
+/// The running children of `pid`, without claude's own hook processes: they come and go (the master's background one ends with every message it
+/// brings, and a new one starts). One that ends between pgrep's list and ps's look at it (ps then says nothing, or a zombie) is no child either.
 fn children_of(pid: i64) -> Vec<i64> {
     let run = |cmd: &str, args: &[&str]| String::from_utf8_lossy(&std::process::Command::new(cmd).args(args).output().unwrap().stdout).to_string();
-    let waits = |p: &i64| run("ps", &["-ww", "-o", "command=", "-p", &p.to_string()]).trim_end().ends_with(" wait-events");
-    let mut v: Vec<i64> = run("pgrep", &["-P", &pid.to_string()]).lines().filter_map(|l| l.trim().parse().ok()).filter(|p| !waits(p)).collect();
+    let passing = |p: &i64| {
+        let s = run("ps", &["-ww", "-o", "stat=,command=", "-p", &p.to_string()]);
+        let s = s.trim();
+        s.is_empty() || s.starts_with('Z') || s.ends_with(" wait-events") || (s.contains(BIN) && s.contains(" hook "))
+    };
+    let mut v: Vec<i64> = run("pgrep", &["-P", &pid.to_string()]).lines().filter_map(|l| l.trim().parse().ok()).filter(|p| !passing(p)).collect();
     v.sort();
     v
 }
@@ -1469,7 +1505,7 @@ fn r_in_attach_mode_restarts_only_the_window_and_keeps_the_daemon_its_panes_and_
         let info = |c: &mut Ctl| c.call(json!({"op": "layout", "action": "info"}));
         match round {
             1 => {
-                assert_eq!(c.call(json!({"op": "layout", "action": "focus", "pane": cy}))["ok"], true);
+                c.focus(cy);
                 c.until("cy focused", |c| info(c)["focus"].as_u64() == Some(cy));
             }
             2 => {
@@ -1626,9 +1662,12 @@ fn a_hook_sent_while_the_socket_is_briefly_absent_still_lands() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Pass: a hook with no socket at all still ends within its 2 s budget and exits 0 (a retry is bounded).
+/// Pass: a hook with no socket at all waits for it, then gives up and exits 0 (the retry is bounded, inside the 2 s claude's hook has). The 2 s is
+/// asserted on the budget itself: the wall time of a process also counts its start, which is the machine's (3.2 s seen under load).
 #[test]
 fn a_hook_with_no_socket_gives_up_within_its_budget_and_exits_0() {
+    let budget = ma_mcp::client::CONNECT_BUDGET;
+    assert!(budget < Duration::from_secs(2), "{budget:?}");
     let started = Instant::now();
     let mut child = std::process::Command::new(BIN)
         .args(["hook", "Stop"])
@@ -1638,8 +1677,19 @@ fn a_hook_with_no_socket_gives_up_within_its_budget_and_exits_0() {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(b"{}").unwrap();
-    let st = child.wait().unwrap();
-    assert!(st.success() && started.elapsed() < Duration::from_millis(2500), "{st:?} {:?}", started.elapsed());
+    // (a deadline a loaded machine cannot reach: only an unbounded retry gets there)
+    let st = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("the hook never gave up");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // (it did wait for the socket: connect_retry stops at most one 50 ms step before the budget is spent)
+    assert!(st.success() && started.elapsed() >= budget - Duration::from_millis(100), "{st:?} {:?}", started.elapsed());
 }
 
 /// Pass: the home-screen master keeps its shim dir (PATH shim for claude, the choice file) across the window-only restart: it belongs to the

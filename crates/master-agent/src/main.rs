@@ -815,8 +815,14 @@ pub(crate) fn daemon_loop(m: &std::sync::Arc<Manager>, sock: &std::path::Path, s
     }
     // The window's "quit" frame may still sit in its queue behind pane output a slow window has not read yet; ending the process now would drop it,
     // and the window would report a lost connection for a deliberate Quit. The attach thread detaches itself once the frame is written.
-    let end = std::time::Instant::now() + Duration::from_secs(5);
-    while m.attached() && std::time::Instant::now() < end {
+    // A loaded machine can take long over all of that queue: wait while the window keeps taking frames, give up on one that took none for 5 s.
+    let mut taken = (m.attach_written(), std::time::Instant::now());
+    while let Some(n) = m.attach_written() {
+        if taken.0 != Some(n) {
+            taken = (Some(n), std::time::Instant::now());
+        } else if taken.1.elapsed() >= Duration::from_secs(5) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
