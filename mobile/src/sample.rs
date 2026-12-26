@@ -274,6 +274,7 @@ impl Sample {
             "screen" => done(json!({"rows": ["$ cargo test -p price", "running 48 tests", p["line"].clone()]}), None, None),
             "commands" => done(json!({"items": commands()}), None, None),
             "models" => done(json!({"models": models()}), None, None),
+            "usage" => done(usage(w.id, now), None, None),
             "model" => {
                 let Some(m) = models().into_iter().find(|m| m["value"] == req["value"]) else { return no("bad_request", "no such model") };
                 let mut chosen = json!({"id": m["id"], "name": m["name"]});
@@ -361,6 +362,24 @@ impl Sample {
         }
         Some((w.mac, w.state(now)))
     }
+}
+
+/// Made-up plan limits of the demo: two accounts on one Mac, and one window whose account has none.
+fn usage(window: &str, now: u64) -> Value {
+    let (email, plan, session, weekly) = match window {
+        "shop" => ("alex@example.com", "pro", 86, 14),
+        "docs" => ("team@example.com", "max", 23, 41),
+        "api" => ("alex@example.com", "pro", 47, 62),
+        _ => return json!({"ok": false, "code": "no_limits", "error": "claude reported no plan limits for this account. An API key or a cloud provider has none; else try again."}),
+    };
+    let limit = |kind: &str, percent: u64, ms: u64| json!({"kind": kind, "percent": percent, "resets_at": now + ms, "severity": if percent >= 80 { "warning" } else { "normal" }});
+    let mut limits = vec![limit("session", session, 85 * MIN), limit("weekly_all", weekly, 2 * 24 * 60 * MIN)];
+    if plan == "max" {
+        let mut opus = limit("weekly_scoped", 8, 2 * 24 * 60 * MIN);
+        opus["model"] = "Opus".into();
+        limits.push(opus);
+    }
+    json!({"age_ms": 0, "usage": {"account": {"email": email, "plan": plan, "folder": ""}, "limits": limits}})
 }
 
 /// The made-up command list of the demo: built-in commands, a project's own and skills, as a Mac would send them.

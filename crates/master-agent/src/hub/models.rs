@@ -32,7 +32,7 @@ pub fn list(pane: &Pane) -> Result<Vec<Value>, String> {
 }
 
 /// The claude a shell would run, past the window's own stand-in for it.
-fn claude(path: &str) -> Option<PathBuf> {
+pub(super) fn claude(path: &str) -> Option<PathBuf> {
     std::env::split_paths(path).filter(|d| !d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("shim-"))).map(|d| d.join("claude")).find(|p| p.is_file())
 }
 

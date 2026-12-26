@@ -52,6 +52,22 @@ import time
 import tty
 import uuid
 
+if sys.argv[1:] == ["--version"]:
+    print(os.environ.get("FAKE_VERSION", "2.1.358") + " (Claude Code)")
+    sys.exit(0)
+if sys.argv[1:3] == ["auth", "status"]:  # the account of the CLAUDE_CONFIG_DIR it is asked under
+    who = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "")).lstrip(".") or "default"
+    print(json.dumps({"loggedIn": True, "email": who + "@example.com", "subscriptionType": "pro", "orgName": None}))
+    sys.exit(0)
+if sys.argv[1:3] == ["-p", "/usage"]:  # the report of the account's limits, as claude 2.1.358 gives it
+    if os.environ.get("FAKE_USAGE_LOG"):
+        with open(os.environ["FAKE_USAGE_LOG"], "a") as _f:
+            _f.write(json.dumps(sys.argv[1:]) + "\n")
+    percent = 42 if os.environ.get("CLAUDE_CONFIG_DIR") else 86
+    limit = {"kind": "session", "group": "session", "percent": percent, "resets_at": "2030-01-01T12:00:00+00:00", "scope": None, "severity": "warning"}
+    report = None if os.environ.get("FAKE_NO_LIMITS") else {"limits": [limit]}
+    print(json.dumps({"type": "assistant", "usage_report": {"rate_limits": report}}), flush=True)
+    sys.exit(0)
 if "--input-format" in sys.argv:  # stream-JSON mode: only the `initialize` request, which lists the models of the account
     sys.stdin.readline()
     effort = ["low", "medium", "high", "xhigh", "max"]

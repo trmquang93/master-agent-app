@@ -46,6 +46,20 @@ fn models() -> Value {
     ])
 }
 
+/// Made-up plan limits: two accounts, and one window whose account has none.
+fn usage(window: &str) -> Value {
+    let (email, plan, session, weekly) = match window {
+        "shop" => ("alex@example.com", "pro", 86, 14),
+        "docs" => ("team@example.com", "max", 23, 41),
+        _ => return json!({"ok": false, "code": "no_limits", "error": "claude reported no plan limits for this account. An API key or a cloud provider has none; else try again."}),
+    };
+    let limit = |kind: &str, group: &str, percent: u64, ms: u64| {
+        json!({"kind": kind, "group": group, "percent": percent, "resets_at": remote::unix_ms() + ms, "model": null, "severity": if percent >= 80 { "warning" } else { "normal" }})
+    };
+    json!({"ok": true, "age_ms": 0, "usage": {"account": {"email": email, "plan": plan, "org": null, "folder": ""},
+        "limits": [limit("session", "session", session, 85 * MIN), limit("weekly_all", "weekly", weekly, 2 * 24 * 60 * MIN)]}})
+}
+
 fn permission(id: &str, body: &[&str], second: &str) -> Value {
     json!({"id": id, "kind": "permission", "title": "Do you want to proceed?", "body": body, "options": [
         {"n": 1, "text": "Yes", "cursor": true},
@@ -183,6 +197,7 @@ impl Window {
             "screen" => (json!({"ok": true, "rows": ["$ cargo test -p price", "running 48 tests", p["line"].clone()]}), None),
             "commands" => (json!({"ok": true, "items": [{"n": "compact", "d": "Summarise the conversation so far", "k": "builtin"}, {"n": "clear", "d": "Start a new conversation", "k": "builtin"}]}), None),
             "models" => (json!({"ok": true, "models": models()}), None),
+            "usage" => (usage(self.id), None),
             "model" => {
                 let list = models();
                 let Some(m) = list.as_array().into_iter().flatten().find(|m| m["value"] == req["value"]) else { return no("bad_request", "no such model") };

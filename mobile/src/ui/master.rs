@@ -26,31 +26,32 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
         Net::Unpaired => "Not paired",
         Net::Offline => "Offline",
     };
-    let pill_w = measure(word, 12.0, true) + if ms.is_empty() { 0.0 } else { measure(&ms, 12.0, false) + 5.0 } + 34.0;
+    // a column of a wide window has no room for the ring and the round trip both: the path under the name comes first
+    let rtt = if r.w < 360.0 { "" } else { ms.as_str() };
+    let pill_w = measure(word, 12.0, true) + if rtt.is_empty() { 0.0 } else { measure(rtt, 12.0, false) + 5.0 } + 34.0;
     let sub = format!("{} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0));
+    // beside the window's buttons a narrow bar has no room for the pill: the line under the name says it
+    let narrow = matches!(tablet, Some((_, Head::Toggle(_)))) && p.ui.insets.left > 0.0 && r.w < 330.0;
+    // the end of the bar: the usage ring, then the pill
+    let right = if narrow { super::usage::RING_W } else { pill_w + 8.0 + super::usage::RING_W };
     let top = match tablet {
-        Some((_, Head::Toggle(badge))) => {
-            // beside the window's buttons a narrow bar has no room for the pill: the line under the name says it
-            if p.ui.insets.left > 0.0 && r.w < 330.0 {
-                let said = [word, &mac.saved.name, &ms].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                toggle_bar(p, r, &master.name, &format!("● {said}"), badge, 0.0)
-            } else {
-                let top = toggle_bar(p, r, &master.name, &mac.saved.name, badge, pill_w + 8.0);
-                p.conn(word, &ms, state, r.right() - 14.0, r.y + 13.0);
-                top
-            }
+        Some((_, Head::Toggle(badge))) if narrow => {
+            let said = [word, &mac.saved.name, &ms].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            toggle_bar(p, r, &master.name, &format!("● {said}"), badge, right)
         }
-        _ => {
-            let top = nav(p, r, &master.name, &sub, c.dim, tablet.is_none(), pill_w + 8.0);
-            p.conn(word, &ms, state, r.right() - 14.0, r.y + 13.0);
-            top
-        }
+        Some((_, Head::Toggle(badge))) => toggle_bar(p, r, &master.name, &mac.saved.name, badge, right),
+        _ => nav(p, r, &master.name, &sub, c.dim, tablet.is_none(), right),
     };
+    if !narrow {
+        p.conn(word, rtt, state, r.right() - 14.0, r.y + 13.0);
+    }
+    let ring_x = if narrow { r.right() - 8.0 - super::usage::RING_W } else { r.right() - 14.0 - pill_w - super::usage::RING_W };
 
     let session = crate::Key::new(mac_id, master_id, master.master_pane);
     if tablet.is_none() && app.locked(&session) {
         return super::chat::locked(p, r, &session, app.android);
     }
+    super::usage::ring(app, p, ring_x, r.y, mac, master_id);
     let slash = tablet.is_none().then(|| super::chat::slash_height(app, &session, r.h - top)).flatten();
     // the master's model pill and Stop over its message box, where the "/" list goes while one is typed
     let tools = master.pane(master.master_pane).filter(|_| tablet.is_none() && slash.is_none()).map_or(0.0, |m| super::chat::tool_height(m) - 2.0);

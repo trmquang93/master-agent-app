@@ -17,6 +17,7 @@ pub mod sample;
 pub mod store;
 mod ui;
 pub mod unlock;
+pub mod usage;
 pub mod wire;
 
 use link::{Cmd, Link, Spec, Start};
@@ -200,6 +201,9 @@ pub enum Action {
     /// "Unlock Mac": Face ID, then the password kept for that Mac goes to it.
     UnlockMac(String),
     ForgetPassword(String),
+    /// The ring: the usage of the account that (mac, master) runs under.
+    Usage(String, String),
+    RefreshUsage,
     /// Nothing: what a tap on a sheet's own background does.
     Noop,
 }
@@ -272,6 +276,8 @@ enum Pending {
     Commands(Key),
     Models(Key),
     Model(Key),
+    /// (mac, master)
+    Usage(String, String),
     Send(Key),
     /// one picture a feed left for later; `open`: a tap on its link waits to show it
     Pic { key: Key, id: String, open: bool },
@@ -362,6 +368,7 @@ pub enum Sheet {
     Subscribe,
     Confirm { title: String, body: String, button: String, action: Action },
     Model(ModelSheet),
+    Usage { mac: String, master: String },
 }
 
 /// The model picker of one pane.
@@ -419,6 +426,10 @@ pub struct Phone {
     pub outbox: Vec<outbox::Outgoing>,
     /// the pane whose model is being changed
     pub switching: Option<Key>,
+    /// by (mac, master); kept in memory only
+    pub usage: HashMap<(String, String), usage::Usage>,
+    /// the master whose ring was last drawn: its numbers are asked for
+    usage_seen: RefCell<Option<(String, String)>>,
     pub photos: Vec<String>,
     /// the pictures of the chats the canvas holds, by name, with their size in pixels ((0, 0): one that cannot be drawn)
     pub pictures: std::collections::HashMap<String, (u32, u32)>,
@@ -536,6 +547,8 @@ impl App for Phone {
             drafts: HashMap::new(),
             outbox: Vec::new(),
             switching: None,
+            usage: HashMap::new(),
+            usage_seen: Default::default(),
             photos: Vec::new(),
             pictures: Default::default(),
             viewer: None,
@@ -636,6 +649,7 @@ impl App for Phone {
                 cx.scroll_by(&ui::scroll_id(&key), dy);
             }
         }
+        self.want_usage(cx);
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
         if let Some(key) = self.open_chat().cloned() {
             for (entry, id) in wanted {
@@ -827,6 +841,8 @@ impl App for Phone {
             A::ForgetPassword(m) => format!("forget-password:{m}"),
             A::Sidebar => "sidebar".into(),
             A::Needs => "needs".into(),
+            A::Usage(m, w) => format!("usage:{m}/{w}"),
+            A::RefreshUsage => "refresh-usage".into(),
             A::Noop => "noop".into(),
         }
     }
@@ -916,6 +932,8 @@ impl App for Phone {
             "forget-password" => A::ForgetPassword(arg_s()),
             "sidebar" => A::Sidebar,
             "needs" => A::Needs,
+            "usage" => arg.split_once('/').map(|(m, w)| A::Usage(m.into(), w.into()))?,
+            "refresh-usage" => A::RefreshUsage,
             "noop" => A::Noop,
             _ => return None,
         })
@@ -1461,6 +1479,17 @@ impl Phone {
                 }
             }
             Action::CloseSheet => self.sheet = None,
+            Action::Usage(mac, master) => {
+                cx.dismiss_keyboard();
+                self.sheet = Some(Sheet::Usage { mac: mac.clone(), master: master.clone() });
+                self.ask_usage(mac, master, usage::ON_OPEN_MS, false, cx);
+            }
+            Action::RefreshUsage => {
+                if let Some(Sheet::Usage { mac, master }) = &self.sheet {
+                    let (mac, master) = (mac.clone(), master.clone());
+                    self.ask_usage(mac, master, 0, true, cx);
+                }
+            }
             Action::Models(key) => self.open_models(key, cx),
             Action::PickModel(n) => {
                 if let Some(Sheet::Model(s)) = &mut self.sheet {
@@ -1777,6 +1806,7 @@ impl Phone {
         self.sync_slash(cx);
         self.sync_pictures(cx);
         self.tidy_notes(cx);
+        self.want_usage(cx);
         self.sync_front(cx);
     }
 
@@ -1992,6 +2022,31 @@ impl Phone {
         }
     }
 
+    /// Asks for the usage of the account `master` runs under, when what is held was asked for `older` ms ago or more.
+    fn ask_usage(&mut self, mac: String, master: String, older: u64, refresh: bool, cx: &mut Cx) {
+        let Some((pane, true)) = self.mac(&mac).and_then(|m| m.master(&master).map(|w| (w.master_pane, m.net == Net::Online))) else { return };
+        let now = now_ms();
+        let held = self.usage.entry((mac.clone(), master.clone())).or_default();
+        if held.loading || (held.asked > 0 && now.saturating_sub(held.asked) < older) {
+            return;
+        }
+        (held.loading, held.asked) = (true, now);
+        let mut req = json!({"op": "usage", "master": master, "pane": pane});
+        if refresh {
+            req["refresh"] = true.into();
+        }
+        cx.animate(50.0);
+        self.request(&mac.clone(), req, Pending::Usage(mac, master), cx);
+    }
+
+    /// The numbers behind the ring on screen.
+    fn want_usage(&mut self, cx: &mut Cx) {
+        let seen = self.usage_seen.borrow().clone();
+        if let Some((mac, master)) = seen.filter(|_| !self.away) {
+            self.ask_usage(mac, master, usage::EVERY_MS, false, cx);
+        }
+    }
+
     fn open_models(&mut self, key: Key, cx: &mut Cx) {
         if self.locked(&key) {
             return self.ask_face(Guarded::Open(key), "Open the session", cx);
@@ -2118,6 +2173,8 @@ impl Phone {
         self.macs = std::mem::take(&mut self.parked);
         self.chats.retain(|k, _| !k.mac.starts_with("sample-"));
         self.drafts.retain(|k, _| !k.mac.starts_with("sample-"));
+        self.usage.retain(|k, _| !k.0.starts_with("sample-"));
+        self.usage_seen.replace(None);
         self.outbox.retain(|o| !o.key.mac.starts_with("sample-"));
         self.banner = None;
         self.sheet = None;
@@ -2408,6 +2465,11 @@ impl Phone {
                     if matches!(lost, Some((_, Pending::Send(_)))) {
                         self.unsend(rid);
                     }
+                    if let Some((_, Pending::Usage(m, w))) = &lost {
+                        if let Some(u) = self.usage.get_mut(&(m.clone(), w.clone())) {
+                            (u.loading, u.error) = (false, Some("The connection dropped.".into()));
+                        }
+                    }
                     if matches!(lost, Some((_, Pending::Model(_)))) {
                         self.switching = None;
                         self.say("The connection dropped. The model was not changed.", cx);
@@ -2445,6 +2507,10 @@ impl Phone {
         }
         self.answering = self.answering.take().filter(|(k, _)| k.mac != id);
         self.switching = self.switching.take().filter(|k| k.mac != id);
+        // asked again once it is back: its Mac may have been updated
+        for (_, u) in self.usage.iter_mut().filter(|(k, _)| k.0 == id) {
+            (u.loading, u.asked) = (false, 0);
+        }
         for (k, c) in &mut self.chats {
             if k.mac == id {
                 c.loading = false;
@@ -2532,6 +2598,9 @@ impl Phone {
     fn welcomed(&mut self, id: &str, w: &Value, cx: &mut Cx) {
         // whatever was on its way when the last connection went is not answered any more
         self.answering = self.answering.take().filter(|(k, _)| k.mac != id);
+        for (_, u) in self.usage.iter_mut().filter(|(k, _)| k.0 == id) {
+            (u.loading, u.asked) = (false, 0);
+        }
         let Some(mac) = self.mac_mut(id) else { return };
         mac.net = Net::Online;
         (mac.ready, mac.refused) = (false, false);
@@ -2858,6 +2927,10 @@ impl Phone {
                     }
                 }
             }
+            Pending::Usage(mac, master) => {
+                self.usage.entry((mac, master)).or_default().take(&msg, now_ms());
+                cx.animate(50.0);
+            }
             Pending::Ticket | Pending::Other => {}
         }
     }
@@ -2875,6 +2948,8 @@ impl Phone {
         }
         self.chats.retain(|k, _| k.mac != id);
         self.outbox.retain(|o| o.key.mac != id);
+        self.usage.retain(|k, _| k.0 != id);
+        self.usage_seen.replace(None);
         self.save();
         while self.nav.can_pop() {
             self.nav.pop(cx);

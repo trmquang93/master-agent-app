@@ -15,6 +15,7 @@ mod master;
 mod pair;
 mod table;
 mod tablet;
+mod usage;
 
 pub use chat::scroll_id;
 pub(crate) use items::{reveal, STRIP};
@@ -128,6 +129,8 @@ fn page(p: &mut P, screen: &Screen, draw: impl FnOnce(&mut P)) {
 pub fn view(app: &Phone, ui: &mut Ui<Action>) {
     let v = ui.viewport;
     app.screen_size.set((v.w, v.h));
+    // only a ring drawn now asks for its numbers
+    app.usage_seen.replace(None);
     let dark = app.dark();
     let c = if dark { DARK } else { LIGHT };
     let mut p = P { ui, c, draw: true };
@@ -244,6 +247,7 @@ fn overlays(app: &Phone, p: &mut P) {
         }
         Some(Sheet::Model(s)) => model::draw(p, s, left, width),
         Some(Sheet::Subscribe) => anywhere::sheet(app, p, left, width),
+        Some(Sheet::Usage { mac, master }) => usage::draw(app, p, mac, master, left, width),
         None => {}
     }
 }
