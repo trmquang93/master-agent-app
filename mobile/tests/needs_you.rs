@@ -30,6 +30,10 @@ fn demo(name: &str, w: f32, h: f32) -> App {
 fn who_waits_is_listed_under_the_masters_the_longest_first() {
     for (name, w, h) in SIZES {
         let mut app = demo(&format!("needs-{name}"), w, h);
+        // beside the columns the masters are lower: the pinned row brings the card into view
+        if name == "tablet" {
+            app.tap("needs");
+        }
         let t = texts(&mut app);
         let head = y_of(&t, "NEEDS YOU");
         assert!(head > y_of(&t, "Mac Studio") && head > y_of(&t, "infra"), "{name}: not under the masters: {t:?}");

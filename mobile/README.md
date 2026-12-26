@@ -7,6 +7,8 @@ Watch your masters and workers, answer their questions and send them messages fr
 1. On the Mac: `Ctrl-]` then `m`, `a`, `s` (control) or `v` (view only). A QR code appears.
 2. In the app: **Pair a Mac**, point the camera at the code.
 
+On an iPad or a wide screen the columns follow the window: masters, workers and chat from 1100 pt wide; workers and chat, with the masters in a sidebar, from 700 pt; one screen at a time below that.
+
 ## Away from your Mac
 
 | Where the phone is | What it takes |

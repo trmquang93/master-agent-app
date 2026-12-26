@@ -35,8 +35,8 @@ struct ContentView: View {
     @State private var ownKeyboard = false
     @State private var editorRev: UInt32 = 0
     @State private var waker = Waker()
-    /// Height the on-screen keyboard covers (SwiftUI does not count it as a safe-area inset here).
-    @State private var keyboardHeight: CGFloat = 0
+    /// Where the on-screen keyboard ends up, in screen coordinates (SwiftUI does not count it as a safe-area inset here).
+    @State private var keyboardFrame: CGRect = .zero
     /// Rust builds the accessibility tree only while VoiceOver is on.
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     /// Device pixels per point: Rust rounds its touch slop up to whole device pixels with it.
@@ -147,13 +147,13 @@ struct ContentView: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                     let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-                    keyboardHeight = max(0, geo.size.height - end.minY)
+                    keyboardFrame = end
                 }
                 .onOpenURL { plugins.deepLink($0) }
                 .onChange(of: displayScale) { app.setDensity(pixelsPerPoint: Float(displayScale)) }
                 .onChange(of: geo.size) { resize(geo.size, outer.safeAreaInsets) }
                 .onChange(of: insets) { resize(geo.size, outer.safeAreaInsets) }
-                .onChange(of: keyboardHeight) { resize(geo.size, outer.safeAreaInsets) }
+                .onChange(of: keyboardFrame) { resize(geo.size, outer.safeAreaInsets) }
             }
             .ignoresSafeArea()
         }
@@ -236,17 +236,38 @@ struct ContentView: View {
         // The insets go to Rust WITHOUT the keyboard (`Ui::bar_inset` keeps a tab bar behind it); the keyboard goes in
         // separately. SwiftUI's safe-area insets already include the keyboard, so with it up the bottom comes from the window.
         var i = safe
-        if keyboardHeight > 0 {
-            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }.first { $0.isKeyWindow }
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }.first { $0.isKeyWindow }
+        let keyboard = keyboardOverlap(window)
+        if keyboard > 0 {
             i.bottom = window?.safeAreaInsets.bottom ?? 0
         }
-        app.setKeyboardHeight(height: Float(keyboardHeight))
+        setWindowLead(points: Float(windowLead(window)))
+        app.setKeyboardHeight(height: Float(keyboard))
         app.resize(
             width: Float(size.width), height: Float(size.height),
             insets: Insets(top: Float(i.top), left: Float(i.leading), bottom: Float(i.bottom), right: Float(i.trailing))
         )
         frame += 1
+    }
+
+    /// How much of the window the keyboard covers from below. A window need not fill the screen, and a floating keyboard
+    /// that does not reach its bottom edge covers no column of it.
+    private func keyboardOverlap(_ window: UIWindow?) -> CGFloat {
+        guard let window, !keyboardFrame.isEmpty else { return 0 }
+        let end = window.convert(keyboardFrame, from: window.screen.coordinateSpace)
+        return end.maxY < window.bounds.maxY - 1 ? 0 : max(0, window.bounds.maxY - end.minY)
+    }
+
+    /// The width the window's own buttons take at the leading end of its top edge (iPadOS 26 windows).
+    private func windowLead(_ window: UIWindow?) -> CGFloat {
+        guard #available(iOS 26.0, *), let window, UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
+        let plain = window.layoutGuide(for: .safeArea())
+        let adapted = window.layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
+        window.layoutIfNeeded()
+        // full screen rounds the corner by a few points; only a window's buttons take real room
+        let lead = adapted.layoutFrame.minX - plain.layoutFrame.minX
+        return lead > 24 ? lead : 0
     }
 
     private func send(_ id: UInt32, _ phase: PointerPhase, _ p: CGPoint) {

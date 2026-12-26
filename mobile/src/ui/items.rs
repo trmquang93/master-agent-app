@@ -90,16 +90,16 @@ pub(crate) fn reveal(app: &Phone) -> Option<f32> {
     let all = windows(app);
     let chip = chips(&all).0.into_iter().nth(picked(app, &all)? + 1)?;
     let screen = app.screen_size.get().0;
-    let view = if screen >= TABLET_W { super::tablet::LEFT_W } else { screen };
+    let view = if class(screen) > 1 { widths(screen).1 } else { screen.min(ONE_W) };
     (view > 0.0 && chip.x + chip.w + 16.0 > view).then(|| chip.x + chip.w / 2.0 - view / 2.0)
 }
 
-fn strip(p: &mut P, r: Rect, all: &[Win], pick: Option<usize>) -> f32 {
+fn strip(p: &mut P, r: Rect, y: f32, all: &[Win], pick: Option<usize>) -> f32 {
     let c = p.c;
     let (chips, h, width) = chips(all);
     let on = pick.map_or(0, |i| i + 1);
     // taller than the chips, for the finger
-    p.ui.hscroll_area_bare(STRIP, Rect::new(r.x, r.y + 62.0, r.w, h + 12.0), width, |ui, rect| {
+    p.ui.hscroll_area_bare(STRIP, Rect::new(r.x, r.y + y, r.w, h + 12.0), width, |ui, rect| {
         let mut p = P { ui, c, draw: true };
         let y = rect.y + 6.0;
         for (i, chip) in chips.iter().enumerate() {
@@ -184,24 +184,9 @@ struct Row<'a> {
     tone: Tone,
 }
 
-pub fn draw(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
-    let c = p.c;
-    let all = windows(app);
-    let pick = picked(app, &all);
-    let shown = pick.map_or(&all[..], |i| &all[i..=i]);
-    let total: usize = shown.iter().map(|w| w.1.items.len()).sum();
-    let sub = match pick {
-        Some(i) => {
-            let (mac, w) = all[i];
-            let head = format!("{total} in {} · ", w.name);
-            let apart = if twins(&all, &w.name).count() > 1 && !w.path.is_empty() { fit_path(&w.path, r.w - 32.0 - measure(&head, 13.0, false), 13.0) } else { mac.saved.name.clone() };
-            head + &apart
-        }
-        None => format!("{total} across {}", super::home::count(all.iter().filter(|w| !w.1.items.is_empty()).count(), "master")),
-    };
-    super::home::title(p, r, "Open items", &sub, 16.0);
-    let top = if all.len() > 1 { 78.0 + strip(p, r, &all, pick) } else { 62.0 };
-
+/// The items of the masters shown: overdue, today, then the newest.
+fn rows<'a>(all: &[Win<'a>], pick: Option<usize>) -> Vec<Row<'a>> {
+    let shown = pick.map_or(all, |i| &all[i..=i]);
     let now = (now_ms() / 1000) as i64 + i64::from(native().utc_offset());
     let mut rows: Vec<Row> = shown
         .iter()
@@ -217,8 +202,43 @@ pub fn draw(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
             })
         })
         .collect();
-    // overdue, today, then the newest
     rows.sort_by(|a, b| a.tone.cmp(&b.tone).then_with(|| b.item.since.cmp(&a.item.since)));
+    rows
+}
+
+/// The row at the top of the list, as (mac, master, item): what stands beside the list when nothing was opened.
+pub(crate) fn first(app: &Phone) -> Option<(String, String, String)> {
+    let all = windows(app);
+    let rows = rows(&all, picked(app, &all));
+    let top = (0..SECTIONS.len()).find_map(|s| rows.iter().find(|r| r.section == s))?;
+    Some((top.win.0.saved.id.clone(), top.win.1.id.clone(), top.item.id.clone()))
+}
+
+pub fn draw(app: &Phone, p: &mut P, r: Rect, bottom: f32, head: Head, selected: Option<(&str, &str, &str)>) {
+    let c = p.c;
+    let all = windows(app);
+    let pick = picked(app, &all);
+    let shown = pick.map_or(&all[..], |i| &all[i..=i]);
+    let total: usize = shown.iter().map(|w| w.1.items.len()).sum();
+    let sub = match pick {
+        Some(i) => {
+            let (mac, w) = all[i];
+            let head = format!("{total} in {} · ", w.name);
+            let apart = if twins(&all, &w.name).count() > 1 && !w.path.is_empty() { fit_path(&w.path, r.w - 32.0 - measure(&head, 13.0, false), 13.0) } else { mac.saved.name.clone() };
+            head + &apart
+        }
+        None => format!("{total} across {}", super::home::count(all.iter().filter(|w| !w.1.items.is_empty()).count(), "master")),
+    };
+    let under = match head {
+        Head::Large => {
+            super::home::title(p, r, "Open items", &sub, 16.0);
+            62.0
+        }
+        Head::Toggle(badge) => toggle_bar(p, r, "Open items", &sub, badge, 0.0) + 2.0,
+    };
+    let top = if all.len() > 1 { under + 16.0 + strip(p, r, under, &all, pick) } else { under };
+
+    let rows = rows(&all, pick);
     // a row says whose it is only where rows of several masters mix
     let whose = pick.is_none() && all.len() > 1;
     let rh = if whose { 52.0 } else { 44.0 };
@@ -238,6 +258,9 @@ pub fn draw(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
             for (n, row) in list.into_iter().enumerate() {
                 if n > 0 {
                     p.fill(x + 41.0, y, w - 56.0, 1.0, 0.0, c.line);
+                }
+                if selected == Some((row.win.0.saved.id.as_str(), row.win.1.id.as_str(), row.item.id.as_str())) {
+                    p.fill(x + 1.0, y + 1.0, w - 2.0, rh - 2.0, 12.0, mix(c.accent, c.surface, 0.18));
                 }
                 let mark = p.ui.snapshot();
                 let (bg, line, ink, glyph) = match section {

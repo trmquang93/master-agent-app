@@ -30,6 +30,10 @@ fn drawn(app: &mut App) -> String {
 }
 
 fn open(app: &mut App) {
+    // at two columns the masters are in the sidebar
+    if app.see().contains("\"sidebar\"") {
+        app.tap("sidebar");
+    }
     app.tap("master:sample-mbp/shop");
     // the demo asks Face ID for the master's screen on a phone; the check passes by itself
     app.settle();
@@ -38,7 +42,7 @@ fn open(app: &mut App) {
 
 #[test]
 fn a_done_worker_shows_its_whole_summary_and_back_returns() {
-    for (name, w, h) in [("done-phone", 393.0, 852.0), ("done-ipad", 1024.0, 1366.0)] {
+    for (name, w, h) in [("done-phone", 393.0, 852.0), ("done-ipad", 1024.0, 1366.0), ("done-ipad-wide", 1180.0, 820.0)] {
         let mut app = with(name, w, h, record(SUMMARY));
         open(&mut app);
         let seen = drawn(&mut app);
@@ -89,4 +93,19 @@ fn coming_back_hides_the_summary_until_face_id() {
     app.cmd("plugin lifecycle Foreground");
     let seen = drawn(&mut app);
     assert!(!seen.contains("Exported 24 icons") && seen.contains("Locked"), "{seen}");
+}
+
+#[test]
+fn unlock_on_the_hidden_summary_shows_the_summary() {
+    let mut app = with("done-unlock", 393.0, 852.0, record(SUMMARY));
+    open(&mut app);
+    app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
+    app.cmd("plugin lifecycle Background");
+    app.cmd("plugin lifecycle Foreground");
+    app.cmd("plugin biometric set {}");
+    app.tap("unlock:sample-mbp/shop/1");
+    let seen = drawn(&mut app);
+    assert!(seen.contains("Exported 24 icons"), "{seen}");
+    app.tap("back");
+    assert!(app.see().contains("done:sample-mbp/shop/icon-export"), "one Back returns to the workers: {}", app.see());
 }

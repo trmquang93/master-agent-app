@@ -315,6 +315,7 @@ impl P<'_> {
             "slash" => open.push(vec![(15.0, 4.0), (9.0, 20.0)]),
             "layers" => { closed.push(vec![(12.0, 3.5), (21.0, 8.5), (12.0, 13.5), (3.0, 8.5)]); open.push(vec![(3.0, 12.5), (12.0, 17.5), (21.0, 12.5)]); open.push(vec![(3.0, 16.5), (12.0, 21.5), (21.0, 16.5)]) }
             "items" => for r in 0..3 { let y = 6.0 + 6.0 * r as f32; open.push(vec![(3.5, y), (5.0, y + 1.5), (7.5, y - 1.5)]); open.push(vec![(11.0, y), (20.5, y)]) },
+            "sidebar" => { closed.push(vec![(3.5, 5.0), (20.5, 5.0), (20.5, 19.0), (3.5, 19.0)]); open.push(vec![(9.5, 5.0), (9.5, 19.0)]) }
             "gear" => for (r, kx) in [(0, 15.0), (1, 8.0), (2, 16.0)] { let y = 6.0 + 6.0 * r as f32; open.push(vec![(3.5, y), (kx - 2.4, y)]); open.push(vec![(kx + 2.4, y), (20.5, y)]); closed.push(ring(kx, y, 2.4, 0.0, 360.0)) },
             "term" => { open.push(vec![(5.0, 8.0), (9.0, 12.0), (5.0, 16.0)]); open.push(vec![(12.0, 17.0), (19.0, 17.0)]) }
             "mac" => { closed.push(rr(5.0, 5.0, 14.0, 10.0, 1.8)); open.push(vec![(2.5, 18.5), (21.5, 18.5)]) }

@@ -25,22 +25,104 @@ use kit::*;
 use rustcanvas::text::{measure, wrap, wrap_code};
 use rustcanvas::*;
 
-/// Wide enough for the three levels side by side.
-const TABLET_W: f32 = 900.0;
+pub(crate) use chat::Spot;
+pub(crate) use items::first as first_item;
+pub(crate) use tablet::{class, widths, ONE_W};
 
-/// The three columns, not the stack of screens.
-fn wide(app: &Phone, w: f32) -> bool {
-    w >= TABLET_W && matches!(app.nav.top(), Screen::Home | Screen::Master(..) | Screen::Chat(_)) && !app.macs.is_empty()
+/// Columns, not the stack of screens: pairing and what comes with it stays one page at any width.
+pub(crate) fn wide(app: &Phone, w: f32) -> bool {
+    class(w) > 1 && matches!(app.nav.top(), Screen::Home | Screen::Master(..) | Screen::Chat(_) | Screen::Item(..) | Screen::Mac(_) | Screen::Done(..)) && !app.macs.is_empty()
 }
 
-/// The pane whose chat is on screen: the open one, or on a wide screen the right column's.
-pub(crate) fn chat_on_screen(app: &Phone, width: f32) -> Option<Key> {
-    if wide(app, width) { tablet::picked(app).1 } else { app.open_chat().cloned() }
-}
-
-/// The pane whose question is on screen: the one the composer writes to, or on a wide screen the right column's.
+/// The pane whose question is on screen: the one the composer writes to, or in columns the chat one's.
 pub(crate) fn read_pane(app: &Phone, width: f32) -> Option<Key> {
-    if wide(app, width) { tablet::picked(app).1 } else { app.composer_key() }
+    if wide(app, width) { (app.shown_tab() == Tab::Masters).then(|| app.shown_pane()).flatten() } else { app.composer_key() }
+}
+
+/// Draws what is made for a whole window in the part of it that starts at `x` and is `w` wide. `typing`: the soft keyboard
+/// pushes it; else only the home indicator does.
+pub(crate) fn column(p: &mut P, x: f32, w: f32, typing: bool, draw: impl FnOnce(&mut P)) {
+    let (full, insets) = (p.ui.viewport, p.ui.insets);
+    p.ui.viewport.w = w;
+    // the header under the window's own buttons steps aside: kit and headers read it here
+    p.ui.insets.left = (crate::native::window_lead() - x).max(0.0);
+    if !typing {
+        p.ui.insets.bottom = p.ui.bar_inset();
+    }
+    let m = p.ui.snapshot();
+    draw(p);
+    p.ui.viewport = full;
+    p.ui.insets = insets;
+    if x != 0.0 {
+        p.ui.shift_since(m, x);
+    }
+}
+
+/// Where a header starts: `plain`, or past the window's own buttons.
+pub(crate) fn lead(p: &P, plain: f32) -> f32 {
+    if p.ui.insets.left > 0.0 { plain.max(p.ui.insets.left + 8.0) } else { plain }
+}
+
+/// The header of a list: the large title, or at two columns a bar with the button that opens the masters; the number is what
+/// waits in other windows.
+#[derive(Clone, Copy)]
+pub(crate) enum Head {
+    Large,
+    Toggle(usize),
+}
+
+/// The bar of the first of two columns: the sidebar button, a title and a line under it, `right` kept free at the end.
+pub(crate) fn toggle_bar(p: &mut P, r: Rect, title: &str, sub: &str, badge: usize, right: f32) -> f32 {
+    let c = p.c;
+    let bx = r.x + lead(p, 10.0);
+    p.fill(bx, r.y + 8.0, 36.0, 36.0, 10.0, c.raised);
+    p.ic("sidebar", bx + 8.0, r.y + 16.0, 20.0, c.fg);
+    p.hit(bx - 4.0, r.y + 4.0, 44.0, 44.0, "Masters", Action::Sidebar);
+    if badge > 0 {
+        p.dot(bx + 25.0, r.y + 1.0, 17.0, c.badge);
+        p.t(&badge.min(99).to_string(), bx + 25.0, r.y + 1.8, 17.0, 11.0, true, 0xFFFFFFFF, C);
+    }
+    let x = bx + 46.0;
+    p.t(title, x, r.y + 5.0, r.right() - x - right - 8.0, 17.0, true, c.fg, L);
+    p.t(sub, x, r.y + 27.0, r.right() - x - right - 8.0, 13.0, false, c.dim, L);
+    p.fill(r.x, r.y + 52.0, r.w, 1.0, 0.0, c.line);
+    53.0
+}
+
+/// The bar that says it is the demo.
+pub(crate) fn demo(p: &mut P, x: f32, y: f32, w: f32) {
+    let c = p.c;
+    p.boxed(x, y, w, 52.0, 16.0, c.answer, c.answer_line);
+    p.t("Demo", x + 16.0, y + 8.0, w - 180.0, 14.0, true, c.fg, L);
+    // a narrow column has no room for all of it beside the two buttons
+    let note = if measure("Nothing here is real", 12.5, false) <= w - 200.0 { "Nothing here is real" } else { "Not real" };
+    p.t(note, x + 16.0, y + 27.0, (w - 200.0).max(0.0), 12.5, false, c.dim, L);
+    p.fill(x + w - 116.0, y + 9.0, 102.0, 34.0, 10.0, c.fg);
+    p.t("Pair a Mac", x + w - 116.0, y + 17.0, 102.0, 13.0, true, c.bg, C);
+    p.hit(x + w - 116.0, y + 4.0, 102.0, 44.0, "Pair a Mac", Action::Pair);
+    p.t("Leave", x + w - 184.0, y + 17.0, 56.0, 13.0, true, c.cyan, C);
+    p.hit(x + w - 184.0, y + 4.0, 56.0, 44.0, "Leave the demo", Action::LeaveSample);
+    hold_swipes(p, "demo-bar", Rect::new(x, y, w, 52.0));
+}
+
+/// A screen with nothing that scrolls, in a window lower than any phone: the page scrolls.
+const PAGE_H: f32 = 640.0;
+
+fn page(p: &mut P, screen: &Screen, draw: impl FnOnce(&mut P)) {
+    let v = p.ui.viewport;
+    let fixed = matches!(screen, Screen::Pairing | Screen::Paired(_) | Screen::PairFail(_) | Screen::Consent | Screen::Update(_) | Screen::Mac(_));
+    if !fixed || v.h >= PAGE_H {
+        return draw(p);
+    }
+    let c = p.c;
+    p.ui.scroll_area("page", v, PAGE_H, |ui, rect| {
+        let (view, insets) = (ui.viewport, ui.insets);
+        ui.viewport.h = rect.y + PAGE_H;
+        ui.insets.top = rect.y + insets.top;
+        draw(&mut P { ui, c, draw: true });
+        ui.viewport = view;
+        ui.insets = insets;
+    });
 }
 
 pub fn view(app: &Phone, ui: &mut Ui<Action>) {
@@ -50,6 +132,11 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
     let c = if dark { DARK } else { LIGHT };
     let mut p = P { ui, c, draw: true };
     p.fill(0.0, 0.0, v.w, v.h, 0.0, c.bg);
+    // the width crossed a breakpoint: the next tick moves the navigation to it
+    if class(v.w) != app.layout {
+        let next = p.ui.now + 16;
+        p.ui.animate_until(next);
+    }
     let tablet = wide(app, v.w);
     let screens = p.ui.snapshot();
     if tablet {
@@ -58,21 +145,21 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
         // the stack draws through a closure of its own `Ui`, so the palette goes in by value
         app.nav.show(p.ui, |ui, screen| {
             let mut p = P { ui, c, draw: true };
-            let v = p.ui.viewport;
-            p.fill(0.0, 0.0, v.w, v.h, 0.0, c.bg);
-            match screen {
-                Screen::Home => home::draw(app, &mut p),
-                Screen::Master(mac, w) => master::draw(app, &mut p, mac, w),
-                Screen::Chat(key) => chat::draw(app, &mut p, key),
-                Screen::Pairing => pair::pairing(&mut p, app.pairing_anywhere()),
-                Screen::Paired(mac) => pair::paired(app, &mut p, mac),
-                Screen::PairFail(why) => pair::fail(&mut p, *why, app.android),
-                Screen::Consent => pair::consent(&mut p),
-                Screen::Update(mac) => pair::update(app, &mut p, mac),
-                Screen::Mac(mac) => pair::mac(app, &mut p, mac),
-                Screen::Item(mac, w, id) => item::draw(app, &mut p, mac, w, id),
-                Screen::Done(mac, w, name) => ended::draw(app, &mut p, mac, w, name),
-            }
+            tablet::single(&mut p, screen, |p| {
+                page(p, screen, |p| match screen {
+                    Screen::Home => home::draw(app, p),
+                    Screen::Master(mac, w) => master::draw(app, p, mac, w),
+                    Screen::Chat(key) => chat::draw(app, p, key),
+                    Screen::Pairing => pair::pairing(p, app.pairing_anywhere()),
+                    Screen::Paired(mac) => pair::paired(app, p, mac),
+                    Screen::PairFail(why) => pair::fail(p, *why, app.android),
+                    Screen::Consent => pair::consent(p),
+                    Screen::Update(mac) => pair::update(app, p, mac),
+                    Screen::Mac(mac) => pair::mac(app, p, mac, true),
+                    Screen::Item(mac, w, id) => item::draw(app, p, mac, w, id, true),
+                    Screen::Done(mac, w, name) => ended::draw(app, p, mac, w, name),
+                })
+            });
         });
     }
     // under a sheet nothing is touched: no tap, and no swipe that would scroll what it covers
@@ -109,23 +196,15 @@ fn overlays(app: &Phone, p: &mut P) {
     let v = p.ui.viewport;
     let insets = p.ui.insets;
     let c = p.c;
-    let on_home = matches!(app.nav.top(), Screen::Home) && v.w < TABLET_W;
     let width = v.w.min(520.0);
     let left = (v.w - width) / 2.0;
-    if app.sample_on() && (on_home || v.w >= TABLET_W) {
-        let y = v.h - insets.bottom - if on_home { TABS_H + 62.0 } else { 62.0 };
-        p.boxed(left + 12.0, y, width - 24.0, 52.0, 16.0, c.answer, c.answer_line);
-        p.t("Demo", left + 28.0, y + 8.0, 160.0, 14.0, true, c.fg, L);
-        p.t("Nothing here is real", left + 28.0, y + 27.0, 180.0, 12.5, false, c.dim, L);
-        p.fill(left + width - 128.0, y + 9.0, 102.0, 34.0, 10.0, c.fg);
-        p.t("Pair a Mac", left + width - 128.0, y + 17.0, 102.0, 13.0, true, c.bg, C);
-        p.hit(left + width - 128.0, y + 4.0, 102.0, 44.0, "Pair a Mac", Action::Pair);
-        p.t("Leave", left + width - 196.0, y + 17.0, 56.0, 13.0, true, c.cyan, C);
-        p.hit(left + width - 196.0, y + 4.0, 56.0, 44.0, "Leave the demo", Action::LeaveSample);
-        hold_swipes(p, "demo-bar", Rect::new(left + 12.0, y, width - 24.0, 52.0));
+    // in columns the first one draws it
+    if app.sample_on() && matches!(app.nav.top(), Screen::Home) && !wide(app, v.w) {
+        demo(p, left + 12.0, v.h - insets.bottom - TABS_H - 62.0, width - 24.0);
     }
     if let Some((_, title, body)) = &app.banner {
-        let y = insets.top + 4.0;
+        // under the window's buttons, where they are
+        let y = insets.top + if crate::native::window_lead() > left + 8.0 { 40.0 } else { 4.0 };
         p.boxed(left + 8.0, y, width - 16.0, 66.0, 20.0, c.answer, c.answer_line);
         p.fill(left + 22.0, y + 14.0, 38.0, 38.0, 9.0, c.bg);
         p.ic("bell", left + 29.0, y + 21.0, 24.0, c.alert_t);
@@ -150,7 +229,7 @@ fn overlays(app: &Phone, p: &mut P) {
             let h = 56.0 + 2.0 * 56.0 + insets.bottom;
             let y = sheet(p, left, width, h);
             p.t("Add", left + 20.0, y + 18.0, 200.0, 17.0, true, c.fg, L);
-            row(p, left, y + 52.0, width, "image", "Attach photos", "From this phone, up to 4", Action::AddPhoto);
+            row(p, left, y + 52.0, width, "image", "Attach photos", &crate::native::worded("From this phone, up to 4"), Action::AddPhoto);
             row(p, left, y + 108.0, width, "slash", "Commands and skills", "Search what this pane can run", Action::Commands);
         }
         Some(Sheet::Confirm { title, body, button, action: _ }) => {
@@ -218,10 +297,10 @@ fn tabs(p: &mut P, on: Tab, badge: usize) {
 fn nav(p: &mut P, r: Rect, title: &str, sub: &str, sub_c: u32, back: bool, right: f32) -> f32 {
     let c = p.c;
     let top = r.y;
-    let x = if back { r.x + 40.0 } else { r.x + 18.0 };
+    let x = if back { r.x + lead(p, 8.0) + 32.0 } else { r.x + lead(p, 18.0) };
     if back {
-        p.ic("left", r.x + 8.0, top + 14.0, 24.0, c.fg);
-        p.hit(r.x, top, 40.0, 52.0, "Back", Action::Back);
+        p.ic("left", x - 32.0, top + 14.0, 24.0, c.fg);
+        p.hit(x - 40.0, top, 40.0, 52.0, "Back", Action::Back);
     }
     let m = p.ui.snapshot();
     p.t(title, x, top + 5.0, r.right() - x - right - 8.0, 17.0, true, c.fg, L);

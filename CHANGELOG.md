@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Phone app: a notification each time a master's turn ends and it waits for you ("<window> finished"). A tap opens that chat at the newest reply; it stays until the chat is read. Sealed like every notification. Turn its sound off with **The master calls or stops** in Settings. Needs the hub and the app of the same change; open windows need no restart.
 
 ### Changed
+- Phone app on an iPad or a wide screen: the columns follow the window. Three from 1100 pt wide, two from 700 pt (the masters become a sidebar), one below. Resizing or turning the device keeps the pane, the draft, attached photos and the scroll place.
 - Phone app: a code edit is folded in with the other calls around it (one row, with the lines added and removed) and shows its whole change only when you open it. While an open group is scrolled, its title stays at the top, and a tap there closes it.
 
 ## [0.12.1] - 2026-12-25

@@ -1,5 +1,6 @@
 //! Pairing and what comes with it: waiting, paired, why not, the notification consent, a Mac too old, one Mac's page.
 use super::*;
+use crate::native::worded;
 use crate::{Fail, Net};
 
 fn bottom(p: &P) -> f32 {
@@ -17,8 +18,9 @@ fn headline(p: &mut P, y: f32, title: &str, text: &str) -> f32 {
 fn close(p: &mut P) {
     let c = p.c;
     let top = p.ui.insets.top;
-    p.ic("x", 14.0, top + 14.0, 24.0, c.fg);
-    p.hit(4.0, top + 4.0, 44.0, 44.0, "Close", Action::Back);
+    let x = lead(p, 14.0);
+    p.ic("x", x, top + 14.0, 24.0, c.fg);
+    p.hit(x - 10.0, top + 4.0, 44.0, 44.0, "Close", Action::Back);
 }
 
 pub fn pairing(p: &mut P, anywhere: bool) {
@@ -26,7 +28,7 @@ pub fn pairing(p: &mut P, anywhere: bool) {
     let top = p.ui.insets.top;
     close(p);
     hero(p, top + 130.0, "wifi", c.cyan, mix(c.accent, c.surface, 0.12), mix(c.accent, c.line, 0.5));
-    headline(p, top + 236.0, "Pairing…", if anywhere { "Reaching your Mac." } else { "Reaching your Mac. The phone and the Mac need to be on the same network." });
+    headline(p, top + 236.0, "Pairing…", &if anywhere { "Reaching your Mac.".into() } else { worded("Reaching your Mac. The phone and the Mac need to be on the same network.") });
 }
 
 pub fn paired(app: &Phone, p: &mut P, mac_id: &str) {
@@ -49,7 +51,7 @@ pub fn paired(app: &Phone, p: &mut P, mac_id: &str) {
         p.boxed(16.0, y, w - 32.0, 62.0, 14.0, c.surface, c.line);
         p.ic("shield", 32.0, y + 20.0, 22.0, c.idle);
         let can = mac.saved.mode == "control";
-        p.t(if can { "This phone can control" } else { "This phone can only view" }, 66.0, y + 11.0, w - 100.0, 15.0, true, c.fg, L);
+        p.t(&worded(if can { "This phone can control" } else { "This phone can only view" }), 66.0, y + 11.0, w - 100.0, 15.0, true, c.fg, L);
         p.t("Set on the Mac when it showed the code", 66.0, y + 33.0, w - 100.0, 13.0, false, c.dim, L);
         y += 62.0;
         y - start
@@ -77,7 +79,7 @@ pub fn fail(p: &mut P, why: Fail, android: bool) {
         Fail::Camera => ("The camera is off", "Allow the camera for Master Agent in the iPhone's Settings, then scan again."),
     };
     hero(p, top + 130.0, "qr", c.bad_t, mix(c.bad, c.surface, 0.08), mix(c.bad, c.line, 0.4));
-    let h = headline(p, top + 236.0, title, text);
+    let h = headline(p, top + 236.0, title, &worded(text));
     if why != Fail::Camera {
         let y = top + 256.0 + h;
         p.boxed(16.0, y, w - 32.0, 70.0, 14.0, c.surface, c.line);
@@ -93,7 +95,7 @@ pub fn consent(p: &mut P) {
     let top = p.ui.insets.top;
     let w = p.ui.viewport.w;
     hero(p, top + 40.0, "bell", c.alert_t, mix(c.alert, c.surface, 0.09), mix(c.alert, c.line, 0.4));
-    let h = headline(p, top + 142.0, "Know when you are needed", "To reach a locked phone, your Mac sends a sealed note through our relay.");
+    let h = headline(p, top + 142.0, "Know when you are needed", &worded("To reach a locked phone, your Mac sends a sealed note through our relay."));
     let y = top + 162.0 + h;
     p.boxed(16.0, y, w - 32.0, 212.0, 14.0, c.surface, c.line);
     for (i, (ic, a, b)) in [("lock", "The relay cannot read it", "Only this phone has the key"), ("layers", "The relay keeps nothing", "It passes the note on and forgets it"), ("bell", "Without it", "You only hear while the app is open")].iter().enumerate() {
@@ -103,7 +105,7 @@ pub fn consent(p: &mut P) {
         }
         p.ic(ic, 32.0, ry + 21.0, 22.0, c.dim);
         p.t(a, 66.0, ry + 14.0, w - 100.0, 15.0, true, c.fg, L);
-        p.t(b, 66.0, ry + 36.0, w - 100.0, 13.0, false, c.dim, L);
+        p.t(&worded(b), 66.0, ry + 36.0, w - 100.0, 13.0, false, c.dim, L);
     }
     let by = bottom(p) - 130.0;
     p.button("Turn on notifications", 16.0, by, w - 32.0, 52.0, true, Action::Consent(true));
@@ -115,8 +117,9 @@ pub fn update(app: &Phone, p: &mut P, mac_id: &str) {
     let top = p.ui.insets.top;
     let w = p.ui.viewport.w;
     let name = app.mac(mac_id).map(|m| m.saved.name.clone()).unwrap_or_default();
-    p.ic("left", 8.0, top + 14.0, 24.0, c.fg);
-    p.hit(0.0, top, 44.0, 52.0, "Back", Action::Back);
+    let x = lead(p, 8.0);
+    p.ic("left", x, top + 14.0, 24.0, c.fg);
+    p.hit(x - 8.0, top, 44.0, 52.0, "Back", Action::Back);
     hero(p, top + 130.0, "mac", c.busy_t, mix(c.busy, c.surface, 0.08), mix(c.busy, c.line, 0.4));
     let h = headline(p, top + 236.0, &format!("Update {name}"), "master-agent on this Mac is too old for this app. You can still read; answering is off until it is updated.");
     let y = top + 256.0 + h;
@@ -129,13 +132,13 @@ pub fn update(app: &Phone, p: &mut P, mac_id: &str) {
 }
 
 /// One Mac: its state, what this phone may do there, and how to leave it.
-pub fn mac(app: &Phone, p: &mut P, mac_id: &str) {
+pub fn mac(app: &Phone, p: &mut P, mac_id: &str, back: bool) {
     let c = p.c;
     let w = p.ui.viewport.w;
     let r = Rect::new(0.0, p.ui.insets.top, w, p.ui.viewport.h - p.ui.insets.top);
     let Some(mac) = app.mac(mac_id) else { return };
     let (net, _) = home::net_text(app, mac);
-    nav(p, r, &mac.saved.name, &net, c.dim, true, 0.0);
+    nav(p, r, &mac.saved.name, &net, c.dim, back, 0.0);
     let mut y = r.y + 70.0;
     if mac.net != Net::Online {
         y += master::offline(p, 16.0, y, w - 32.0, mac) + 16.0;
@@ -154,7 +157,7 @@ pub fn mac(app: &Phone, p: &mut P, mac_id: &str) {
     } else {
         "On"
     };
-    let mut rows = vec![("This phone", if can { "Control" } else { "View only" }.to_string()), ("master-agent", version), ("Masters", mac.saved.masters.len().to_string()), ("Notifications", if mac.saved.relay.is_some() || mac.sample { "Available" } else { "Not set up on this Mac" }.to_string())];
+    let mut rows = vec![("This device", if can { "Control" } else { "View only" }.to_string()), ("master-agent", version), ("Masters", mac.saved.masters.len().to_string()), ("Notifications", if mac.saved.relay.is_some() || mac.sample { "Available" } else { "Not set up on this Mac" }.to_string())];
     if !mac.sample {
         rows.push(("From anywhere", anywhere.to_string()));
     }
@@ -163,7 +166,7 @@ pub fn mac(app: &Phone, p: &mut P, mac_id: &str) {
         if i > 0 {
             p.fill(30.0, y, w - 60.0, 1.0, 0.0, c.line);
         }
-        p.t(a, 30.0, y + 14.0, w * 0.45, 15.0, false, c.fg, L);
+        p.t(&if *a == "This device" { worded("This phone") } else { a.to_string() }, 30.0, y + 14.0, w * 0.45, 15.0, false, c.fg, L);
         p.t(b, w * 0.45, y + 15.0, w * 0.55 - 30.0, 13.0, false, c.dim, R);
         y += 48.0;
     }
@@ -178,5 +181,5 @@ pub fn mac(app: &Phone, p: &mut P, mac_id: &str) {
     }
     p.button("Forget this Mac", 16.0, y, w - 32.0, 52.0, false, Action::Forget(mac_id.to_string()));
     y += 62.0;
-    p.para("Lost this phone? Revoke it on the Mac: Ctrl-] then m, d.", 24.0, y + 6.0, w - 48.0, 13.0, false, c.faint, 3, C);
+    p.para(&worded("Lost this phone? Revoke it on the Mac: Ctrl-] then m, d."), 24.0, y + 6.0, w - 48.0, 13.0, false, c.faint, 3, C);
 }

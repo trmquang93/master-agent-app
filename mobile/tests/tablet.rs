@@ -6,7 +6,7 @@
 mod common;
 use common::mac::Mac;
 use common::{start_sized, App};
-use ma_mobile::{Action, Key, Net, Screen};
+use ma_mobile::{Action, Key, Net, Tab};
 use serde_json::json;
 use std::io::Write;
 
@@ -19,7 +19,6 @@ fn tablet(name: &str) -> App {
 fn the_chat_beside_a_waiting_question_loads_without_a_tap() {
     let mut app = tablet("tablet-sample");
     app.tap("sample");
-    assert!(!matches!(app.rt.app.nav.top(), Screen::Chat(_)), "no chat was picked");
     let key = app.rt.app.asks().first().expect("the sample asks").0.clone();
     assert!(app.rt.app.chats.get(&key).is_some_and(|c| !c.items.is_empty()), "nothing of {key:?} was loaded:\n{}", app.see());
 }
@@ -52,8 +51,9 @@ fn the_chat_beside_a_waiting_question_follows_what_is_said() {
     app.cmd("type run it");
     app.tap("send");
     app.until("the question", |a| a.ask_of(&key).is_some());
-    app.act(Action::Back);
-    assert!(!matches!(app.rt.app.nav.top(), Screen::Chat(_)));
+    // away and back: the column beside the lists shows the pane again, with no tap on it
+    app.act(Action::Tab(Tab::Items));
+    app.act(Action::Tab(Tab::Masters));
 
     let said = json!({"type": "assistant", "cwd": mac.dir.join("work"), "message": {"content": [{"type": "text", "text": "Said while it waits"}]}});
     writeln!(std::fs::OpenOptions::new().append(true).open(mac.dir.join("t.jsonl")).unwrap(), "{said}").unwrap();

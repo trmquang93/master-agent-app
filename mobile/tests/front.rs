@@ -62,7 +62,8 @@ fn a_wide_screen_reads_the_pane_shown_beside_the_list() {
     app.act(Action::Toggle(Switch::FaceId));
     let (question, chat) = front(&mut app);
     assert!(question.as_str().is_some_and(|q| q.starts_with("sample-")), "{question}");
-    assert_eq!(chat, Value::Null);
+    // the column beside the list is that pane's chat
+    assert_eq!(chat, question);
     app.chat(&shop(2));
     assert_eq!(front(&mut app), (id(&shop(2)), id(&shop(2))));
 }

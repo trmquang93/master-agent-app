@@ -13,6 +13,7 @@ struct MasterAgentApp: App {
         #endif
         // before the first view makes the Rust app, which asks it things at once
         setNative(native: PhoneNative())
+        setPad(pad: UIDevice.current.userInterfaceIdiom == .pad)
     }
 
     var body: some Scene {

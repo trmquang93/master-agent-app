@@ -2,7 +2,7 @@
 //! Mac, so this is all there is of it.
 use super::item::{facts, facts_height, text_box, text_height};
 use super::kit::*;
-use super::{age, nav, TABLET_W};
+use super::{age, nav, wide};
 use crate::{now_ms, Key, Phone};
 use rustcanvas::text::wrap;
 use rustcanvas::*;
@@ -23,7 +23,8 @@ pub fn draw(app: &Phone, p: &mut P, mac_id: &str, master: &str, name: &str) {
     let top = nav(p, r, name, &format!("Done · {} · {}", window.name, mac.saved.name), c.dim, true, 0.0);
     // on a phone the master's screen, which led here, is behind Face ID: so is this, after the app was away
     let session = Key::new(mac_id, master, window.master_pane);
-    if v.w < TABLET_W && app.locked(&session) {
+    // beside the list of workers it follows the list, which columns show without the check
+    if !wide(app, app.screen_size.get().0) && app.locked(&session) {
         return super::chat::locked(p, r, &session, app.android);
     }
     let width = v.w.min(640.0);

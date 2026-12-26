@@ -44,7 +44,9 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
         return locked(p, r, key, app.android);
     }
     let bottom_inset = p.ui.insets.bottom;
-    let sample = if app.sample_on() && tablet { 70.0 } else { 0.0 };
+    // the message box and what is over it: no wider than they read well
+    let cw = (r.w - 24.0).min(COMPOSER_W);
+    let cx = r.x + ((r.w - cw) / 2.0).floor();
     let chat = app.chats.get(key);
 
     // the lower block first: it says how much room the chat has
@@ -53,8 +55,16 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
     } else {
         // the "/" list takes the key row's place over the message box, and its room from the chat: a swipe on it moves only it
         let above = slash_height(app, key, r.h - top).map_or(tool_height(pane), |h| h + 8.0);
-        composer_height(app, p, key, r.w) + above + 12.0 + bottom_inset + sample
+        composer_height(app, p, key, cw + 24.0) + above + 12.0 + bottom_inset
     };
+    if let Some(ask) = pane.ask.as_ref().filter(|_| height > r.h - top) {
+        // a window too low for the card: all of it scrolls under the header
+        let area = Rect::new(r.x, r.y + top, r.w, r.h - top);
+        p.ui.scroll_area(&format!("card:{}/{}", pane.pane, ask.content()), area, height, |ui, rect| {
+            answer_block(app, &mut P { ui, c, draw: true }, r, rect.y, key, mac, master, pane, chat);
+        });
+        return;
+    }
     let area = Rect::new(r.x, r.y + top, r.w, r.h - top - height);
     history(app, p, area, key, mac, pane, chat);
     let y = area.bottom();
@@ -63,15 +73,15 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
     } else {
         let above = match slash_height(app, key, r.h - top) {
             Some(h) => {
-                slash_list(app, p, r.x + 12.0, y + 6.0, r.w - 24.0, h);
+                slash_list(app, p, cx, y + 6.0, cw, h);
                 h + 8.0
             }
             None => {
-                tool_row(app, p, key, r.x + 12.0, y + 4.0, r.w - 24.0);
+                tool_row(app, p, key, cx, y + 4.0, cw);
                 tool_height(pane)
             }
         };
-        composer(app, p, key, r.x + 12.0, y + above, r.w - 24.0, "Message");
+        composer(app, p, key, cx, y + above, cw, "Message");
     }
 }
 
@@ -86,6 +96,44 @@ pub fn locked(p: &mut P, r: Rect, key: &Key, android: bool) {
     p.fill(r.x + r.w / 2.0 - 90.0, y + 130.0, 180.0, 46.0, 14.0, c.primary);
     p.t("Unlock", r.x + r.w / 2.0 - 90.0, y + 143.0, 180.0, 15.0, true, c.on_primary, C);
     p.hit(r.x + r.w / 2.0 - 90.0, y + 130.0, 180.0, 46.0, "Unlock", Action::Unlock(key.clone()));
+}
+
+/// The widest the messages, the message box and the answer card get.
+const TEXT_W: f32 = 720.0;
+const COMPOSER_W: f32 = 744.0;
+const CARD_W: f32 = 600.0;
+/// In a window lower than this the answer card is drawn tighter.
+const LOW_H: f32 = 560.0;
+
+/// Where a chat was at its last drawing: the width, the top block, how far into it the top edge was, and whether it rested at its end.
+pub(crate) struct Spot {
+    w: f32,
+    block: String,
+    into: f32,
+    end: bool,
+}
+
+/// At another width the lines wrap anew: the same message stays at the top. A chat at its end stays at the end by itself.
+fn keep_place(app: &Phone, p: &mut P, id: &str, area: Rect, w: f32, blocks: &[Block], heights: &[f32], content: f32) {
+    let mut places = app.place.borrow_mut();
+    let mut at = p.ui.scroll_offsets.get(id).copied().unwrap_or(0.0);
+    if let Some(was) = places.get(id).filter(|was| was.w != w && !was.end) {
+        if let Some(n) = blocks.iter().enumerate().position(|(n, b)| name(b, n) == was.block) {
+            let top: f32 = heights[..n].iter().map(|h| h + 12.0).sum();
+            let to = (top + was.into.min(heights[n])).clamp(0.0, (content - area.h).max(0.0));
+            p.ui.scroll_shifts.insert(id.to_string(), to - at);
+            p.ui.scroll_offsets.insert(id.to_string(), to);
+            at = to;
+        }
+    }
+    let mut top = 0.0;
+    for (n, (b, h)) in blocks.iter().zip(heights).enumerate() {
+        if top + h + 12.0 > at {
+            places.insert(id.to_string(), Spot { w, block: name(b, n), into: at - top, end: at >= content - area.h - 1.0 });
+            return;
+        }
+        top += h + 12.0;
+    }
 }
 
 const SLASH_ROW: f32 = 48.0;
@@ -249,14 +297,15 @@ fn blocks<'a>(chat: &'a Chat, sent: &[&'a Outgoing], working: bool) -> Vec<Block
 fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane, chat: Option<&Chat>) {
     let c = p.c;
     let id = scroll_id(key);
-    let (x, w) = (area.x + 16.0, area.w - 32.0);
+    let w = (area.w - 32.0).min(TEXT_W);
+    let x = area.x + ((area.w - w) / 2.0).floor();
     let sent: Vec<&Outgoing> = app.outbox.iter().filter(|o| o.key == *key).collect();
     let empty: &str = match chat {
         _ if !pane.chat || !sent.is_empty() => "",
         Some(ch) if !ch.items.is_empty() => "",
         Some(ch) if ch.error.is_some() => ch.error.as_deref().unwrap_or(""),
         Some(ch) if ch.loading => "Loading…",
-        _ if mac.net != Net::Online => "Its messages are not on this phone. They load when the Mac answers.",
+        _ if mac.net != Net::Online => "Its messages are not stored here. They load when the Mac answers.",
         _ => "No messages yet.",
     };
     if !empty.is_empty() {
@@ -306,6 +355,7 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
     }
     p.ui.follow_end(&id);
     p.ui.scroll_dismisses_keyboard(&id);
+    keep_place(app, p, &id, area, w, &blocks, &heights, content);
     // what was just opened grows downward: a list resting at its end must not run after it. Just off the end, it stays.
     if app.opened.take() {
         p.ui.scroll_shifts.insert(id.clone(), -2.0);
@@ -516,7 +566,7 @@ fn pictures(app: &Phone, p: &mut P, list: &[&Entry], mine: bool, x: f32, y: f32,
                 None => {
                     p.boxed(bx, y, bw + 2.0, bh, 12.0, c.surface, c.line);
                     p.ic("image", bx + 14.0, y + bh / 2.0 - 12.0, 24.0, c.faint);
-                    p.t("Picture not sent to this phone", bx + 48.0, y + bh / 2.0 - 9.0, bw - 56.0, 13.0, false, c.faint, L);
+                    p.t(&crate::native::worded("Picture not sent to this phone"), bx + 48.0, y + bh / 2.0 - 9.0, bw - 56.0, 13.0, false, c.faint, L);
                 }
             }
         }
@@ -851,7 +901,8 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
         "redacted" => Some("Something that looks like a secret is hidden, so this cannot be approved here. Answer on the Mac."),
         _ => Some("This holds characters nobody can see, so it cannot be approved here. Answer on the Mac."),
     };
-    let (x, w) = (r.x + 10.0, r.w - 20.0);
+    let w = (r.w - 20.0).min(CARD_W);
+    let x = r.x + ((r.w - w) / 2.0).floor();
     let stale = chat.is_some_and(|ch| ch.stale);
 
     // the question's parts
@@ -873,19 +924,23 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
     let body_full = body_lines.len() as f32 * 20.0 + if body_lines.is_empty() { 0.0 } else { 20.0 };
 
     // a choice and the question are never cut short: "always allow" says how far it goes at its end
-    let option_h: Vec<f32> = ask.options.iter().map(|o| 29.0 + wrap(&o.text, w - 78.0, 15.0, false).len().max(1) as f32 * 21.0).collect();
+    let low = p.ui.viewport.h < LOW_H;
+    let (pad, gap, head_h) = if low { (19.0, 6.0, 38.0) } else { (29.0, 8.0, 46.0) };
+    let option_h: Vec<f32> = ask.options.iter().map(|o| pad + wrap(&o.text, w - 78.0, 15.0, false).len().max(1) as f32 * 21.0).collect();
     let blind_h = blind.map_or(0.0, |why| wrap(why, w - 32.0, 14.0, false).len() as f32 * 19.6 + 10.0);
-    let options_h = if blind.is_some() { blind_h + 58.0 } else if ask.options.is_empty() { 58.0 } else { option_h.iter().map(|h| h + 8.0).sum() };
+    let options_h = if blind.is_some() { blind_h + 58.0 } else if ask.options.is_empty() { 58.0 } else { option_h.iter().map(|h| h + gap).sum() };
     let title_h = wrap(&ask.title, w - 32.0, 15.0, false).len().max(1) as f32 * 21.0 + 10.0;
     let view_h = if can { 0.0 } else { 34.0 };
-    let fixed = 46.0 + title_h + options_h + view_h + 10.0;
-    let bottom = p.ui.insets.bottom + if app.sample_on() && r.w < TABLET_W && p.ui.viewport.w >= TABLET_W { 70.0 } else { 0.0 };
+    let fixed = head_h + title_h + options_h + view_h + 10.0;
+    let bottom = p.ui.insets.bottom;
     let asks = app.asks();
-    let next_h = if asks.len() > 1 { 56.0 } else { 8.0 };
+    let next_h = if asks.len() > 1 { if low { 50.0 } else { 56.0 } } else { 8.0 };
     let stale_h = if stale { 72.0 } else { 0.0 };
     // a long command scrolls inside the card: it is never cut off, the buttons stay on screen
-    let room = (r.h - 53.0 - fixed - stale_h - next_h - bottom - 60.0).max(80.0);
-    let body_h = body_full.min(room);
+    let left = r.h - 53.0 - fixed - stale_h - next_h - bottom;
+    let room = if low { left - 2.0 } else { (left - 60.0).max(80.0) };
+    // too low even so: the caller scrolls the whole card, and the command does not scroll inside it
+    let body_h = if low && room < 40.0 { body_full } else { body_full.min(room) };
     let card = fixed + body_h;
     let total = stale_h + card + next_h + bottom;
     if !p.draw {
@@ -903,7 +958,7 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
     p.t(head, x + 33.0, y + 14.0, w - 150.0, 15.0, true, c.fg, L);
     let since = age(master.age(pane, now_ms()));
     p.t(&if since == "now" { "asked just now".to_string() } else { format!("asked {since} ago") }, x + w - 136.0, y + 15.5, 120.0, 12.5, false, c.dim, R);
-    let mut at = y + 42.0;
+    let mut at = y + head_h - 4.0;
     if !body_lines.is_empty() {
         p.fill(x + 14.0, at, w - 28.0, body_h - 4.0, 12.0, c.inset);
         let area = Rect::new(x + 14.0, at + 6.0, w - 28.0, body_h - 16.0);
@@ -968,22 +1023,25 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
             if can {
                 p.hit(x + 12.0, at, w - 24.0, *h, &o.text, Action::Answer(i, ask.id.clone()));
             }
-            at += h + 8.0;
+            at += h + gap;
         }
     }
     p.ui.selectable_since(asked, &format!("ask:{}", ask.id), Rect::new(x, asked_at, w, y + card - asked_at), &ask.title);
     let ny = y + card + 8.0;
     if asks.len() > 1 {
         let n = asks.iter().position(|a| a.0 == *key).unwrap_or(0);
-        p.t(&format!("{} of {} waiting", n + 1, asks.len()), r.x + 20.0, ny + 13.0, 130.0, 13.0, false, c.dim, L);
+        p.t(&format!("{} of {} waiting", n + 1, asks.len()), x + 10.0, ny + 13.0, 130.0, 13.0, false, c.dim, L);
         let (next, _, m, np) = &asks[(n + 1) % asks.len()];
         let who = if np.pane == m.master_pane { format!("{} master", m.name) } else { np.name.clone() };
-        let s = fit(&format!("Next: {who}"), r.w - 200.0, 14.0, true);
+        let s = fit(&format!("Next: {who}"), w - 180.0, 14.0, true);
         let sw = measure(&s, 14.0, true) + 44.0;
-        p.boxed(r.right() - 12.0 - sw, ny, sw, 44.0, 22.0, c.raised, c.line);
-        p.t(&s, r.right() - 12.0 - sw + 16.0, ny + 12.5, sw - 36.0, 14.0, true, c.fg, L);
-        p.ic("right", r.right() - 36.0, ny + 15.0, 14.0, c.dim);
-        p.hit(r.right() - 12.0 - sw, ny, sw, 44.0, &s, Action::OpenChat(next.clone()));
+        // a window's corner holds its resize handle
+        let grab = if crate::native::window_lead() > 0.0 && r.right() - (x + w) < 24.0 { 22.0 } else { 0.0 };
+        let right = x + w - 2.0 - grab;
+        p.boxed(right - sw, ny, sw, 44.0, 22.0, c.raised, c.line);
+        p.t(&s, right - sw + 16.0, ny + 12.5, sw - 36.0, 14.0, true, c.fg, L);
+        p.ic("right", right - 24.0, ny + 15.0, 14.0, c.dim);
+        p.hit(right - sw, ny, sw, 44.0, &s, Action::OpenChat(next.clone()));
     }
     total
 }

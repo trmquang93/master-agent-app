@@ -1,63 +1,191 @@
-//! A wide screen: masters, the workers of one, the chat of one pane, side by side.
+//! The columns of a wide window: masters, the workers of one and the chat of a pane side by side; at medium width the last
+//! two, with the masters as a sidebar over them. Only the width decides. Open items and Settings are a list and what is picked in it.
 use super::*;
-use crate::{Key, Screen};
+use crate::Screen;
 
-/// The column of the tabs.
-pub(super) const LEFT_W: f32 = 330.0;
+/// Two columns from this width, three from the next.
+pub(crate) const TWO_W: f32 = 700.0;
+pub(crate) const THREE_W: f32 = 1100.0;
+/// The masters as a sidebar over two columns.
+const OVER_W: f32 = 320.0;
 
-/// The window of the middle column, and the pane of the right one: the chat picked, or else the question that waits
-/// longest in that window.
-pub(super) fn picked(app: &Phone) -> (Option<(String, String)>, Option<Key>) {
-    let chat = app.open_chat().cloned();
-    let shown = chat.as_ref().map(|k| (k.mac.clone(), k.master.clone())).or_else(|| {
-        app.nav.stack().iter().rev().find_map(|s| match s {
-            Screen::Master(m, w) => Some((m.clone(), w.clone())),
-            _ => None,
-        })
-    });
-    // nothing picked yet: the first question, else the first window
-    let shown = shown.or_else(|| app.asks().first().map(|(k, ..)| (k.mac.clone(), k.master.clone()))).or_else(|| app.macs.iter().find_map(|m| m.saved.masters.first().map(|w| (m.saved.id.clone(), w.id.clone()))));
-    let key = chat.or_else(|| shown.as_ref().and_then(|(mac, w)| app.asks().into_iter().map(|x| x.0).find(|k| k.mac == *mac && k.master == *w)));
-    (shown, key)
+/// How many columns a window this wide has.
+pub(crate) fn class(w: f32) -> u8 {
+    if w >= THREE_W {
+        3
+    } else if w >= TWO_W {
+        2
+    } else {
+        1
+    }
+}
+
+/// The widths of the masters column and of the middle one.
+pub(crate) fn widths(w: f32) -> (f32, f32) {
+    match class(w) {
+        3 if w >= 1300.0 => (320.0, 360.0),
+        3 => (300.0, 320.0),
+        _ => (OVER_W, (w * 0.38).round().clamp(300.0, 340.0)),
+    }
 }
 
 pub fn draw(app: &Phone, p: &mut P) {
     let v = p.ui.viewport;
     let c = p.c;
-    let top = p.ui.insets.top;
-    let (a, b) = (LEFT_W, 340.0);
-    let chat = app.open_chat().cloned();
-    let (shown, key) = picked(app);
-    let height = v.h - top;
-    let selected = shown.as_ref().map(|(m, w)| (m.as_str(), w.as_str()));
-    let bottom = p.ui.insets.bottom + if app.sample_on() { 70.0 } else { 0.0 };
-    match app.tab {
-        Tab::Masters => home::masters(app, p, Rect::new(0.0, top, a, height), bottom, selected),
-        Tab::Items => {
-            items::draw(app, p, Rect::new(0.0, top, a, height), bottom);
-            back_to_masters(p, a, top);
-        }
-        Tab::Settings => {
-            home::settings(app, p, Rect::new(0.0, top, a, height), bottom);
-            back_to_masters(p, a, top);
-        }
+    let three = class(v.w) == 3;
+    let (side, mid) = widths(v.w);
+    let x_mid = if three { side + 1.0 } else { 0.0 };
+    let x_det = x_mid + mid + 1.0;
+    let det = v.w - x_det;
+    let tab = app.shown_tab();
+    let shown = (tab == Tab::Masters).then(|| app.shown_pane()).flatten();
+    let window = app.shown_window();
+    let screens = p.ui.snapshot();
+    p.fill(x_det, 0.0, det, v.h, 0.0, c.chat);
+    if three {
+        column(p, 0.0, side, false, |p| sidebar(app, p, window.as_ref()));
+        p.fill(side, 0.0, 1.0, v.h, 0.0, c.line);
     }
-    p.fill(a, 0.0, 1.0, v.h, 0.0, c.line);
-    let Some((mac, w)) = shown else { return };
-    master::panel(app, p, Rect::new(a + 1.0, top, b - 1.0, height), &mac, &w, Some(chat.as_ref().map(|k| k.pane)));
-    p.fill(a + b, 0.0, 1.0, v.h, 0.0, c.line);
-    let right = Rect::new(a + b + 1.0, top, v.w - a - b - 1.0, height);
-    match key {
-        Some(k) => chat::panel(app, p, right, &k, true),
-        None => {
-            p.fill(right.x, 0.0, right.w, v.h, 0.0, c.chat);
-            p.t("Pick a pane to read it.", right.x, v.h / 2.0, right.w, 15.0, false, c.faint, C);
-        }
+    column(p, x_mid, mid, false, |p| middle(app, p, tab, window.as_ref(), shown.as_ref(), !three));
+    p.fill(x_mid + mid, 0.0, 1.0, v.h, 0.0, c.line);
+    match tab {
+        // the keyboard pushes this column alone: it has the message box
+        Tab::Masters => match app.nav.top() {
+            // a worker of the Done section stands where the chat was, and Back returns to it
+            Screen::Done(mac, w, name) => reading(p, x_det, det, |p| ended::draw(app, p, mac, w, name)),
+            _ => column(p, x_det, det, true, |p| {
+                let r = whole(p);
+                match &shown {
+                    Some(k) => chat::panel(app, p, r, k, true),
+                    None => pick(p, "Pick a pane to read it."),
+                }
+            }),
+        },
+        Tab::Items => match app.shown_item() {
+            Some((mac, w, id)) => reading(p, x_det, det, |p| item::draw(app, p, &mac, &w, &id, false)),
+            None => column(p, x_det, det, false, |p| pick(p, "Nothing open here.")),
+        },
+        Tab::Settings => match app.shown_mac() {
+            Some(mac) => reading(p, x_det, det, |p| pair::mac(app, p, &mac, false)),
+            None => column(p, x_det, det, false, |p| pick(p, "Pair a Mac to see it here.")),
+        },
+    }
+    if !three && app.sidebar {
+        p.ui.inert_since(screens);
+        p.fill(0.0, 0.0, v.w, v.h, 0.0, 0x99000000);
+        p.hit(0.0, 0.0, v.w, v.h, "Close the sidebar", Action::Sidebar);
+        hold_swipes(p, "scrim", Rect::new(OVER_W, 0.0, v.w - OVER_W, v.h));
+        column(p, 0.0, OVER_W, false, |p| {
+            let h = p.ui.viewport.h;
+            p.ui.hit(Rect::new(0.0, 0.0, OVER_W, h), Action::Noop);
+            sidebar(app, p, window.as_ref())
+        });
+        p.fill(OVER_W, 0.0, 1.0, v.h, 0.0, c.line2);
     }
 }
 
-fn back_to_masters(p: &mut P, w: f32, top: f32) {
+/// The column under the status bar.
+fn whole(p: &P) -> Rect {
+    let v = p.ui.viewport;
+    Rect::new(0.0, p.ui.insets.top, v.w, v.h - p.ui.insets.top)
+}
+
+/// A page of text in the last column: no wider than it reads well.
+fn reading(p: &mut P, x: f32, w: f32, draw: impl FnOnce(&mut P)) {
+    let narrow = w.min(640.0);
+    column(p, x + ((w - narrow) / 2.0).floor(), narrow, false, draw);
+}
+
+fn pick(p: &mut P, what: &str) {
+    let v = p.ui.viewport;
     let c = p.c;
-    p.t("Done", w - 70.0, top + 12.0, 54.0, 15.0, true, c.cyan, R);
-    p.hit(w - 74.0, top, 66.0, 44.0, "Done", Action::Tab(Tab::Masters));
+    p.t(what, 0.0, v.h / 2.0, v.w, 15.0, false, c.faint, C);
+}
+
+/// The first column of two, the middle one of three.
+fn middle(app: &Phone, p: &mut P, tab: Tab, window: Option<&(String, String)>, shown: Option<&Key>, toggle: bool) {
+    let r = whole(p);
+    let c = p.c;
+    p.fill(0.0, 0.0, r.w, p.ui.viewport.h, 0.0, c.bg);
+    // the demo bar ends the first column
+    let demo_h = if toggle && app.sample_on() { 70.0 } else { 0.0 };
+    let bottom = p.ui.insets.bottom + demo_h;
+    let head = if toggle { Head::Toggle(app.asks_elsewhere(window)) } else { Head::Large };
+    match tab {
+        Tab::Masters => match window {
+            Some((mac, w)) => master::panel(app, p, Rect::new(r.x, r.y, r.w, r.h - demo_h), mac, w, Some((shown.map(|k| k.pane), head))),
+            // no window anywhere: the masters themselves say why
+            None => {
+                home::masters(app, p, r, bottom, None, 0.0);
+            }
+        },
+        Tab::Items => {
+            let picked = app.shown_item();
+            items::draw(app, p, r, bottom, head, picked.as_ref().map(|(m, w, i)| (m.as_str(), w.as_str(), i.as_str())));
+        }
+        Tab::Settings => home::settings(app, p, r, bottom, head, app.shown_mac().as_deref()),
+    }
+    if demo_h > 0.0 {
+        let y = p.ui.viewport.h - p.ui.insets.bottom - 60.0;
+        demo(p, 10.0, y, r.w - 20.0);
+    }
+}
+
+const NAV_H: f32 = 40.0;
+
+/// The masters, and under them the three places.
+fn sidebar(app: &Phone, p: &mut P, window: Option<&(String, String)>) {
+    let v = p.ui.viewport;
+    let c = p.c;
+    let r = whole(p);
+    p.fill(0.0, 0.0, v.w, v.h, 0.0, c.bg);
+    let demo_h = if app.sample_on() { 60.0 } else { 0.0 };
+    let foot = demo_h + 2.0 * NAV_H + 12.0 + p.ui.insets.bottom;
+    let tab = app.shown_tab();
+    let selected = window.filter(|_| tab == Tab::Masters).map(|(m, w)| (m.as_str(), w.as_str()));
+    let hidden = home::masters(app, p, Rect::new(0.0, r.y, v.w, r.h - foot), 0.0, selected, NAV_H);
+    let mut y = v.h - foot - if hidden { NAV_H } else { 0.0 };
+    p.fill(0.0, y, v.w, 1.0, 0.0, c.line);
+    y += 6.0;
+    if app.sample_on() {
+        demo(p, 10.0, y, v.w - 20.0);
+        y += demo_h;
+    }
+    if hidden {
+        let n = app.asks().len();
+        place(p, y, "bell", "Needs you", false, Action::Needs);
+        p.dot(v.w - 42.0, y + 10.0, 20.0, mix(c.alert, c.surface, 0.22));
+        p.t(&n.to_string(), v.w - 42.0, y + 12.0, 20.0, 12.0, true, c.alert_t, C);
+        y += NAV_H;
+    }
+    place(p, y, "items", "Open items", tab == Tab::Items, Action::Tab(Tab::Items));
+    let open: usize = app.macs.iter().flat_map(|m| &m.saved.masters).map(|w| w.items.len()).sum();
+    if open > 0 {
+        p.t(&open.to_string(), v.w - 70.0, y + 11.0, 48.0, 13.0, false, c.faint, R);
+    }
+    y += NAV_H;
+    place(p, y, "gear", "Settings", tab == Tab::Settings, Action::Tab(Tab::Settings));
+}
+
+fn place(p: &mut P, y: f32, icon: &str, label: &str, on: bool, a: Action) {
+    let c = p.c;
+    let w = p.ui.viewport.w;
+    if on {
+        p.fill(10.0, y, w - 20.0, NAV_H, 10.0, mix(c.accent, c.surface, 0.18));
+    }
+    p.ic(icon, 20.0, y + 10.0, 20.0, c.fg);
+    p.t(label, 52.0, y + 10.0, w - 120.0, 15.0, on, c.fg, L);
+    p.hit(10.0, y, w - 20.0, NAV_H, label, a);
+}
+
+/// The masters are one column at this width: what the stack shows is centred and no wider than this.
+pub(crate) const ONE_W: f32 = 600.0;
+
+/// A screen of the stack in one column.
+pub(crate) fn single(p: &mut P, screen: &Screen, draw: impl FnOnce(&mut P)) {
+    let v = p.ui.viewport;
+    let w = v.w.min(ONE_W);
+    let bg = if matches!(screen, Screen::Chat(_) | Screen::Item(..)) { p.c.chat } else { p.c.bg };
+    p.fill(0.0, 0.0, v.w, v.h, 0.0, bg);
+    column(p, ((v.w - w) / 2.0).floor(), w, true, draw);
 }

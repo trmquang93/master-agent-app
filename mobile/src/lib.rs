@@ -51,7 +51,7 @@ pub fn now_ms() -> u64 {
 
 /// What this phone is called in the Mac's list of paired devices.
 fn device_name(android: bool) -> String {
-    (if android { "Android phone" } else { "iPhone" }).into()
+    (if android { "Android phone" } else { crate::native::device() }).into()
 }
 
 /// A pane of a Mac.
@@ -123,6 +123,10 @@ pub enum Switch {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Tab(Tab),
+    /// At two columns: the masters over them, shown or put away.
+    Sidebar,
+    /// The pinned row at the foot of the sidebar: bring the questions into view.
+    Needs,
     Back,
     Pair,
     Sample,
@@ -420,6 +424,17 @@ pub struct Phone {
     pub pictures: std::collections::HashMap<String, (u32, u32)>,
     pub viewer: Option<pictures::Viewer>,
     screen_size: std::cell::Cell<(f32, f32)>,
+    /// how many columns the last frame's width has (`ui::class`)
+    layout: u8,
+    pub sidebar: bool,
+    /// the pane last shown in a chat: what the chat column shows again
+    sel: Option<Key>,
+    /// the column used last, which narrowing keeps: 0 the masters, 1 one master's workers, 2 the chat
+    focus: u8,
+    /// the chat that narrowing put away: it stays open to Face ID until the person goes elsewhere
+    folded: Option<Key>,
+    /// the top block of each chat at its last drawing, so that another width starts at the same message
+    pub(crate) place: RefCell<HashMap<String, ui::Spot>>,
     pub expanded: HashSet<String>,
     /// something was opened since the chat was last drawn
     opened: Cell<bool>,
@@ -464,8 +479,6 @@ pub struct Phone {
     push: PushState,
     /// the rules last handed to `notes`, so that only a change is
     tidied: Vec<Value>,
-    /// the chat last shown without being picked
-    beside: Option<Key>,
     /// what was last said to be on screen
     front: Value,
     /// a tapped notification whose pane is not here yet
@@ -527,6 +540,12 @@ impl App for Phone {
             pictures: Default::default(),
             viewer: None,
             screen_size: Default::default(),
+            layout: 1,
+            sidebar: false,
+            sel: None,
+            focus: 0,
+            folded: None,
+            place: Default::default(),
             expanded: HashSet::new(),
             opened: Cell::new(false),
             pinned: RefCell::new(None),
@@ -556,7 +575,6 @@ impl App for Phone {
             scan: None,
             push: PushState::default(),
             tidied: Vec::new(),
-            beside: None,
             front: Value::Null,
             open_later: None,
             sealed_later: None,
@@ -609,13 +627,17 @@ impl App for Phone {
         if self.toast.as_ref().is_some_and(|(_, until)| *until <= now) {
             self.toast = None;
         }
+        let width = self.screen_size.get().0;
+        if width > 0.0 && ui::class(width) != self.layout {
+            self.cross(ui::class(width), cx);
+        }
         if let Some(dy) = self.anchor_dy.take() {
             if let Some((key, _)) = self.anchor.take() {
                 cx.scroll_by(&ui::scroll_id(&key), dy);
             }
         }
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
-        if let Some(key) = self.shown_chat() {
+        if let Some(key) = self.open_chat().cloned() {
             for (entry, id) in wanted {
                 self.ask_picture(key.clone(), entry, id, false, cx);
             }
@@ -636,7 +658,11 @@ impl App for Phone {
         if self.sheet.is_some() {
             return Some(Action::CloseSheet);
         }
-        self.nav.can_pop().then_some(Action::Back)
+        if self.sidebar {
+            return Some(Action::Sidebar);
+        }
+        // columns stand side by side: nothing to go back to
+        (self.nav.can_pop() && !ui::wide(self, self.screen_size.get().0)).then_some(Action::Back)
     }
 
     fn back_drag(&mut self, event: BackDrag, cx: &mut Cx) -> bool {
@@ -651,6 +677,7 @@ impl App for Phone {
 
     fn on_edit(&mut self, field: &str, edit: Edit, cx: &mut Cx) -> bool {
         let Some(key) = field.strip_prefix("composer:").and_then(Key::parse) else { return false };
+        self.focus = 2;
         let changed = edit.apply(self.drafts.entry(key).or_default());
         self.sync_slash(cx);
         changed
@@ -798,6 +825,8 @@ impl App for Phone {
             A::Banner => "banner".into(),
             A::UnlockMac(m) => format!("unlock-mac:{m}"),
             A::ForgetPassword(m) => format!("forget-password:{m}"),
+            A::Sidebar => "sidebar".into(),
+            A::Needs => "needs".into(),
             A::Noop => "noop".into(),
         }
     }
@@ -885,6 +914,8 @@ impl App for Phone {
             "banner" => A::Banner,
             "unlock-mac" => A::UnlockMac(arg_s()),
             "forget-password" => A::ForgetPassword(arg_s()),
+            "sidebar" => A::Sidebar,
+            "needs" => A::Needs,
             "noop" => A::Noop,
             _ => return None,
         })
@@ -1066,7 +1097,7 @@ impl Phone {
 
     /// The view saw a picture it does not have: it is asked for at the next tick, unless it is on its way or the Mac is away.
     pub(crate) fn want_picture(&self, ui: &mut Ui<Action>, entry: (u64, u64), id: &str) {
-        let Some(key) = &self.shown_chat() else { return };
+        let Some(key) = self.open_chat() else { return };
         if self.asking(key, id) || !self.mac(&key.mac).is_some_and(|m| m.net == Net::Online) {
             return;
         }
@@ -1094,7 +1125,7 @@ impl Phone {
 
     /// A tap on a link of an answer that names a picture: shown, or asked for first.
     fn open_picture_link(&mut self, to: &str, cx: &mut Cx) {
-        let Some(key) = self.shown_chat() else { return };
+        let Some(key) = self.open_chat().cloned() else { return };
         let found = self.chats.get(&key).and_then(|c| {
             c.items.iter().rev().find_map(|e| pictures::listed(e).into_iter().find(|p| p.path == Some(to)).map(|p| ((e.o, e.i), p.id.to_string(), p.name)))
         });
@@ -1113,14 +1144,157 @@ impl Phone {
         }
     }
 
-    /// The chat that is read: the open one, or the one a wide screen shows beside a waiting question without a tap.
-    pub(crate) fn shown_chat(&self) -> Option<Key> {
-        ui::chat_on_screen(self, self.screen_size.get().0)
+    // ---- columns --------------------------------------------------------------------------------------------------------------------
+
+    /// The width shows more than one column.
+    fn columns(&self) -> bool {
+        self.layout > 1
     }
 
-    /// Links of the Mac whose chat is shown beat every 2 seconds, for its news.
+    /// The place the columns are about.
+    pub(crate) fn shown_tab(&self) -> Tab {
+        match self.nav.top() {
+            Screen::Item(..) => Tab::Items,
+            Screen::Mac(_) => Tab::Settings,
+            Screen::Master(..) | Screen::Chat(_) | Screen::Done(..) => Tab::Masters,
+            _ => self.tab,
+        }
+    }
+
+    /// The pane of the chat column.
+    pub(crate) fn shown_pane(&self) -> Option<Key> {
+        self.open_chat().cloned()
+    }
+
+    /// The window whose workers the middle column lists, as (mac, master).
+    pub(crate) fn shown_window(&self) -> Option<(String, String)> {
+        let open = self.nav.stack().iter().rev().find_map(|s| match s {
+            Screen::Chat(k) => Some((k.mac.clone(), k.master.clone())),
+            Screen::Master(m, w) | Screen::Done(m, w, _) => Some((m.clone(), w.clone())),
+            _ => None,
+        });
+        open.filter(|(m, w)| self.mac(m).is_some_and(|m| m.master(w).is_some())).or_else(|| self.first_window())
+    }
+
+    /// The window of the question that waits longest, else the first one.
+    fn first_window(&self) -> Option<(String, String)> {
+        let ask = self.asks().first().map(|(k, ..)| (k.mac.clone(), k.master.clone()));
+        ask.or_else(|| self.macs.iter().find_map(|m| m.saved.masters.first().map(|w| (m.saved.id.clone(), w.id.clone()))))
+    }
+
+    /// The open item beside the list: the one opened, else the first.
+    pub(crate) fn shown_item(&self) -> Option<(String, String, String)> {
+        match self.nav.top() {
+            Screen::Item(m, w, i) => Some((m.clone(), w.clone(), i.clone())),
+            _ => ui::first_item(self),
+        }
+    }
+
+    /// The Mac beside the settings: the one opened, else the first.
+    pub(crate) fn shown_mac(&self) -> Option<String> {
+        match self.nav.top() {
+            Screen::Mac(m) => Some(m.clone()),
+            _ => self.macs.first().map(|m| m.saved.id.clone()),
+        }
+    }
+
+    /// Questions that wait in other windows than this one.
+    pub(crate) fn asks_elsewhere(&self, window: Option<&(String, String)>) -> usize {
+        self.asks().iter().filter(|(k, ..)| window.is_none_or(|(m, w)| k.mac != *m || k.master != *w)).count()
+    }
+
+    fn master_key(&self, mac: &str, master: &str) -> Option<Key> {
+        let pane = self.mac(mac)?.master(master)?.master_pane;
+        Some(Key::new(mac, master, pane))
+    }
+
+    /// In columns the chat beside the list is a real chat on the stack, so that writing and answering work as on the phone.
+    /// Nothing is prompted for here: a session nobody tapped shows its lock.
+    fn fill_columns(&mut self, cx: &mut Cx) {
+        if !self.columns() || self.shown_tab() != Tab::Masters {
+            return;
+        }
+        let window = match self.nav.top() {
+            Screen::Home => None,
+            Screen::Master(m, w) => Some((m.clone(), w.clone())),
+            _ => return,
+        };
+        // a master's screen or a tap on a master is about its own pane; else what was shown last, or who waits
+        let key = match &window {
+            Some((m, w)) => self.master_key(m, w),
+            None => {
+                let last = self.sel.clone().filter(|k| self.pane(k).is_some());
+                last.or_else(|| self.asks().first().map(|a| a.0.clone())).or_else(|| self.first_window().and_then(|(m, w)| self.master_key(&m, &w)))
+            }
+        };
+        let Some(key) = key.filter(|k| self.pane(k).is_some()) else { return };
+        // a tap on a master asks for Face ID, as its screen does on the phone
+        let tapped = window.is_some() && self.session != self.composer_key();
+        if window.is_none() {
+            self.nav.push(Screen::Master(key.mac.clone(), key.master.clone()), cx);
+        }
+        self.nav.push(Screen::Chat(key.clone()), cx);
+        if !tapped {
+            self.session = Some(key.clone());
+        }
+        self.fetch_chat(key, cx);
+    }
+
+    /// The window was resized across a breakpoint.
+    fn cross(&mut self, class: u8, cx: &mut Cx) {
+        let from = std::mem::replace(&mut self.layout, class);
+        self.sidebar = false;
+        if class == 1 {
+            // a Done worker stood in the chat's place: on one screen it follows the workers, as on the phone
+            if let Screen::Done(..) = self.nav.top() {
+                let done = self.nav.top().clone();
+                self.nav.pop(cx);
+                if self.open_chat().is_some() {
+                    self.folded = self.open_chat().cloned();
+                    self.nav.pop(cx);
+                }
+                self.nav.push(done, cx);
+            }
+            if self.open_chat().is_some() && self.focus < 2 {
+                self.folded = self.open_chat().cloned();
+                self.nav.pop(cx);
+            }
+            if matches!(self.nav.top(), Screen::Master(..)) && self.focus < 1 {
+                self.nav.pop(cx);
+            }
+            // a resize asks for nothing
+            self.session = self.composer_key();
+        } else if from == 1 {
+            self.focus = match self.nav.top() {
+                Screen::Chat(_) => 2,
+                Screen::Master(..) => 1,
+                _ => 0,
+            };
+        }
+        self.settle_screen(cx);
+        self.watch();
+    }
+
+    /// What an action says about the column in use.
+    fn used(&mut self, action: &Action) {
+        use Action as A;
+        self.focus = match action {
+            A::Tab(_) => 0,
+            A::OpenMaster(..) | A::OpenDone(..) => 1,
+            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Send | A::Attach | A::Commands | A::AskMaster(..) | A::Models(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
+            _ => self.focus,
+        };
+        if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::AskMaster(..) | A::Back) {
+            self.folded = None;
+        }
+        if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::OpenMac(_) | A::Pair | A::Sample | A::LeaveSample) {
+            self.sidebar = false;
+        }
+    }
+
+    /// Links of the Mac whose chat is open beat every 2 seconds, for its news.
     fn watch(&self) {
-        let open = self.shown_chat().map(|k| k.mac);
+        let open = self.open_chat().map(|k| k.mac.clone());
         for m in &self.macs {
             if let Some(l) = &m.link {
                 l.send(Cmd::Watch(open.as_deref() == Some(m.saved.id.as_str())));
@@ -1131,7 +1305,10 @@ impl Phone {
     // ---- actions --------------------------------------------------------------------------------------------------------------------
 
     fn act(&mut self, action: Action, cx: &mut Cx) {
+        self.used(&action);
         match action {
+            Action::Sidebar => self.sidebar = !self.sidebar,
+            Action::Needs => cx.scroll_by("masters", 100_000.0),
             Action::Tab(t) => {
                 self.tab = t;
                 while self.nav.can_pop() {
@@ -1173,11 +1350,20 @@ impl Phone {
             }
             Action::Pair => {
                 self.sheet = None;
-                self.scan = Some(rustcanvas_plugin_qr::scan(cx, rustcanvas_plugin_qr::Scan { title: "Pair a Mac", hints: &["On the Mac: press Ctrl-] then m, s", "Point this phone at the code"] }));
+                self.scan = Some(rustcanvas_plugin_qr::scan(cx, rustcanvas_plugin_qr::Scan { title: "Pair a Mac", hints: &["On the Mac: press Ctrl-] then m, s", &crate::native::worded("Point this phone at the code")] }));
             }
             Action::Sample => self.enter_sample(cx),
             Action::LeaveSample => self.leave_sample(cx),
             Action::OpenMaster(mac, master) => {
+                if self.columns() {
+                    if self.shown_tab() == Tab::Masters && self.shown_window() == Some((mac.clone(), master.clone())) {
+                        return;
+                    }
+                    self.tab = Tab::Masters;
+                    while self.nav.can_pop() {
+                        self.nav.pop(cx);
+                    }
+                }
                 if self.mac(&mac).is_some_and(|m| m.upgrade.as_deref() == Some("mac")) && self.nav.top() == &Screen::Home {
                     self.nav.push(Screen::Update(mac), cx);
                 } else if self.nav.top() != &Screen::Master(mac.clone(), master.clone()) {
@@ -1191,8 +1377,20 @@ impl Phone {
                 }
             }
             Action::OpenChat(key) => self.show_chat(key, cx),
-            Action::OpenItem(mac, master, id) => self.nav.push(Screen::Item(mac, master, id), cx),
-            Action::OpenDone(mac, master, name) => self.nav.push(Screen::Done(mac, master, name), cx),
+            Action::OpenDone(mac, master, name) => {
+                // beside the list the next one takes its place
+                if self.columns() && matches!(self.nav.top(), Screen::Done(..)) {
+                    self.nav.pop(cx);
+                }
+                self.nav.push(Screen::Done(mac, master, name), cx)
+            }
+            Action::OpenItem(mac, master, id) => {
+                // beside the list the next one takes its place
+                if self.columns() && matches!(self.nav.top(), Screen::Item(..)) {
+                    self.nav.pop(cx);
+                }
+                self.nav.push(Screen::Item(mac, master, id), cx)
+            }
             Action::AskMaster(mac, master, id) => {
                 let Some(pane) = self.mac(&mac).and_then(|m| m.master(&master)).map(|w| w.master_pane) else { return };
                 let key = Key::new(&mac, &master, pane);
@@ -1208,11 +1406,11 @@ impl Phone {
                 self.show_chat(key, cx);
             }
             Action::Answer(choice, ask) => {
-                let Some(key) = self.shown_chat() else { return };
+                let Some(key) = self.open_chat().cloned() else { return };
                 self.deed(Deed::Answer { key, ask, choice }, cx);
             }
             Action::Key(k, ask) => {
-                let Some(key) = self.shown_chat() else { return };
+                let Some(key) = self.open_chat().cloned() else { return };
                 self.deed(Deed::Keys { key, ask, keys: vec![k] }, cx);
             }
             Action::Send => self.send(cx),
@@ -1253,7 +1451,8 @@ impl Phone {
             }
             Action::Unlock(key) => {
                 // on a wide screen a session can be shown that nothing opened yet
-                if self.composer_key().as_ref() != Some(&key) {
+                // a Done worker's hidden summary is opened where it is
+                if self.composer_key().as_ref() != Some(&key) && !matches!(self.nav.top(), Screen::Done(..)) {
                     self.show_chat(key.clone(), cx);
                     self.session = Some(key.clone());
                 }
@@ -1298,13 +1497,13 @@ impl Phone {
                     self.opened.set(true);
                 } else if let Some((_, depth)) = self.pinned.take().filter(|p| p.0 == id) {
                     // closed from its pinned title: the group's row lands where the title was, a little under the edge
-                    if let Some(key) = &self.shown_chat() {
+                    if let Some(key) = self.open_chat() {
                         cx.scroll_by(&ui::scroll_id(key), -(depth + 8.0));
                     }
                 }
             }
             Action::LoadOlder => {
-                let Some(key) = self.shown_chat() else { return };
+                let Some(key) = self.open_chat().cloned() else { return };
                 let Some(c) = self.chats.get(&key).filter(|c| c.more && !c.loading) else { return };
                 let (before, id) = (c.start, key.mac.clone());
                 self.chats.entry(key.clone()).or_default().loading = true;
@@ -1327,12 +1526,17 @@ impl Phone {
                     self.save();
                 }
             }
-            Action::OpenMac(mac) => self.nav.push(Screen::Mac(mac), cx),
+            Action::OpenMac(mac) => {
+                if self.columns() && matches!(self.nav.top(), Screen::Mac(_)) {
+                    self.nav.pop(cx);
+                }
+                self.nav.push(Screen::Mac(mac), cx)
+            }
             Action::Forget(mac) => {
                 let name = self.mac(&mac).map(|m| m.saved.name.clone()).unwrap_or_default();
                 self.sheet = Some(Sheet::Confirm {
                     title: format!("Forget {name}?"),
-                    body: "This phone stops being paired with it. To come back, scan a new code on the Mac.".into(),
+                    body: crate::native::worded("This phone stops being paired with it. To come back, scan a new code on the Mac."),
                     button: "Forget this Mac".into(),
                     action: Action::Forget(mac),
                 });
@@ -1340,7 +1544,7 @@ impl Phone {
             Action::ViewOnly(mac) => {
                 self.sheet = Some(Sheet::Confirm {
                     title: "Drop to view only?".into(),
-                    body: "This phone will only read. Only the Mac can give control back.".into(),
+                    body: crate::native::worded("This phone will only read. Only the Mac can give control back."),
                     button: "View only".into(),
                     action: Action::ViewOnly(mac),
                 });
@@ -1413,7 +1617,7 @@ impl Phone {
                     m.saved.password = false;
                 }
                 self.save();
-                self.say("The Mac's password is removed from this phone.", cx);
+                self.say(&crate::native::worded("The Mac's password is removed from this phone."), cx);
             }
             Action::Noop => {}
             Action::Banner => {
@@ -1437,15 +1641,31 @@ impl Phone {
         if self.pane(&key).is_none() {
             return;
         }
+        // beside the list it is already there; a tap on it asks to open it
+        if self.columns() && self.open_chat() == Some(&key) {
+            if self.locked(&key) {
+                self.ask_face(Guarded::Open(key), "Open the session", cx);
+            }
+            return;
+        }
         self.sheet = None;
         self.viewer = None;
-        self.photos.clear();
+        // beside the list, coming back to the chat that was there keeps what was attached to it
+        if !(self.columns() && self.sel.as_ref() == Some(&key)) {
+            self.photos.clear();
+        }
         cx.dismiss_keyboard();
         if let Some(c) = self.chats.get_mut(&key) {
             (c.stale, c.loading, c.error) = (false, false, None);
         }
-        // one chat on the stack: "next question" replaces it
-        if matches!(self.nav.top(), Screen::Chat(_)) {
+        // one chat on the stack: "next question" replaces it. Beside the list the window under it follows.
+        if self.columns() {
+            self.tab = Tab::Masters;
+            while self.nav.can_pop() {
+                self.nav.pop(cx);
+            }
+            self.nav.push(Screen::Master(key.mac.clone(), key.master.clone()), cx);
+        } else if matches!(self.nav.top(), Screen::Chat(_)) {
             self.nav.pop(cx);
         }
         self.nav.push(Screen::Chat(key.clone()), cx);
@@ -1526,8 +1746,12 @@ impl Phone {
 
     /// After every event: a session that was left is locked again, and one that was just opened asks.
     fn settle_screen(&mut self, cx: &mut Cx) {
-        let kept: Vec<Key> = self.unlocked.iter().filter(|k| self.on_stack(k)).cloned().collect();
+        let kept: Vec<Key> = self.unlocked.iter().filter(|k| self.on_stack(k) || self.folded.as_ref() == Some(*k)).cloned().collect();
         self.unlocked = kept;
+        self.fill_columns(cx);
+        if let Some(k) = self.open_chat() {
+            self.sel = Some(k.clone());
+        }
         let shown = self.composer_key();
         if shown != self.session {
             self.session = shown.clone();
@@ -1550,7 +1774,6 @@ impl Phone {
                 }
             }
         }
-        self.sync_beside(cx);
         self.sync_slash(cx);
         self.sync_pictures(cx);
         self.tidy_notes(cx);
@@ -1568,21 +1791,6 @@ impl Phone {
         if front != self.front {
             notes::front(cx, &front);
             self.front = front;
-        }
-    }
-
-    /// A chat that comes on screen without being picked is loaded as a picked one is.
-    fn sync_beside(&mut self, cx: &mut Cx) {
-        let beside = self.shown_chat().filter(|k| self.open_chat() != Some(k));
-        if beside == self.beside {
-            return;
-        }
-        self.beside.clone_from(&beside);
-        if let Some(key) = beside {
-            if let Some(c) = self.chats.get_mut(&key) {
-                (c.stale, c.loading, c.error) = (false, false, None);
-            }
-            self.fetch_chat(key, cx);
         }
     }
 
@@ -1749,7 +1957,7 @@ impl Phone {
             }
         }
         if !self.mac(&key.mac).is_some_and(Mac::can_control) {
-            return self.say("This phone can only view. Change it on the Mac.", cx);
+            return self.say(&crate::native::worded("This phone can only view. Change it on the Mac."), cx);
         }
         cx.haptic(Haptic::Light);
         match what {
@@ -1805,7 +2013,7 @@ impl Phone {
         let (key, value, effort) = (s.key.clone(), m.value.clone(), s.effort.clone());
         self.sheet = None;
         if !self.mac(&key.mac).is_some_and(Mac::can_control) {
-            return self.say("This phone can only view. Change it on the Mac.", cx);
+            return self.say(&crate::native::worded("This phone can only view. Change it on the Mac."), cx);
         }
         cx.haptic(Haptic::Light);
         let mut req = json!({"op": "model", "master": key.master, "pane": key.pane, "value": value});
@@ -1949,7 +2157,7 @@ impl Phone {
                 self.on_message(mac, json!({"ev": "master", "master": state}), cx);
                 let key = Key::new(mac, &window, pane);
                 // the sample notification: what a push would have said, while this pane is not on screen
-                if self.shown_chat().as_ref() != Some(&key) {
+                if self.open_chat() != Some(&key) {
                     if let Some((m, w, p)) = self.pane(&key).filter(|(_, _, p)| p.ask.is_some()) {
                         self.banner = Some((key, format!("{} needs you", w.name), format!("{} is waiting for an answer · {}", p.name, m.saved.name)));
                         self.banners += 1;
@@ -2098,7 +2306,7 @@ impl Phone {
                     }
                     if why != FaceRefusal::Cancelled {
                         let text = if why == FaceRefusal::Unavailable { if self.android { "Set a screen lock on this phone, or switch the check off in Settings." } else { "Set a passcode or Face ID on this phone, or switch the check off in Settings." } } else { "Not recognised. The session stays locked." };
-                        self.say(text, cx);
+                        self.say(&crate::native::worded(text), cx);
                     }
                 }
                 BiometricEvent::Status { .. } => {}
@@ -2215,7 +2423,7 @@ impl Phone {
                 }
             }
             "beat" => {
-                if let Some(k) = self.shown_chat().filter(|k| k.mac == id) {
+                if let Some(k) = self.open_chat().filter(|k| k.mac == id).cloned() {
                     self.fetch_chat(k, cx);
                 }
             }
@@ -2339,7 +2547,7 @@ impl Phone {
             l.send(Cmd::Addrs(mac.saved.addrs.clone()));
             l.send(Cmd::Remote(mac.saved.remote.clone()));
         }
-        if let Some(k) = self.shown_chat().filter(|k| k.mac == id) {
+        if let Some(k) = self.open_chat().filter(|k| k.mac == id).cloned() {
             if let Some(c) = self.chats.get_mut(&k) {
                 c.loading = false;
             }
@@ -2407,7 +2615,7 @@ impl Phone {
                     self.register_relays(cx);
                 }
                 self.open_waiting(cx);
-                if let Some(k) = self.shown_chat().filter(|k| k.mac == mac_id) {
+                if let Some(k) = self.open_chat().filter(|k| k.mac == mac_id).cloned() {
                     self.fetch_chat(k, cx);
                 }
             }
@@ -2568,7 +2776,7 @@ impl Phone {
             Pending::Pic { key, id, open } => {
                 let Some(chat) = self.chats.get_mut(&key) else { return };
                 pictures::fill(&mut chat.items, &id, Some(&msg["pic"]).filter(|p| ok && p["d"].is_string()));
-                if open && self.shown_chat().as_ref() == Some(&key) {
+                if open && self.open_chat() == Some(&key) {
                     self.sync_pictures(cx);
                     match self.picture_named(&key, &id) {
                         Some(name) => self.act(Action::ViewPic(name), cx),
@@ -2619,7 +2827,7 @@ impl Phone {
                 if !ok {
                     let text = refusal(code, &msg);
                     self.say(&text, cx);
-                } else if let Some(k) = self.shown_chat().filter(|k| k.mac == mac_id) {
+                } else if let Some(k) = self.open_chat().filter(|k| k.mac == mac_id).cloned() {
                     self.fetch_chat(k, cx);
                 }
             }
@@ -2692,7 +2900,7 @@ impl Phone {
                     (false, true) => "Google did not answer: notifications are not on yet.",
                     (false, false) => "Apple did not answer: notifications are not on yet.",
                 };
-                self.say(text, cx);
+                self.say(&crate::native::worded(text), cx);
             }
             PushEvent::Received(note) => {
                 if let Some(t) = push::ticket_of(&note.data) {
@@ -2837,7 +3045,7 @@ fn remote_of(v: &Value) -> Option<RemoteAt> {
 /// A refused request, in words.
 pub fn refusal(code: &str, msg: &Value) -> String {
     match code {
-        "view_only" => "This phone can only view. Change it on the Mac.",
+        "view_only" => return crate::native::worded("This phone can only view. Change it on the Mac."),
         "version" => "This Mac's master-agent is too old to take that.",
         "dialog" => "A question is open there. Answer it first.",
         "draft" => "Text is typed on the Mac: nothing was sent. Send or clear it there.",

@@ -4,7 +4,8 @@ use crate::{Action, Phone};
 use rustcanvas::text::wrap;
 use rustcanvas::*;
 
-pub fn draw(app: &Phone, p: &mut P, mac_id: &str, master: &str, id: &str) {
+/// `back`: a screen of its own, not the column beside the list.
+pub fn draw(app: &Phone, p: &mut P, mac_id: &str, master: &str, id: &str, back: bool) {
     let c = p.c;
     let v = p.ui.viewport;
     let insets = p.ui.insets;
@@ -13,11 +14,11 @@ pub fn draw(app: &Phone, p: &mut P, mac_id: &str, master: &str, id: &str) {
     let window = mac.and_then(|m| m.saved.masters.iter().find(|w| w.id == master));
     let item = window.and_then(|w| w.items.iter().find(|i| i.id == id));
     let (Some(mac), Some(window), Some(item)) = (mac, window, item) else {
-        let top = super::nav(p, r, id, "Open item", c.dim, true, 0.0);
+        let top = super::nav(p, r, id, "Open item", c.dim, back, 0.0);
         p.para("This item is done or no longer listed.", 32.0, r.y + top + 40.0, v.w - 64.0, 15.0, false, c.faint, 3, C);
         return;
     };
-    let top = super::nav(p, r, "Open item", &format!("{} · {}", window.name, mac.saved.name), c.dim, true, 0.0);
+    let top = super::nav(p, r, "Open item", &format!("{} · {}", window.name, mac.saved.name), c.dim, back, 0.0);
     let width = v.w.min(640.0);
     let (x, w) = ((v.w - width) / 2.0 + 16.0, width - 32.0);
 
