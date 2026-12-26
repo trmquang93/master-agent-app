@@ -50,7 +50,7 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
                 Screen::Chat(key) => chat::draw(app, &mut p, key),
                 Screen::Pairing => pair::pairing(&mut p, app.pairing_anywhere()),
                 Screen::Paired(mac) => pair::paired(app, &mut p, mac),
-                Screen::PairFail(why) => pair::fail(&mut p, *why),
+                Screen::PairFail(why) => pair::fail(&mut p, *why, app.android),
                 Screen::Consent => pair::consent(&mut p),
                 Screen::Update(mac) => pair::update(app, &mut p, mac),
                 Screen::Mac(mac) => pair::mac(app, &mut p, mac),

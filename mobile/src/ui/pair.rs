@@ -62,7 +62,7 @@ pub fn paired(app: &Phone, p: &mut P, mac_id: &str) {
     p.button("Open", 16.0, button_y, w - 32.0, 52.0, true, Action::OpenPaired(mac.saved.id.clone()));
 }
 
-pub fn fail(p: &mut P, why: Fail) {
+pub fn fail(p: &mut P, why: Fail, android: bool) {
     let c = p.c;
     let top = p.ui.insets.top;
     let w = p.ui.viewport.w;
@@ -73,6 +73,7 @@ pub fn fail(p: &mut P, why: Fail) {
         Fail::Newer => ("Update this app", "The code is from a newer master-agent than this app knows. Nothing was paired."),
         Fail::Unreachable => ("Your Mac did not answer", "Check that the phone and the Mac are on the same network, and that the Mac is awake. Nothing was paired."),
         Fail::NotLocal => ("Not on your network", "Connect the phone and the Mac to the same Wi-Fi, then scan a new code. Nothing was paired."),
+        Fail::Camera if android => ("The camera is off", "Allow the camera for Master Agent in the phone's Settings, then scan again."),
         Fail::Camera => ("The camera is off", "Allow the camera for Master Agent in the iPhone's Settings, then scan again."),
     };
     hero(p, top + 130.0, "qr", c.bad_t, mix(c.bad, c.surface, 0.08), mix(c.bad, c.line, 0.4));

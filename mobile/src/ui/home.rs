@@ -65,7 +65,7 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
             if mac.can_unlock() {
                 y += unlock_button(p, x, y, w, mac);
             }
-            let offered = anywhere::offered(mac);
+            let offered = anywhere::offered(mac) && !app.android;
             if offered {
                 y += anywhere::card(app, p, x, y, w);
                 y += if mac.saved.masters.is_empty() { 0.0 } else { 8.0 };
@@ -259,7 +259,7 @@ fn empty(p: &mut P, r: Rect) {
 
 pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
     let c = p.c;
-    title(p, r, "Settings", if app.sample_on() { "Demo" } else { "This iPhone" }, 16.0);
+    title(p, r, "Settings", if app.sample_on() { "Demo" } else if app.android { "This phone" } else { "This iPhone" }, 16.0);
     let area = Rect::new(r.x, r.y + 62.0, r.w, r.h - 62.0);
     let (x, w) = (r.x + 16.0, r.w - 32.0);
     let s = &app.settings;
@@ -328,16 +328,18 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
         p.lane("Security", "", x, y, w, false);
         y += 23.0;
         p.boxed(x, y, w, 58.0, 14.0, c.surface, c.line);
-        p.ic("face", x + 14.0, y + 17.0, 24.0, c.fg);
-        p.t("Face ID to open a session", x + 50.0, y + 10.0, w - 126.0, 15.0, false, c.fg, L);
+        p.ic(if app.android { "lock" } else { "face" }, x + 14.0, y + 17.0, 24.0, c.fg);
+        let check = if app.android { "Screen lock to open a session" } else { "Face ID to open a session" };
+        p.t(check, x + 50.0, y + 10.0, w - 126.0, 15.0, false, c.fg, L);
         p.t("And on return to the app", x + 50.0, y + 32.0, w - 126.0, 13.0, false, c.dim, L);
         p.switch(x + w - 64.0, y + 14.0, s.face_id);
-        p.hit(x, y, w, 58.0, &format!("Face ID to open a session: {}", if s.face_id { "on" } else { "off" }), Action::Toggle(Switch::FaceId));
+        p.hit(x, y, w, 58.0, &format!("{check}: {}", if s.face_id { "on" } else { "off" }), Action::Toggle(Switch::FaceId));
         y += 76.0;
 
         p.lane("App", "", x, y, w, false);
         y += 23.0;
         let look = match s.look {
+            Look::System if app.android => "Like the phone",
             Look::System => "Like the iPhone",
             Look::Dark => "Dark",
             Look::Light => "Light",

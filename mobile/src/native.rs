@@ -26,7 +26,9 @@ pub struct Fetched {
     pub body: String,
 }
 
-#[uniffi::export(callback_interface)]
+/// Android implements this in Rust (`android`) and exports `Host` instead: the Kotlin bindings cannot carry a type of this name
+/// (it collides with JNA's `com.sun.jna.Native`).
+#[cfg_attr(not(feature = "android"), uniffi::export(callback_interface))]
 pub trait Native: Send + Sync {
     /// `n` bytes from the system's random source.
     fn random(&self, n: u32) -> Vec<u8>;
@@ -55,10 +57,13 @@ pub trait Native: Send + Sync {
     fn utc_offset(&self) -> i32;
 }
 
+#[cfg(feature = "android")]
+pub mod android;
+
 static NATIVE: OnceLock<Arc<dyn Native>> = OnceLock::new();
 
 /// The first one wins.
-#[uniffi::export]
+#[cfg_attr(not(feature = "android"), uniffi::export)]
 pub fn set_native(native: Box<dyn Native>) {
     let _ = NATIVE.set(Arc::from(native));
 }

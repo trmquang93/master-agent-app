@@ -9,3 +9,10 @@ ios/App/RustCanvasPlugins.swift
 .DS_Store
 ios/.derivedData/
 ios/.build_logs/
+android/.gradle/
+android/.kotlin/
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/
+android/app/src/main/kotlin/com/quangtran/masteragent/RustCanvasPlugins.kt
+android/app/google-services.json
+android/local.properties

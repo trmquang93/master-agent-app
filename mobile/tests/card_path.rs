@@ -50,3 +50,16 @@ fn a_hub_that_says_no_folder_leaves_the_card_as_it_was() {
     assert!(seen.iter().all(|(t, _)| !t.is_empty()), "{seen:?}");
     assert!(app.see().contains("shop-app on MacBook Pro"), "{}", app.see());
 }
+
+#[test]
+fn a_masters_own_header_shows_its_home_as_a_tilde() {
+    for (name, w, h) in [("path-head-phone", 393.0, 852.0), ("path-head-tablet", 1180.0, 820.0)] {
+        let mut app = start_sized(name, w, h);
+        app.tap("sample");
+        at(&mut app, "/Users/someone/work/api");
+        app.tap("master:sample-mbp/shop");
+        let texts: Vec<String> = app.rt.frame().cmds.into_iter().filter_map(|c| match c { DrawCmd::Text { text, .. } => Some(text), _ => None }).collect();
+        assert!(texts.iter().any(|t| t == "MacBook Pro · ~/work/api"), "{name}: {texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("/Users/")), "{name}: {texts:?}");
+    }
+}
