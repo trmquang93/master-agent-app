@@ -6,6 +6,7 @@ use base64::Engine as _;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
@@ -26,6 +27,9 @@ const LOOK: Duration = Duration::from_secs(2);
 /// The clock moved this much further than the wait: the Mac slept, and what was connected is gone.
 const SLEPT: Duration = Duration::from_secs(20);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// Messages of one data socket in any second: the relay cuts a socket that sends more than 50 (relay/src/room.js), and a reply in parts
+/// on a fast line is many at once.
+const PER_SECOND: usize = 40;
 /// Bytes a slow phone may fall behind before its connection is dropped.
 const BACKLOG: usize = 32 * 1024 * 1024;
 /// Data sockets at once: the relay lets 8 phones into a room, and some may be on their way out.
@@ -241,17 +245,26 @@ fn pump(mut ws: WebSocket<Stream>, heard: UnixStream, out: Receiver<Say>, backlo
     let mut closing: Option<Instant> = None;
     let (mut pinged, mut last_in) = (Instant::now(), Instant::now());
     let mut at = SystemTime::now();
+    // when the messages of the last second left
+    let mut left: VecDeque<Instant> = VecDeque::new();
     loop {
-        wait(ws.get_ref().tcp(), writing, &heard, LOOK);
+        // something waits for its turn: until the oldest of the last second is a second old
+        let next = left.front().filter(|_| left.len() >= PER_SECOND && !out.is_empty());
+        wait(ws.get_ref().tcp(), writing, &heard, next.map_or(LOOK, |t| Duration::from_secs(1).saturating_sub(t.elapsed()) + Duration::from_millis(1)));
         let slept = at.elapsed().is_ok_and(|e| e > LOOK + SLEPT);
         at = SystemTime::now();
         if slept || last_in.elapsed() > DEAD {
             break;
         }
         let mut broken = false;
-        while let Ok(say) = out.try_recv() {
+        while left.front().is_some_and(|t| t.elapsed() >= Duration::from_secs(1)) {
+            left.pop_front();
+        }
+        while left.len() < PER_SECOND {
+            let Ok(say) = out.try_recv() else { break };
             let sent = match say {
                 Say::Text(t) => {
+                    left.push_back(Instant::now());
                     backlog.fetch_sub(t.len(), Ordering::SeqCst);
                     ws.write(Message::text(t))
                 }

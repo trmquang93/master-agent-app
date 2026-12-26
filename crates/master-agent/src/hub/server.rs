@@ -1391,6 +1391,30 @@ enum Way {
 struct Ws {
     way: Way,
     channel: Option<wire::Channel>,
+    /// the device puts a big message together from parts
+    parts: bool,
+}
+
+/// The most of a message's text in one part. A phone gives up a link it has heard nothing on for 40 s: one this small gets there in that
+/// time at a little over 2 KB a second, where a reply with a photo needed 15.
+const PART: usize = 64 * 1024;
+
+/// A message as it is sealed for a device that takes parts: whole when it is small, else "+" and a piece, the last one "=" and the rest.
+fn pieces(plain: String) -> Vec<String> {
+    if plain.len() <= PART {
+        return vec![plain];
+    }
+    let (mut rest, mut out) = (plain.as_str(), vec![]);
+    while rest.len() > PART {
+        let mut at = PART;
+        while !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        out.push(format!("+{}", &rest[..at]));
+        rest = &rest[at..];
+    }
+    out.push(format!("={rest}"));
+    out
 }
 
 impl Ws {
@@ -1418,11 +1442,14 @@ impl Ws {
             }
             plain = json!({"ev": "reply", "rid": v["rid"], "ok": false, "code": "too_big", "error": "too much to send through the relay: open it on the same Wi-Fi"}).to_string();
         }
-        let s = c.seal(&plain);
-        match &mut self.way {
-            Way::Lan(ws) => ws.write(Message::text(s)).is_ok(),
-            Way::Relay { socket, .. } => socket.send(s),
-        }
+        let pieces = if self.parts { pieces(plain) } else { vec![plain] };
+        pieces.iter().all(|piece| {
+            let s = c.seal(piece);
+            match &mut self.way {
+                Way::Lan(ws) => ws.write(Message::text(s)).is_ok(),
+                Way::Relay { socket, .. } => socket.send(s),
+            }
+        })
     }
     /// The next whole text message of what was fed; None: nothing yet; Err: over.
     fn text(&mut self) -> Result<Option<String>, ()> {
@@ -1489,7 +1516,7 @@ fn relayed(hub: &Arc<Hub>, data: relay::Data) {
         waiting.push((ticket, kill));
     }
     let way = Way::Relay { socket: data.socket, queued: VecDeque::new(), max: remote::SMALL_FRAME };
-    let mut ws = Ws { way, channel: None };
+    let mut ws = Ws { way, channel: None, parts: false };
     session(hub, &mut ws, &data.incoming, data.kill, From { tailnet: false, relayed: true, browser: false }, ticket);
     ws.close();
     hub.proved(ticket);
@@ -1535,7 +1562,7 @@ fn device(hub: &Arc<Hub>, mut tcp: TcpStream, tailnet: bool, ticket: u64, web: b
     });
     let cfg = WebSocketConfig::default().max_message_size(Some(remote::SMALL_FRAME)).max_frame_size(Some(remote::SMALL_FRAME));
     if let Ok(ws) = tungstenite::accept_with_config(remote::Pipe::new(head, out), Some(cfg)) {
-        let mut ws = Ws { way: Way::Lan(Box::new(ws)), channel: None };
+        let mut ws = Ws { way: Way::Lan(Box::new(ws)), channel: None, parts: false };
         session(hub, &mut ws, &brx, kill, From { tailnet, relayed: false, browser: h.origin.is_some() }, ticket);
         ws.close();
     }
@@ -1676,6 +1703,7 @@ fn hello(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream, 
     if next.is_some() {
         ws.channel = next;
     }
+    ws.parts = said["parts"] == true;
     // pairing through the relay needs no subscription, so it carries nothing: the phone comes back as a paired one
     if pairing && from.relayed {
         let _ = ws.put(&json!({"ev": "bye", "reason": "restarting"}));
@@ -1940,6 +1968,18 @@ mod tests {
         d.tailnet = true;
         assert_eq!(tailscale_need(&plan(&[false, true]), &d), Some("away"), "it came over Tailscale last time");
         assert_eq!(tailscale_need(&plan(&[]), &Device { tailnet: false, ..d }), None);
+    }
+
+    #[test]
+    fn a_big_message_is_cut_into_parts_between_characters() {
+        assert_eq!(pieces("{}".into()), ["{}"]);
+        // two bytes a letter and one odd byte in front: a cut at the size alone would be inside a letter
+        let whole = format!("x{}", "đ".repeat(PART));
+        let got = pieces(whole.clone());
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|p| p.len() <= PART + 1), "{:?}", got.iter().map(String::len).collect::<Vec<_>>());
+        assert!(got[..2].iter().all(|p| p.starts_with('+')) && got[2].starts_with('='));
+        assert_eq!(got.iter().map(|p| &p[1..]).collect::<String>(), whole);
     }
 
     #[test]

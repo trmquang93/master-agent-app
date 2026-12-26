@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Phone app: a big answer (one with a photo) on a slow link arrives, instead of the link being dropped after 40 s and the answer asked for again. The hub now sends a big message in parts. Needs the hub and the app of the same change.
+- Phone app on an iPad: the chat shown beside a waiting question loads and follows what is said without a tap, and its answer buttons work there.
+
 ### Added
 - Phone app: a notification each time a master's turn ends and it waits for you ("<window> finished"). A tap opens that chat at the newest reply; it stays until the chat is read. Sealed like every notification. Turn its sound off with **The master calls or stops** in Settings. Needs the hub and the app of the same change; open windows need no restart.
 

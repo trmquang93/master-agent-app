@@ -307,7 +307,7 @@ fn shake(pipe: &mut Pipe, start: &Start, name: &str, wait: Duration, relayed: bo
     let salt = [hub_nonce, nonce.clone()].concat();
     let mine = native.random(32);
     let mut auth = json!({"t": "auth", "nonce": B64.encode(&nonce), "epk": B64.encode(native.x25519_public(mine.clone()))});
-    let said = json!({"proto": [wire::PROTO, wire::PROTO], "name": name, "platform": "ios"}).to_string();
+    let said = json!({"proto": [wire::PROTO, wire::PROTO], "name": name, "platform": "ios", "parts": true}).to_string();
     let psk = match start {
         Start::Paired { device, key } => {
             auth["device"] = device.clone().into();
@@ -447,6 +447,22 @@ fn session(spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut bool, now
     }
 }
 
+/// A big message comes from the Mac in parts, so that a slow link is heard from while it arrives: "+" and a piece, the last one "=" and
+/// the rest. Anything else (JSON) is a whole message, as a Mac from before the parts sends them all. None: more is to come.
+fn whole(parts: &mut String, plain: String) -> Option<String> {
+    match plain.as_bytes().first() {
+        Some(b'+') => {
+            parts.push_str(&plain[1..]);
+            None
+        }
+        Some(b'=') => {
+            parts.push_str(&plain[1..]);
+            Some(std::mem::take(parts))
+        }
+        _ => Some(plain),
+    }
+}
+
 /// Passes messages until the connection ends; `Ok`: a better connection to move to.
 fn talk(open: Open, spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut bool) -> Result<Open, End> {
     let Open { mut pipe, mut ch, welcome, key, way, addr, .. } = open;
@@ -460,22 +476,26 @@ fn talk(open: Open, spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut 
     let (mut heard, mut pinged, mut beat) = (Instant::now(), Instant::now() - PING, Instant::now());
     let (mut probe, mut probed): (Option<Race>, Instant) = (None, Instant::now());
     let (mut look, mut doubted): (bool, Option<Instant>) = (false, None);
+    // the parts of a big message, until its last one is here
+    let mut parts = String::new();
     loop {
         match pipe.read(TICK) {
             Read::Text(t) => {
                 heard = Instant::now();
                 doubted = None;
                 let Some(plain) = ch.open(&t) else { return Err(End::Lost) };
-                if let Ok(msg) = serde_json::from_str::<Value>(&plain) {
-                    if msg["ev"] == "reply" && msg["rid"] == "ping" {
-                        let ms = (start.elapsed().as_millis() as u64).saturating_sub(msg["ts"].as_u64().unwrap_or(0));
-                        out.post("rtt", json!({"ms": ms}));
-                        continue;
-                    }
-                    let bye = (msg["ev"] == "bye").then(|| msg["reason"] == "revoked");
-                    out.post("msg", json!({"msg": msg}));
-                    if let Some(revoked) = bye {
-                        return Err(if revoked { End::Revoked } else { End::Lost });
+                if let Some(plain) = whole(&mut parts, plain) {
+                    if let Ok(msg) = serde_json::from_str::<Value>(&plain) {
+                        if msg["ev"] == "reply" && msg["rid"] == "ping" {
+                            let ms = (start.elapsed().as_millis() as u64).saturating_sub(msg["ts"].as_u64().unwrap_or(0));
+                            out.post("rtt", json!({"ms": ms}));
+                            continue;
+                        }
+                        let bye = (msg["ev"] == "bye").then(|| msg["reason"] == "revoked");
+                        out.post("msg", json!({"msg": msg}));
+                        if let Some(revoked) = bye {
+                            return Err(if revoked { End::Revoked } else { End::Lost });
+                        }
                     }
                 }
             }
@@ -531,5 +551,20 @@ fn talk(open: Open, spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut 
         if heard.elapsed() > SILENCE || doubted.is_some_and(|d| d.elapsed() > STILL_THERE) {
             return Err(End::Lost);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::whole;
+
+    #[test]
+    fn parts_are_put_together_and_a_whole_message_of_an_older_mac_is_taken_as_it_is() {
+        let mut parts = String::new();
+        assert_eq!(whole(&mut parts, "{\"ev\":\"ready\"}".into()).as_deref(), Some("{\"ev\":\"ready\"}"));
+        assert_eq!(whole(&mut parts, "+{\"ev\":".into()), None);
+        assert_eq!(whole(&mut parts, "+\"rea".into()), None);
+        assert_eq!(whole(&mut parts, "=dy\"}".into()).as_deref(), Some("{\"ev\":\"ready\"}"));
+        assert!(parts.is_empty(), "the next message starts clean");
     }
 }

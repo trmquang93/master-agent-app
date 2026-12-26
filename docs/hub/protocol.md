@@ -35,7 +35,7 @@ A message that starts with `{` is plain; anything else is sealed.
 | pairing | `"pair":true`, `"epk":<base64 X25519 public key>`, `"box"` | the QR secret |
 | paired | `"device":<id>`, `"box"`, `"epk":<base64 X25519 public key>` (optional on the Mac's network, **required through the relay**) | the device key |
 
-`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios"}`.
+`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios","parts":true}`. `parts`: the device takes [big messages in parts](#parts).
 
 `welcome`: `{"t":"welcome","proto":1,"upgrade":null|"mac"|"app","mode":"control"|"view","device":<id>,"mac":{"id","name"},"addrs":["host:port",...],"relay":<url>|null,"remote":{"url","room"}|null,"version":"0.9.1","epk":<base64, pairing and forward secrecy>}`
 
@@ -57,6 +57,10 @@ A message that starts with `{` is plain; anything else is sealed.
 **Forward secrecy.** A paired device that sends `epk` gets the hub's own in the `welcome` (sealed with the device key); **after `welcome`** both sides switch to the session key (counters back to 0), so a device key stolen later opens nothing recorded after it. A hub that predates this answers without `epk`: the device goes on with the device key, except through the relay, where it must end the connection.
 
 On pairing, `box` and `welcome` use the QR secret; **after `welcome`** both sides switch to the device key (same salt, counters back to 0). Store the device id, the device key and the addresses in the Keychain / Keystore. A message that does not open ends the connection.
+
+## Parts
+
+A device gives up a connection it has heard nothing on for 40 s, and a message is heard only when all of it is there: a reply with a photo does not get through a slow link in that time. To a device that said `"parts":true` in its `box`, the hub therefore sends a message of more than 64 KiB (of text, before sealing) as several: each is sealed and numbered like any message, its text is `+` and a piece of the JSON, and the last one's is `=` and the rest. No other message comes between them. A text that starts with neither is a whole message. A hub from before this ignores `parts`; a device that does not say it gets every message whole. Through the relay the hub sends at most 40 messages a second on one connection (the relay cuts one above 50).
 
 ## Events (hub → device)
 
