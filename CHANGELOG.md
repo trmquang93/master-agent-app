@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - Phone app: a big answer (one with a photo) on a slow link arrives, instead of the link being dropped after 40 s and the answer asked for again. The hub now sends a big message in parts. Needs the hub and the app of the same change.
 - Phone app on an iPad: the chat shown beside a waiting question loads and follows what is said without a tap, and its answer buttons work there.
+- A PR URL that only appears in text (a test fixture in a diff, test or grep output, a commit in `git log`, a file a worker wrote) is no longer recorded as the worker's PR. Only Bash and REPL calls are read, a URL counts alone on its line or after a label like `PR:`, and a commit's "Merge pull request #N" counts only for a command that names that number. Needs a window restart.
 
 ### Added
 - Phone app (iPhone): a notification that arrives while the app is open shows as a banner at the top, with the same words as on the lock screen; a tap opens its question or chat. None for the question or chat you are reading.
