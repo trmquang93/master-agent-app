@@ -464,6 +464,8 @@ pub struct Phone {
     push: PushState,
     /// the rules last handed to `notes`, so that only a change is
     tidied: Vec<Value>,
+    /// the chat last shown without being picked
+    beside: Option<Key>,
     /// what was last said to be on screen
     front: Value,
     /// a tapped notification whose pane is not here yet
@@ -554,6 +556,7 @@ impl App for Phone {
             scan: None,
             push: PushState::default(),
             tidied: Vec::new(),
+            beside: None,
             front: Value::Null,
             open_later: None,
             sealed_later: None,
@@ -612,7 +615,7 @@ impl App for Phone {
             }
         }
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
-        if let Some(key) = self.open_chat().cloned() {
+        if let Some(key) = self.shown_chat() {
             for (entry, id) in wanted {
                 self.ask_picture(key.clone(), entry, id, false, cx);
             }
@@ -1063,7 +1066,7 @@ impl Phone {
 
     /// The view saw a picture it does not have: it is asked for at the next tick, unless it is on its way or the Mac is away.
     pub(crate) fn want_picture(&self, ui: &mut Ui<Action>, entry: (u64, u64), id: &str) {
-        let Some(key) = self.open_chat() else { return };
+        let Some(key) = &self.shown_chat() else { return };
         if self.asking(key, id) || !self.mac(&key.mac).is_some_and(|m| m.net == Net::Online) {
             return;
         }
@@ -1091,7 +1094,7 @@ impl Phone {
 
     /// A tap on a link of an answer that names a picture: shown, or asked for first.
     fn open_picture_link(&mut self, to: &str, cx: &mut Cx) {
-        let Some(key) = self.open_chat().cloned() else { return };
+        let Some(key) = self.shown_chat() else { return };
         let found = self.chats.get(&key).and_then(|c| {
             c.items.iter().rev().find_map(|e| pictures::listed(e).into_iter().find(|p| p.path == Some(to)).map(|p| ((e.o, e.i), p.id.to_string(), p.name)))
         });
@@ -1110,9 +1113,14 @@ impl Phone {
         }
     }
 
-    /// Links of the Mac whose chat is open beat every 2 seconds, for its news.
+    /// The chat that is read: the open one, or the one a wide screen shows beside a waiting question without a tap.
+    pub(crate) fn shown_chat(&self) -> Option<Key> {
+        ui::chat_on_screen(self, self.screen_size.get().0)
+    }
+
+    /// Links of the Mac whose chat is shown beat every 2 seconds, for its news.
     fn watch(&self) {
-        let open = self.open_chat().map(|k| k.mac.clone());
+        let open = self.shown_chat().map(|k| k.mac);
         for m in &self.macs {
             if let Some(l) = &m.link {
                 l.send(Cmd::Watch(open.as_deref() == Some(m.saved.id.as_str())));
@@ -1200,11 +1208,11 @@ impl Phone {
                 self.show_chat(key, cx);
             }
             Action::Answer(choice, ask) => {
-                let Some(key) = self.open_chat().cloned() else { return };
+                let Some(key) = self.shown_chat() else { return };
                 self.deed(Deed::Answer { key, ask, choice }, cx);
             }
             Action::Key(k, ask) => {
-                let Some(key) = self.open_chat().cloned() else { return };
+                let Some(key) = self.shown_chat() else { return };
                 self.deed(Deed::Keys { key, ask, keys: vec![k] }, cx);
             }
             Action::Send => self.send(cx),
@@ -1290,13 +1298,13 @@ impl Phone {
                     self.opened.set(true);
                 } else if let Some((_, depth)) = self.pinned.take().filter(|p| p.0 == id) {
                     // closed from its pinned title: the group's row lands where the title was, a little under the edge
-                    if let Some(key) = self.open_chat() {
+                    if let Some(key) = &self.shown_chat() {
                         cx.scroll_by(&ui::scroll_id(key), -(depth + 8.0));
                     }
                 }
             }
             Action::LoadOlder => {
-                let Some(key) = self.open_chat().cloned() else { return };
+                let Some(key) = self.shown_chat() else { return };
                 let Some(c) = self.chats.get(&key).filter(|c| c.more && !c.loading) else { return };
                 let (before, id) = (c.start, key.mac.clone());
                 self.chats.entry(key.clone()).or_default().loading = true;
@@ -1542,6 +1550,7 @@ impl Phone {
                 }
             }
         }
+        self.sync_beside(cx);
         self.sync_slash(cx);
         self.sync_pictures(cx);
         self.tidy_notes(cx);
@@ -1559,6 +1568,21 @@ impl Phone {
         if front != self.front {
             notes::front(cx, &front);
             self.front = front;
+        }
+    }
+
+    /// A chat that comes on screen without being picked is loaded as a picked one is.
+    fn sync_beside(&mut self, cx: &mut Cx) {
+        let beside = self.shown_chat().filter(|k| self.open_chat() != Some(k));
+        if beside == self.beside {
+            return;
+        }
+        self.beside.clone_from(&beside);
+        if let Some(key) = beside {
+            if let Some(c) = self.chats.get_mut(&key) {
+                (c.stale, c.loading, c.error) = (false, false, None);
+            }
+            self.fetch_chat(key, cx);
         }
     }
 
@@ -1925,7 +1949,7 @@ impl Phone {
                 self.on_message(mac, json!({"ev": "master", "master": state}), cx);
                 let key = Key::new(mac, &window, pane);
                 // the sample notification: what a push would have said, while this pane is not on screen
-                if self.open_chat() != Some(&key) {
+                if self.shown_chat().as_ref() != Some(&key) {
                     if let Some((m, w, p)) = self.pane(&key).filter(|(_, _, p)| p.ask.is_some()) {
                         self.banner = Some((key, format!("{} needs you", w.name), format!("{} is waiting for an answer · {}", p.name, m.saved.name)));
                         self.banners += 1;
@@ -2191,7 +2215,7 @@ impl Phone {
                 }
             }
             "beat" => {
-                if let Some(k) = self.open_chat().filter(|k| k.mac == id).cloned() {
+                if let Some(k) = self.shown_chat().filter(|k| k.mac == id) {
                     self.fetch_chat(k, cx);
                 }
             }
@@ -2315,7 +2339,7 @@ impl Phone {
             l.send(Cmd::Addrs(mac.saved.addrs.clone()));
             l.send(Cmd::Remote(mac.saved.remote.clone()));
         }
-        if let Some(k) = self.open_chat().filter(|k| k.mac == id).cloned() {
+        if let Some(k) = self.shown_chat().filter(|k| k.mac == id) {
             if let Some(c) = self.chats.get_mut(&k) {
                 c.loading = false;
             }
@@ -2383,7 +2407,7 @@ impl Phone {
                     self.register_relays(cx);
                 }
                 self.open_waiting(cx);
-                if let Some(k) = self.open_chat().filter(|k| k.mac == mac_id).cloned() {
+                if let Some(k) = self.shown_chat().filter(|k| k.mac == mac_id) {
                     self.fetch_chat(k, cx);
                 }
             }
@@ -2544,7 +2568,7 @@ impl Phone {
             Pending::Pic { key, id, open } => {
                 let Some(chat) = self.chats.get_mut(&key) else { return };
                 pictures::fill(&mut chat.items, &id, Some(&msg["pic"]).filter(|p| ok && p["d"].is_string()));
-                if open && self.open_chat() == Some(&key) {
+                if open && self.shown_chat().as_ref() == Some(&key) {
                     self.sync_pictures(cx);
                     match self.picture_named(&key, &id) {
                         Some(name) => self.act(Action::ViewPic(name), cx),
@@ -2595,7 +2619,7 @@ impl Phone {
                 if !ok {
                     let text = refusal(code, &msg);
                     self.say(&text, cx);
-                } else if let Some(k) = self.open_chat().filter(|k| k.mac == mac_id).cloned() {
+                } else if let Some(k) = self.shown_chat().filter(|k| k.mac == mac_id) {
                     self.fetch_chat(k, cx);
                 }
             }

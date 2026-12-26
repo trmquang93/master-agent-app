@@ -1,5 +1,7 @@
 //! The app run headless: the real code, the plugins' stand-ins for camera, Keychain and Face ID, no window.
 #![allow(dead_code)]
+pub mod mac;
+
 use ma_mobile::{Action, Key, Phone};
 use rustcanvas::{Insets, Runtime};
 use std::time::{Duration, Instant};

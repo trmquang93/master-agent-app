@@ -33,6 +33,11 @@ fn wide(app: &Phone, w: f32) -> bool {
     w >= TABLET_W && matches!(app.nav.top(), Screen::Home | Screen::Master(..) | Screen::Chat(_)) && !app.macs.is_empty()
 }
 
+/// The pane whose chat is on screen: the open one, or on a wide screen the right column's.
+pub(crate) fn chat_on_screen(app: &Phone, width: f32) -> Option<Key> {
+    if wide(app, width) { tablet::picked(app).1 } else { app.open_chat().cloned() }
+}
+
 /// The pane whose question is on screen: the one the composer writes to, or on a wide screen the right column's.
 pub(crate) fn read_pane(app: &Phone, width: f32) -> Option<Key> {
     if wide(app, width) { tablet::picked(app).1 } else { app.composer_key() }
