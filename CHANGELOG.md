@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Fixed
+- Phone app: a long chat no longer freezes while you scroll it (iOS could then kill the app). Every touch sample laid out the whole history again; text is now laid out once, and the iPhone asks for a frame once per touch event.
 - Phone app: a big answer (one with a photo) on a slow link arrives, instead of the link being dropped after 40 s and the answer asked for again. The hub now sends a big message in parts. Needs the hub and the app of the same change.
 - Phone app on an iPad: the chat shown beside a waiting question loads and follows what is said without a tap, and its answer buttons work there.
 - A PR URL that only appears in text (a test fixture in a diff, test or grep output, a commit in `git log`, a file a worker wrote) is no longer recorded as the worker's PR. Only Bash and REPL calls are read, a URL counts alone on its line or after a label like `PR:`, and a commit's "Merge pull request #N" counts only for a command that names that number. Needs a window restart.

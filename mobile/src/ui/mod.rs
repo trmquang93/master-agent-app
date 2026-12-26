@@ -18,6 +18,7 @@ mod tablet;
 mod usage;
 
 pub use chat::scroll_id;
+pub use kit::shaped as texts_laid;
 pub(crate) use items::{reveal, STRIP};
 
 use crate::model::{Ask, Master, Pane};
@@ -127,6 +128,7 @@ fn page(p: &mut P, screen: &Screen, draw: impl FnOnce(&mut P)) {
 }
 
 pub fn view(app: &Phone, ui: &mut Ui<Action>) {
+    next_frame();
     let v = ui.viewport;
     app.screen_size.set((v.w, v.h));
     // only a ring drawn now asks for its numbers

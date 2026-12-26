@@ -33,14 +33,17 @@ fn one(p: &mut P, card: &Card, id: String, open: bool, x: f32, y: f32, w: f32, w
     let c = p.c;
     let (tx, tw) = (x + 38.0, w - 52.0);
     let text = crate::events::summary(&card.body);
-    let mut lines = Vec::new();
-    if !open && !text.is_empty() {
+    let lines = card_lines(if open { "" } else { &text }, tw, || {
+        if open || text.is_empty() {
+            return Vec::new();
+        }
         let (first, rest) = split(&text, tw);
-        lines.push(first.to_string());
+        let mut lines = vec![first.to_string()];
         if !rest.is_empty() {
             lines.push(fit(rest, tw, 14.0, false));
         }
-    }
+        lines
+    });
     let mut body = |p: &mut P, at: f32| -> f32 {
         if card.plain {
             // a command: as it is written

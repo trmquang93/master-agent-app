@@ -3,6 +3,10 @@
 use crate::Action;
 use rustcanvas::text::{measure, measure_code, wrap};
 use rustcanvas::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::rc::Rc;
 
 pub const L: TextAlign = TextAlign::Left;
 pub const C: TextAlign = TextAlign::Center;
@@ -107,8 +111,92 @@ pub struct Run {
 /// A word of rich text: its letters, style, the space before it, whether that space is inside a code span, and where its link leads.
 type Word = (String, Sty, bool, bool, Option<std::rc::Rc<str>>);
 
+/// What was laid out for the last frame and this one. A chat is laid out whole on every frame, and a finger on it asks
+/// for one per touch sample: shaping a long history again each time held the main thread until iOS killed the app.
+pub struct Memo<K, V> {
+    now: RefCell<HashMap<K, Rc<V>>>,
+    before: RefCell<HashMap<K, Rc<V>>>,
+}
+
+impl<K: Hash + Eq + Clone, V> Memo<K, V> {
+    fn new() -> Self {
+        Memo { now: Default::default(), before: Default::default() }
+    }
+
+    pub fn get(&self, key: K, make: impl FnOnce() -> V) -> Rc<V> {
+        if let Some(v) = self.now.borrow().get(&key) {
+            return v.clone();
+        }
+        let kept = self.before.borrow_mut().remove(&key);
+        let v = kept.unwrap_or_else(|| {
+            SHAPED.with(|n| n.set(n.get() + 1));
+            Rc::new(make())
+        });
+        self.now.borrow_mut().insert(key, v.clone());
+        v
+    }
+
+    fn turn(&self) {
+        *self.before.borrow_mut() = std::mem::take(&mut *self.now.borrow_mut());
+    }
+}
+
+/// A text, the width it is laid out in, its size and whether it is bold.
+type Laid = (String, u32, u32, bool);
+
+fn laid(s: &str, w: f32, size: f32, bold: bool) -> Laid {
+    (s.to_string(), w.to_bits(), size.to_bits(), bold)
+}
+
+thread_local! {
+    static SHAPED: Cell<u64> = const { Cell::new(0) };
+    static RICH: Memo<Laid, Vec<Vec<Run>>> = Memo::new();
+    static WRAPPED: Memo<Laid, Vec<String>> = Memo::new();
+    static CARD: Memo<Laid, Vec<String>> = Memo::new();
+    static BUBBLE: Memo<Laid, (Vec<String>, f32)> = Memo::new();
+}
+
+/// A new frame: what neither of the last two asked for is let go.
+pub fn next_frame() {
+    RICH.with(Memo::turn);
+    WRAPPED.with(Memo::turn);
+    CARD.with(Memo::turn);
+    BUBBLE.with(Memo::turn);
+}
+
+/// How many texts this thread has laid out from scratch.
+pub fn shaped() -> u64 {
+    SHAPED.with(Cell::get)
+}
+
+/// `rustcanvas::text::wrap`, once for each text and width.
+pub fn wrapped(s: &str, w: f32, size: f32, bold: bool) -> Rc<Vec<String>> {
+    WRAPPED.with(|m| m.get(laid(s, w, size, bold), || wrap(s, w, size, bold)))
+}
+
+/// The lines a closed card shows of its text.
+pub fn card_lines(s: &str, w: f32, make: impl FnOnce() -> Vec<String>) -> Rc<Vec<String>> {
+    CARD.with(|m| m.get(laid(s, w, 0.0, false), make))
+}
+
+/// The lines of what somebody said (at most 40, at 16 pt) and the width of the widest.
+pub fn bubble_lines(s: &str, w: f32) -> Rc<(Vec<String>, f32)> {
+    BUBBLE.with(|m| {
+        m.get(laid(s, w, 0.0, false), || {
+            // a tab is measured narrower than it is drawn
+            let lines: Vec<String> = wrap(&s.replace('\t', "    "), w, 16.0, false).into_iter().take(40).collect();
+            let widest = lines.iter().map(|l| measure(l, 16.0, false)).fold(0.0, f32::max);
+            (lines, widest)
+        })
+    })
+}
+
 /// The words of `s`, with **bold** and `code` runs, wrapped into lines no wider than `w`.
-pub fn rich_lines(s: &str, w: f32, size: f32, bold: bool) -> Vec<Vec<Run>> {
+pub fn rich_lines(s: &str, w: f32, size: f32, bold: bool) -> Rc<Vec<Vec<Run>>> {
+    RICH.with(|m| m.get(laid(s, w, size, bold), || lay_rich(s, w, size, bold)))
+}
+
+fn lay_rich(s: &str, w: f32, size: f32, bold: bool) -> Vec<Vec<Run>> {
     let base = if bold { Sty::B } else { Sty::N };
     let (mut words, mut sty, mut cur, mut sp) = (Vec::new(), base, String::new(), false);
     let ch: Vec<char> = s.chars().collect();
@@ -225,7 +313,7 @@ impl P<'_> {
     }
     /// At most `max` wrapped lines. Returns the height.
     pub fn para(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32, max: usize, al: TextAlign) -> f32 {
-        let lines = wrap(s, w, size, bold);
+        let lines = wrapped(s, w, size, bold);
         let lh = size * 1.4;
         let n = lines.len().min(max);
         for (i, l) in lines.iter().take(n).enumerate() {
