@@ -60,6 +60,8 @@ pub struct Spec {
     pub start: Start,
     /// The phone's name, as the Mac lists it.
     pub name: String,
+    /// the widget looking by itself: the Mac does not count it as the person using the phone
+    pub probe: bool,
 }
 
 pub enum Cmd {
@@ -264,7 +266,7 @@ struct Open {
     addr: String,
 }
 
-fn direct(addr: &str, start: &Start, name: &str) -> Result<Open, Miss> {
+fn direct(addr: &str, start: &Start, name: &str, probe: bool) -> Result<Open, Miss> {
     let ws = addr.to_socket_addrs().map_err(|_| Miss::Lost)?.find_map(|a| {
         let stream = TcpStream::connect_timeout(&a, DIAL).ok()?;
         let _ = stream.set_read_timeout(Some(DIAL));
@@ -273,12 +275,12 @@ fn direct(addr: &str, start: &Start, name: &str) -> Result<Open, Miss> {
         tungstenite::client(format!("ws://{addr}/hub"), stream).ok().map(|(ws, _)| ws)
     });
     let mut pipe = Pipe::Direct(Box::new(ws.ok_or(Miss::Lost)?));
-    let (ch, welcome, key, start) = shake(&mut pipe, start, name, DIAL, false)?;
+    let (ch, welcome, key, start) = shake(&mut pipe, start, name, probe, DIAL, false)?;
     let way = if wire::is_local(addr) { Way::Wifi } else { Way::Vpn };
     Ok(Open { pipe, ch, welcome, key, start, way, addr: addr.to_string() })
 }
 
-fn through_relay(at: &RemoteAt, pass: Option<&str>, start: &Start, name: &str) -> Result<Open, Miss> {
+fn through_relay(at: &RemoteAt, pass: Option<&str>, start: &Start, name: &str, probe: bool) -> Result<Open, Miss> {
     let (token, query) = match start {
         Start::Paired { key, .. } => (wire::relay_token(key), ""),
         Start::Pair { secret } => (wire::pair_token(secret), "?pair=1"),
@@ -293,7 +295,7 @@ fn through_relay(at: &RemoteAt, pass: Option<&str>, start: &Start, name: &str) -
         return Err(if opened.status == 0 { Miss::Lost } else { Miss::Relay(opened.status) });
     }
     let mut pipe = Pipe::Relayed(Relayed(opened.id));
-    let (ch, welcome, key, start) = shake(&mut pipe, start, name, RELAY_HELLO, true)?;
+    let (ch, welcome, key, start) = shake(&mut pipe, start, name, probe, RELAY_HELLO, true)?;
     Ok(Open { pipe, ch, welcome, key, start, way: Way::Relay, addr: String::new() })
 }
 
@@ -301,7 +303,7 @@ fn through_relay(at: &RemoteAt, pass: Option<&str>, start: &Start, name: &str) -
 type Shaken = (Channel, Value, Option<Vec<u8>>, Start);
 
 /// The handshake.
-fn shake(pipe: &mut Pipe, start: &Start, name: &str, wait: Duration, relayed: bool) -> Result<Shaken, Miss> {
+fn shake(pipe: &mut Pipe, start: &Start, name: &str, probe: bool, wait: Duration, relayed: bool) -> Result<Shaken, Miss> {
     let native = native();
     let hello: Value = pipe.text(wait).and_then(|t| serde_json::from_str(&t).ok()).ok_or(Miss::Lost)?;
     let hub_nonce = hello["nonce"].as_str().and_then(|n| B64.decode(n).ok()).ok_or(Miss::Lost)?;
@@ -309,7 +311,7 @@ fn shake(pipe: &mut Pipe, start: &Start, name: &str, wait: Duration, relayed: bo
     let salt = [hub_nonce, nonce.clone()].concat();
     let mine = native.random(32);
     let mut auth = json!({"t": "auth", "nonce": B64.encode(&nonce), "epk": B64.encode(native.x25519_public(mine.clone()))});
-    let said = json!({"proto": [wire::PROTO, wire::PROTO], "name": name, "platform": "ios", "parts": true}).to_string();
+    let said = json!({"proto": [wire::PROTO, wire::PROTO], "name": name, "platform": "ios", "parts": true, "probe": probe}).to_string();
     let psk = match start {
         Start::Paired { device, key } => {
             auth["device"] = device.clone().into();
@@ -384,14 +386,15 @@ fn race(spec: &Spec, relay: bool) -> Race {
         });
     };
     let addrs: &[String] = if spec.relay_only { &[] } else { &spec.addrs };
+    let probe = spec.probe;
     for (i, addr) in addrs.iter().enumerate() {
         let (addr, start, name) = (addr.clone(), spec.start.clone(), spec.name.clone());
-        enter(if i == 0 { Duration::ZERO } else { OTHERS_AFTER }, Box::new(move || direct(&addr, &start, &name)));
+        enter(if i == 0 { Duration::ZERO } else { OTHERS_AFTER }, Box::new(move || direct(&addr, &start, &name, probe)));
     }
     if let Some(at) = spec.remote.clone().filter(|_| relay) {
         let (pass, start, name) = (spec.pass.clone(), spec.start.clone(), spec.name.clone());
         let after = if addrs.is_empty() { Duration::ZERO } else { RELAY_AFTER };
-        enter(after, Box::new(move || through_relay(&at, pass.as_deref(), &start, &name)));
+        enter(after, Box::new(move || through_relay(&at, pass.as_deref(), &start, &name, probe)));
     }
     Race { won, left, done }
 }
@@ -429,6 +432,69 @@ fn first(spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut bool, now: 
         out.post("relay", json!({"status": status}));
     }
     Err(refused.map_or(End::Lost, End::Refused))
+}
+
+/// What one short visit found.
+pub enum Visit {
+    Unreachable,
+    /// an address said no, in words that are not sealed
+    Refused(String),
+    /// `screen`: what was said of it before `ready`. `reply`: the answer to the lock, when one was asked for and came.
+    Heard { welcome: Value, screen: Option<String>, reply: Option<Value> },
+}
+
+/// One connection for a widget, then gone: what the hub says up to `ready` and, with `lock`, one request to lock. It takes `wait` at most.
+pub fn visit(spec: &Spec, lock: bool, wait: Duration) -> Visit {
+    let until = Instant::now() + wait;
+    let mut race = race(spec, true);
+    let mut refused = None;
+    let open = loop {
+        if race.left == 0 {
+            return refused.map_or(Visit::Unreachable, Visit::Refused);
+        }
+        match race.won.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Ok(open)) => break open,
+            Ok(Err(miss)) => {
+                race.left -= 1;
+                if let Miss::Refused(r) = miss {
+                    refused = Some(r);
+                }
+            }
+            Err(_) => return refused.map_or(Visit::Unreachable, Visit::Refused),
+        }
+    };
+    let Open { mut pipe, mut ch, welcome, .. } = open;
+    let (mut screen, mut reply, mut ready, mut parts) = (None, None, false, String::new());
+    while Instant::now() < until {
+        let text = match pipe.read(until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1))) {
+            Read::Text(t) => t,
+            Read::Alive | Read::Idle => continue,
+            Read::Closed => break,
+        };
+        let Some(plain) = ch.open(&text) else { break };
+        let Some(plain) = whole(&mut parts, plain) else { continue };
+        let Ok(msg) = serde_json::from_str::<Value>(&plain) else { continue };
+        match msg["ev"].as_str().unwrap_or("") {
+            // the first word only: a later one is a change, after `ready`
+            "screen" if !ready => screen = msg["state"].as_str().map(String::from),
+            "ready" => {
+                ready = true;
+                if !lock || !pipe.send(ch.seal(&json!({"op": "lock", "rid": "lock"}).to_string())) {
+                    break;
+                }
+            }
+            "reply" if msg["rid"] == "lock" => {
+                reply = Some(msg);
+                break;
+            }
+            _ => {}
+        }
+    }
+    // without `ready` nothing was heard that can be trusted to be whole
+    if !ready {
+        return Visit::Unreachable;
+    }
+    Visit::Heard { welcome, screen, reply }
 }
 
 fn session(spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut bool, now: &mut bool) -> End {

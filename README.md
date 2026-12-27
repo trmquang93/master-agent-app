@@ -209,6 +209,7 @@ Your Mac has locked and you are not at it: tap **Unlock Mac** in the app, pass F
 | First tap | the app asks for the Mac's password and keeps it in the iPhone's Keychain; Face ID every time after |
 | Where the password goes | sealed end to end to your Mac (a relay sees only ciphertext), typed, then wiped. The Mac stores and logs it nowhere |
 | Limits | the Mac awake (display may sleep) and you logged in: not after a restart, a logout or during sleep. 10 s between tries; 3 refused passwords stop it |
+| Widget | add **Lock or unlock** to the Home Screen: it shows Locked or Unlocked and one button. Unlock opens the app for Face ID; Lock works from the widget. Needs the hub and app from the same release |
 | After an update | the permission stays: releases are signed with a Developer ID. With `hub install`, the first update from 0.13.1 or older needs it once more: remove `master-agent` from Accessibility and add it again |
 
 > [!WARNING]

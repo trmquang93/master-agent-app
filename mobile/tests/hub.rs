@@ -201,7 +201,7 @@ fn a_stranger_at_the_address_does_not_cost_the_phone_its_key() {
         a.rt.app.macs[0].refused || a.rt.app.macs[0].net == Net::Unpaired
     });
     assert_ne!(app.rt.app.macs[0].net, Net::Unpaired, "one unsealed line unpaired the phone");
-    assert_eq!(app.rt.plugin::<rustcanvas_plugin_secure::Secure>().map(|s| rustcanvas::Plugin::state(s)["items"].clone()), Some(serde_json::json!(4)), "the device key, the index, the push keys and preferences");
+    assert_eq!(app.rt.plugin::<rustcanvas_plugin_secure::Secure>().map(|s| rustcanvas::Plugin::state(s)["items"].clone()), Some(serde_json::json!(6)), "the device key, the index, the push keys and preferences, and what the widget reads");
 }
 
 #[test]

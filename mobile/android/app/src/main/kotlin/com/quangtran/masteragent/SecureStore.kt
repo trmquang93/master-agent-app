@@ -28,8 +28,9 @@ object SecureStore {
         }
     }
 
-    fun get(context: Context, key: String): String? = try {
-        val slot = "shared:$key"
+    /** `app`: an item of the app's own scope (a Mac's device key), not one shared with a service. */
+    fun get(context: Context, key: String, app: Boolean = false): String? = try {
+        val slot = (if (app) "app:" else "shared:") + key
         prefs(context).getString(slot, null)?.let { stored ->
             val bytes = Base64.decode(stored, Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128, bytes, 0, 12)) }
@@ -39,6 +40,9 @@ object SecureStore {
     } catch (e: Exception) {
         null
     }
+
+    /** A shared item is there, whether it can be read or not. */
+    fun has(context: Context, key: String): Boolean = prefs(context).contains("shared:$key")
 
     fun set(context: Context, key: String, value: String) {
         try {

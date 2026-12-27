@@ -49,6 +49,7 @@ targets:
     dependencies:
       - target: RustCore
       - target: NotificationService
+      - target: MacWidget
       - package: RustCanvasPluginKit
       - package: RustCanvasQr
       - package: RustCanvasSecure
@@ -113,6 +114,42 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.quangtran.masteragent.notification
+  # the home-screen widget: the app's Rust for what it says and for asking a Mac
+  MacWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+      - Shared/Keychain.swift
+      - App/Native.swift
+      - App/Sockets.swift
+      - App/Generated/ma_mobile.swift
+    dependencies:
+      - target: RustCore
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Master Agent
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSLocalNetworkUsageDescription: Connect to master-agent on your Mac over your own network
+        RustCanvasKeychainGroup: $(AppIdentifierPrefix)com.quangtran.masteragent.shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widget/MacWidget.entitlements
+      properties:
+        keychain-access-groups:
+          # the app's own first: the device key of each paired Mac is there
+          - $(AppIdentifierPrefix)com.quangtran.masteragent
+          - $(AppIdentifierPrefix)com.quangtran.masteragent.shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.quangtran.masteragent.widget
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../build/headers
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(SRCROOT)/../build/lib/iphonesimulator/libma_mobile.a
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(SRCROOT)/../build/lib/iphoneos/libma_mobile.a
   # the subscription against the App Store's test stand-in
   MasterAgentTests:
     type: bundle.unit-test

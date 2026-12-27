@@ -167,7 +167,7 @@ pub enum Cmd {
     Net { net: String },
     /// Reach this Mac from any network through the relay: on or off, for every device and the codes to come (or one device)
     Remote { state: String, #[arg(long)] device: Option<String> },
-    /// Let the phone app unlock this Mac's screen (macOS; off until turned on here)
+    /// Let the phone app lock and unlock this Mac's screen, and see whether it is locked (macOS; off until turned on here)
     Unlock {
         #[arg(value_parser = ["on", "off"])]
         set: String,

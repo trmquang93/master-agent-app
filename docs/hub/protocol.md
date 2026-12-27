@@ -35,9 +35,9 @@ A message that starts with `{` is plain; anything else is sealed.
 | pairing | `"pair":true`, `"epk":<base64 X25519 public key>`, `"box"` | the QR secret |
 | paired | `"device":<id>`, `"box"`, `"epk":<base64 X25519 public key>` (optional on the Mac's network, **required through the relay**) | the device key |
 
-`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios","parts":true}`. `parts`: the device takes [big messages in parts](#parts).
+`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios","parts":true}`. `parts`: the device takes [big messages in parts](#parts). `probe`: `true` for a passive look (the home-screen widget): it does not renew the pairing's 7 days, marks no window watched, gets no secret requests and does not count as connected.
 
-`welcome`: `{"t":"welcome","proto":1,"upgrade":null|"mac"|"app","mode":"control"|"view","device":<id>,"mac":{"id","name"},"addrs":["host:port",...],"relay":<url>|null,"remote":{"url","room"}|null,"version":"0.9.1","epk":<base64, pairing and forward secrecy>}`
+`welcome`: `{"t":"welcome","proto":1,"upgrade":null|"mac"|"app","mode":"control"|"view","device":<id>,"mac":{"id","name"},"addrs":["host:port",...],"relay":<url>|null,"remote":{"url","room"}|null,"version":"0.9.1","epk":<base64, pairing and forward secrecy>,"screen_state":true}`. `screen_state`: this hub says what the screen is (before `ready`, to a device that may hear it) and takes `lock`.
 
 - `upgrade` not null: no common version. The named side must update; the connection reads only.
 - `denied` reasons: `code` (pairing code wrong, used or expired), `unpaired` (unknown, revoked or expired device, or wrong key: offer to pair again), `refused` (malformed), `busy` (64 devices are connected). `denied` is not sealed, so anyone who answers at the address can send it: a device **never deletes its key** because of it, and tries the next address. Only a `bye` with `revoked`, which is sealed, does that.
@@ -75,7 +75,7 @@ After `welcome`: one `master` per window, then `ready`.
 | `mode` | `mode` | control ⇄ view, changed on the Mac |
 | `remote` | `remote` | [Remote access](#remote-access) was switched: `{"url","room"}` or `null` |
 | `reply` | `rid`, `ok`, ... | answers a request |
-| `screen` | `locked` | the phone app with `control` only, and only while the owner has unlocking on: `true` offers "Unlock Mac". Sent when it changes |
+| `screen` | `locked`, `state` | the phone app with `control` only. `state`: `locked`, `unlocked`, `unknown`, or `off` while the owner has unlocking off (nothing is told of the screen then). `locked` is `true` only for `state:"locked"` and offers "Unlock Mac". Sent before `ready` and when it changes |
 | `bye` | `reason` | `revoked` (forget the key), `restarting` (reconnect), `too many requests` |
 
 ### master
@@ -137,6 +137,7 @@ A Bash permission dialog taller than the pane is still shown whole when claude's
 | `revoke` | ✓ | `device` | |
 | `push_register` | | `ticket` (≤ 2048), or `null` to stop; `clears`: this app removes notifications when told to; `stops`: it words the notification of a finished turn | |
 | `unlock` | ✓ | `password` (≤ 256 characters, none a control character) | after the attempt, up to 10 s |
+| `lock` | ✓ | | once the screen is seen locked, up to 5 s |
 
 - **Feed.** No `after`: the last turns. Keep `offset`, pass it as `after` for what is new (poll while the chat is open). `reset`: replace. `more`: pass `start` as `before` for older. Items, keyed by (`o`, `i`), by `k`: `user` (`text`, `from`), `assistant` (`text`, `end`), `tool` (`id`, `name`, `cat`, `target`, `input`, `diff`, `todos`, `ask`), `result` (`id`, `text`, `err`, `cut`, `diff`, `pics`), `note` (`text`, `err`, `pic`). Pictures only for `control`.
 - **Pictures.** An `assistant` or `result` item has `pics`, an image `note` has `pic`; every picture is listed, however many. Each is `{"t","w","h","id"}` (an answer's also `p`, the path as written). The newest also have `d`, the JPEG in base64, up to 640 kB of it in one reply; the rest come one by one with `pic`, naming the item (`o`, `i`) and the `id` when one comes into view. The Mac finds it in the transcript again by the rules of the feed: a device never names a file. `code:"image"`: it is not there any more. With `full:true` the reply is for the full screen: the source's own pixels (up to 8192 a side and 16 million), a lossless PNG when that is at most 1 MB, else a JPEG, smaller only if it must be; `t` says which. An older Mac ignores `full` and answers with the small one. Equal `id` is the same picture: show it once. An older app skips what has no `d`. A page is bounded by its words, not by the bytes of the pictures in the transcript.
@@ -150,6 +151,7 @@ A Bash permission dialog taller than the pane is still shown whole when claude's
 - **answer.** `ask.id` names the question *and what it asks about*. If the screen shows anything else, nothing is typed: `code:"dialog"`. Show "the question changed" with the new `ask`. A question is answered once: a second answer to it is refused the same way (for 5 s, or until the screen has moved on).
 - **keys**: `Up Down Left Right Enter Esc Tab Space Backspace C-c`. `Enter` and `Space` are refused (`blind`) on a screen that has neither the input box nor a question.
 
+- **lock.** Same switch and same connections as `unlock` (`hub unlock on`, the phone app with `control`). A screen already locked: `ok`, nothing is done. `ok` means the screen was seen locked. Codes: `off`, `app_only`, `unknown_screen`, `failed`, `unconfirmed`, `busy`.
 - **unlock.** Only for a connection that said `platform: "ios"` and sent no `Origin`, so never a browser. The same **through the relay**: `screen` and `unlock` travel like every other message, sealed with the key of that connection (`epk` is required there), so the relay sees only ciphertext. Off until the owner runs `master-agent hub unlock on` at the Mac. The hub types (no window gets the request), only while the Mac says its screen is locked, asked again before every key; one attempt a request, never a second by itself. `ok` means the screen was seen unlocked. Codes: `off`, `app_only`, `not_locked` (nothing typed), `permission` (no Accessibility), `rejected` (typed, still locked), `interrupted`, `unconfirmed`, `failed`, `busy`, `limited` (10 s between attempts), `locked_out` (3 refused in a row, for all devices, until the Mac is unlocked there or unlocking is turned off and on).
 
 | `code` | |
@@ -350,5 +352,5 @@ app ── StoreKit 2 signed transaction (JWS) ──> POST /v1/pass {"jws"} ─
 - Ping every 15 s: 40 s of silence ends the connection.
 - Messages: 20 MB (control), 256 KB (view and before pairing). 300 requests a second.
 - 64 devices at once. Connections that have not said `auth` yet: 32, 8 per address; one more drops the oldest.
-- A device not connected for 7 days is forgotten. If it was the only one the hub stops listening, so the device gets no `denied`: after 7 days without a connection, or when no address answers, offer "pair again".
+- A device not connected for 7 days is forgotten (a `probe` connection does not count). If it was the only one the hub stops listening, so the device gets no `denied`: after 7 days without a connection, or when no address answers, offer "pair again".
 - Versions: the hub speaks the last 2. Ignore fields and events you do not know.

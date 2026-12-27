@@ -374,7 +374,8 @@ fn greet(addr: &str, path: &str, headers: &[(&'static str, String)], forward: bo
     assert_eq!(hello["t"], "hub");
     let nonce = wire::random::<32>();
     let salt = wire::salt(&wire::B64.decode(hello["nonce"].as_str().unwrap()).unwrap(), &nonce);
-    let said = json!({"proto": [proto.0, proto.1], "name": "Test phone", "platform": platform}).to_string();
+    // "+probe": the widget looking by itself
+    let said = json!({"proto": [proto.0, proto.1], "name": "Test phone", "platform": platform.trim_end_matches("+probe"), "probe": platform.ends_with("+probe")}).to_string();
     let mut auth = json!({"t": "auth", "nonce": wire::B64.encode(nonce)});
     let mine = x25519_dalek::StaticSecret::from(wire::random::<32>());
     let psk = match &with {
@@ -2530,6 +2531,85 @@ fn the_app_unlocks_a_locked_screen_and_nothing_else_ever_types() {
     files_holding(&w.dir, "s3cret-7731", &mut found);
     assert_eq!(found, vec![screen.join("password")], "the password is in no file of the Mac but the stand-in's own");
     evidence("unlock-hub.log", &out);
+}
+
+/// The last word a phone had of the screen.
+fn screen_said(p: &Phone) -> Option<String> {
+    p.events.iter().rev().find(|e| e["ev"] == "screen").and_then(|e| e["state"].as_str()).map(String::from)
+}
+
+/// The pass condition of lock: under the same switch and for the same devices as unlocking, it locks a screen that is unlocked, types
+/// nothing, and a device is told what the screen is before `ready`. The screen is a stand-in: nothing real is locked.
+#[test]
+fn the_app_locks_the_mac_and_is_told_what_the_screen_is() {
+    let w = World::new("lock");
+    let screen = w.folder("screen");
+    let state = |s: &str| std::fs::write(screen.join("state"), s).unwrap();
+    let read = |name: &str| std::fs::read_to_string(screen.join(name)).unwrap_or_default();
+    state("unlocked");
+    let log = std::fs::File::create(w.dir.join("hub.out")).unwrap();
+    let _hub = Proc(w.command("hub", &["hub", "run"]).env("MASTER_AGENT_FAKE_SCREEN", &screen).stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap());
+    until("the hub's socket", || UnixStream::connect(w.sock()).ok());
+
+    let lock = |p: &mut Phone| p.request(json!({"op": "lock"}));
+    let mut phone = app_phone(&w, "control", "ios", false);
+    phone.wait("ready", |p| p.ready.then_some(()));
+    assert_eq!(lock(&mut phone)["code"], "off", "off by default");
+    assert_eq!(screen_said(&phone), None, "a hub with it off says nothing of the screen");
+
+    assert_eq!(w.admin(json!({"t": "admin", "cmd": "unlock", "on": true}))["unlock"], true);
+    phone.wait("unlocked", |p| (screen_said(p)? == "unlocked").then_some(()));
+    for (mode, platform, browser, code) in [("view", "ios", false, "view_only"), ("control", "web", false, "app_only"), ("control", "ios", true, "app_only")] {
+        let mut other = app_phone(&w, mode, platform, browser);
+        assert_eq!(lock(&mut other)["code"], code);
+        other.wait("ready", |p| p.ready.then_some(()));
+        assert_eq!(screen_said(&other), None, "{code}");
+    }
+    assert_eq!((read("state"), read("keys")), ("unlocked".into(), "".into()), "nothing was done so far");
+
+    let r = lock(&mut phone);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!((read("state"), read("keys")), ("locked".into(), "lock\n".into()));
+    phone.wait("locked", |p| (screen_said(p)? == "locked").then_some(()));
+    assert_eq!(phone.events.iter().rev().find(|e| e["ev"] == "screen").unwrap()["locked"], true, "an app from before `state` reads this");
+    assert_eq!(lock(&mut phone)["ok"], true, "locked already");
+    assert_eq!(read("keys"), "lock\n", "nothing is called for a locked screen");
+
+    // a screen the Mac cannot tell of is left alone, and no device is told that it is one or the other
+    state("");
+    phone.wait("unknown", |p| (screen_said(p)? == "unknown").then_some(()));
+    assert_eq!(lock(&mut phone)["code"], "unknown_screen");
+    assert_eq!(read("keys"), "lock\n");
+
+    // the widget looking by itself: told before `ready`, and it keeps no pairing alive
+    state("locked");
+    phone.wait("locked again", |p| (screen_said(p)? == "locked").then_some(()));
+    let kept = phone.kept.clone();
+    phone.end();
+    let seen = |w: &World| w.status()["devices"].as_array().unwrap().iter().find(|d| d["id"] == kept.device.as_str()).unwrap()["last_seen_ms"].as_u64().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let before = seen(&w);
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut widget = connect_as(&kept.addr, With::Key(&kept), (wire::PROTO_MIN, wire::PROTO), "ios+probe", None).unwrap();
+    widget.wait("ready", |p| p.ready.then_some(()));
+    assert_eq!((screen_said(&widget).as_deref(), widget.welcome["screen_state"].as_bool()), (Some("locked"), Some(true)), "before ready");
+    widget.end();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(seen(&w), before, "a probe is not the person using the phone");
+    let mut back = connect_as(&kept.addr, With::Key(&kept), (wire::PROTO_MIN, wire::PROTO), "ios", None).unwrap();
+    back.wait("ready", |p| p.ready.then_some(()));
+    assert!(seen(&w) > before);
+
+    // switched off at the Mac: the devices that were told are told so, and nothing locks
+    assert_eq!(w.admin(json!({"t": "admin", "cmd": "unlock", "on": false}))["unlock"], false);
+    back.wait("off", |p| (screen_said(p)? == "off").then_some(()));
+    state("unlocked");
+    assert_eq!(lock(&mut back)["code"], "off");
+    assert_eq!(read("state"), "unlocked");
+
+    let out = w.log("hub.out");
+    assert!(out.contains("lock asked by Test phone") && out.contains(": locked"), "{out}");
+    evidence("lock-hub.log", &out);
 }
 
 /// Unlocking works through the relay as on the network, and the relay only ever carries ciphertext: the password, the request that holds

@@ -28,6 +28,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- the home-screen widget: nothing of it is exported but the screen the launcher opens to choose a Mac -->
+        <receiver android:name=".MacWidget" android:label="@string/widget_name" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/mac_widget" />
+        </receiver>
+        <activity android:name=".WidgetActivity" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".WidgetSetupActivity" android:exported="true" android:theme="@style/Sheet">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
         <activity android:name=".PhotosActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- the viewer of videos and files; it handles a turn of the phone itself, so that a video goes on playing -->
         <activity

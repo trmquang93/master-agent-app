@@ -11,6 +11,18 @@ Watch your masters and workers, answer their questions and send them messages fr
 
 On an iPad or a wide screen the columns follow the window: masters, workers and chat from 1100 pt wide; workers and chat, with the masters in a sidebar, from 700 pt; one screen at a time below that.
 
+## Home Screen widget
+
+Long-press the Home Screen, add a widget, pick **Master Agent** > **Lock or unlock** (iPhone: iOS 17 or later). With several Macs, choose one in the widget's settings.
+
+| Shows | Button |
+|---|---|
+| Locked | **Unlock Mac**: opens the app, Face ID or fingerprint, then as in the app |
+| Unlocked | **Lock Mac**: from the widget |
+| State unknown (not heard for 20 minutes, or the Mac out of reach) | **Check** |
+
+It needs `master-agent hub unlock on` at the Mac.
+
 ## Away from your Mac
 
 | Where the phone is | What it takes |

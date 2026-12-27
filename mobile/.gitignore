@@ -5,6 +5,7 @@ ios/*.xcodeproj/
 ios/App/Generated/
 ios/App/Info.plist
 ios/NotificationService/Info.plist
+ios/Widget/Info.plist
 ios/App/RustCanvasPlugins.swift
 .DS_Store
 ios/.derivedData/

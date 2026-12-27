@@ -22,6 +22,7 @@ mod ui;
 pub use ui::{lines_cut, share_text, texts_laid, GUIDE_URL, INSTALL};
 pub mod unlock;
 pub mod usage;
+pub mod widget;
 pub mod wire;
 
 use link::{Cmd, Link, Spec, Start};
@@ -47,6 +48,8 @@ pub const LOCAL_ONLY: bool = false;
 pub const PRIVACY_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/PRIVACY.md";
 pub const HELP_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/README.md";
 pub const TERMS_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/TERMS.md";
+/// How long the widget's tap on "Unlock Mac" waits for the Mac.
+const WIDGET_TAP_MS: u64 = 20_000;
 /// A Mac unheard for this long has forgotten the phone.
 const FORGOTTEN_MS: u64 = 7 * 24 * 3600 * 1000;
 
@@ -262,6 +265,10 @@ pub struct Mac {
     pub upgrade: Option<String>,
     pub version: String,
     ready: bool,
+    /// its hub says what the screen is before `ready` (and can lock it)
+    screen_told: bool,
+    /// what it last said on this connection: `locked`, `unlocked`, `unknown`, `off`
+    screen: Option<String>,
     /// its screen is locked and it lets this phone unlock it
     pub locked: bool,
     /// the password is on its way
@@ -541,6 +548,10 @@ pub struct Phone {
     secure: HashMap<u64, String>,
     /// calls to the `unlock` plugin, by the Mac they are for
     unlock_calls: HashMap<u64, String>,
+    /// the widget's "Unlock Mac" was tapped: the Mac, and until when it is waited for (unix ms)
+    widget_tap: Option<(String, u64)>,
+    /// the list of Macs last left for the widget
+    widget_said: Option<String>,
     scan: Option<u64>,
     push: PushState,
     /// the rules last handed to `notes`, so that only a change is
@@ -647,6 +658,8 @@ impl App for Phone {
             fresh,
             secure: HashMap::new(),
             unlock_calls: HashMap::new(),
+            widget_tap: None,
+            widget_said: None,
             scan: None,
             push: PushState::default(),
             tidied: Vec::new(),
@@ -724,6 +737,8 @@ impl App for Phone {
 
     fn on_host(&mut self, event: PluginEvent, cx: &mut Cx) -> bool {
         self.host_event(event, cx);
+        self.widget_unlock(cx);
+        self.publish_widget(cx);
         self.settle_screen(cx);
         self.watch();
         true
@@ -811,6 +826,7 @@ impl App for Phone {
             .with(secret::SecretInput::default())
             .with(remote::Remote::default())
             .with(unlock::Unlock::default())
+            .with(widget::Widget::default())
     }
 
     fn screen(&self) -> String {
@@ -1088,7 +1104,7 @@ impl Phone {
         if std::mem::take(&mut self.fresh) {
             let token = rustcanvas_plugin_secure::get(cx, DEVICE_INDEX, Scope::App);
             self.secure.insert(token, DEVICE_INDEX.into());
-            for key in [PUSH_KEYS, PUSH_PREFS, PUSH_TICKET] {
+            for key in [PUSH_KEYS, PUSH_PREFS, PUSH_TICKET, widget::MACS] {
                 rustcanvas_plugin_secure::delete(cx, key, Scope::Shared);
             }
         }
@@ -1113,7 +1129,7 @@ impl Phone {
         let Some(key) = mac.key.clone() else { return };
         let addrs = mac.saved.addrs.iter().filter(|a| !local_only || wire::is_local(a)).cloned().collect();
         let remote = mac.saved.remote.clone().filter(|_| !local_only);
-        let spec = Spec { conn, addrs, remote, pass, relay_only, start: Start::Paired { device: mac.saved.device.clone(), key }, name };
+        let spec = Spec { conn, addrs, remote, pass, relay_only, start: Start::Paired { device: mac.saved.device.clone(), key }, name, probe: false };
         mac.net = Net::Connecting;
         mac.ready = false;
         mac.link = Some(Link::open(spec, mailbox));
@@ -1122,6 +1138,8 @@ impl Phone {
     fn disconnect_all(&mut self) {
         for m in &mut self.macs {
             m.link = None;
+            // nothing of the screen is known without a connection
+            (m.ready, m.screen) = (false, None);
         }
     }
 
@@ -1938,6 +1956,120 @@ impl Phone {
         }
     }
 
+    // ---- the home-screen widget -----------------------------------------------------------------------------------------------------
+
+    /// A link the app was opened with. Only the widget's: the hosts pass no other app's on.
+    fn opened(&mut self, url: &str, cx: &mut Cx) {
+        let Some(mac) = url.strip_prefix("masteragent://widget/unlock?mac=") else { return };
+        if self.sample.is_some() {
+            self.leave_sample(cx);
+        }
+        self.sheet = None;
+        self.widget_tap = Some((mac.to_string(), now_ms() + WIDGET_TAP_MS));
+    }
+
+    /// The widget's tap on "Unlock Mac": once this Mac says on this connection that its screen is locked, the same as the app's button.
+    fn widget_unlock(&mut self, cx: &mut Cx) {
+        let Some((id, until)) = self.widget_tap.clone() else { return };
+        // in front, and no other prompt up
+        if self.away || self.guarded.is_some() {
+            return;
+        }
+        let said = if now_ms() > until {
+            Some("Couldn't reach your Mac. Nothing was sent.")
+        } else {
+            let Some(m) = self.mac(&id) else {
+                self.widget_tap = None;
+                return;
+            };
+            if m.link.is_none() || m.net != Net::Online || !m.ready {
+                return;
+            }
+            match m.screen.as_deref() {
+                _ if m.can_unlock() => None,
+                Some("unlocked") => Some("Your Mac is already unlocked."),
+                Some("off") => Some("Unlocking from the phone is off on the Mac."),
+                None if m.screen_told => Some("Unlocking from the phone is off on the Mac."),
+                // not known yet
+                _ => return,
+            }
+        };
+        self.widget_tap = None;
+        match said {
+            Some(words) => self.say(words, cx),
+            None => {
+                if !self.mac(&id).is_some_and(|m| m.unlocking) && !self.unlock_calls.values().any(|m| *m == id) {
+                    self.ask_password(&id, cx);
+                }
+            }
+        }
+    }
+
+    /// The Macs the widget may show: paired, with their keys.
+    fn widget_macs(&self) -> Option<Vec<widget::WidgetMac>> {
+        let real = if self.sample.is_some() { &self.parked } else { &self.macs };
+        // until every key is read, who is paired is not known
+        if self.secure.values().any(|w| real.iter().any(|m| m.saved.id == *w)) {
+            return None;
+        }
+        let mac = |m: &Mac| widget::WidgetMac {
+            id: m.saved.id.clone(),
+            name: m.saved.name.clone(),
+            device: m.saved.device.clone(),
+            addrs: m.saved.addrs.clone(),
+            remote: m.saved.remote.clone(),
+            pass: m.saved.remote.as_ref().and_then(|r| self.passes.get(&r.url)).cloned(),
+        };
+        Some(real.iter().filter(|m| m.key.is_some() && m.net != Net::Unpaired).map(mac).collect())
+    }
+
+    /// Kept where the widget reads it, only when it changed.
+    fn publish_widget(&mut self, cx: &mut Cx) {
+        if self.now == 0 {
+            return;
+        }
+        let Some(macs) = self.widget_macs() else { return };
+        let now = serde_json::to_string(&macs).unwrap_or_default();
+        if self.widget_said.as_ref() == Some(&now) {
+            return;
+        }
+        // the screen of a Mac that was removed goes with it
+        let before: Vec<widget::WidgetMac> = self.widget_said.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        for gone in before.iter().filter(|b| !macs.iter().any(|m| m.id == b.id)) {
+            rustcanvas_plugin_secure::delete(cx, &widget::state_key(&gone.id), Scope::Shared);
+        }
+        if macs.is_empty() {
+            rustcanvas_plugin_secure::delete(cx, widget::MACS, Scope::Shared);
+        } else {
+            rustcanvas_plugin_secure::set(cx, widget::MACS, &now, Scope::Shared);
+        }
+        self.widget_said = Some(now);
+        widget::reload(cx, serde_json::json!({ "macs": macs.len() }));
+    }
+
+    fn widget_heard(&mut self, mac: &str, state: &str, cx: &mut Cx) {
+        if self.sample.is_some() {
+            return;
+        }
+        rustcanvas_plugin_secure::set(cx, &widget::state_key(mac), &widget::record(state, now_ms(), None), Scope::Shared);
+        widget::reload(cx, serde_json::json!({ "mac": mac, "state": state }));
+    }
+
+    /// For tests: what a widget would be handed to ask this Mac, its entry and its device key.
+    #[doc(hidden)]
+    pub fn widget_entry(&self, mac: &str) -> Option<(String, String)> {
+        let entry = self.widget_macs()?.into_iter().find(|m| m.id == mac)?;
+        let key = base64::Engine::encode(&wire::B64, self.mac(mac)?.key.as_ref()?);
+        Some((serde_json::to_string(&entry).ok()?, key))
+    }
+
+    fn widget_leaving(&mut self, cx: &mut Cx) {
+        let known: Vec<(String, String)> = self.macs.iter().filter(|m| m.link.is_some() && m.net == Net::Online && m.ready).filter_map(|m| Some((m.saved.id.clone(), m.screen.clone()?))).collect();
+        for (mac, state) in known {
+            self.widget_heard(&mac, &state, cx);
+        }
+    }
+
     // ---- the check --------------------------------------------------------------------------------------------------------------------
 
     /// Face ID opens a session: until it has, nothing of it is read, answered or sent.
@@ -2468,7 +2600,11 @@ impl Phone {
         }
         if ev.ns == "lifecycle" {
             match ev.name.as_str() {
+                "Url" => self.opened(ev.value()["url"].as_str().unwrap_or(""), cx),
                 "Background" => {
+                    // the home screen is next: what is known right now is as of now
+                    self.widget_leaving(cx);
+                    self.widget_tap = None;
                     // every session is locked again; a prompt the system took down with the app is asked afresh
                     self.away = true;
                     // what arrived while away is looked at again
@@ -2491,7 +2627,8 @@ impl Phone {
                 }
                 "Foreground" => {
                     // sent at every return to the front, Face ID's own prompt included: only one from the background counts
-                    if std::mem::take(&mut self.away) && self.settings.face_id && !self.macs.is_empty() {
+                    // the widget's "Unlock Mac" asks for Face ID itself, to read the password: sessions stay locked without this check
+                    if std::mem::take(&mut self.away) && self.settings.face_id && !self.macs.is_empty() && self.widget_tap.is_none() {
                         self.session = self.composer_key();
                         self.ask_face(Guarded::Resume, "Unlock Master Agent", cx);
                     }
@@ -2547,6 +2684,7 @@ impl Phone {
                         for id in ids.iter().filter(|id| !self.macs.iter().any(|m| m.saved.id == **id)) {
                             rustcanvas_plugin_secure::delete(cx, &format!("device.{id}"), Scope::App);
                             unlock::forget(cx, id);
+                            rustcanvas_plugin_secure::delete(cx, &widget::state_key(id), Scope::Shared);
                         }
                         rustcanvas_plugin_secure::delete(cx, DEVICE_INDEX, Scope::App);
                         // a state file from now on: the next launch is not a new install. Not before: the cleanup must have happened.
@@ -2641,7 +2779,7 @@ impl Phone {
         self.next_conn += 1;
         let remote = url.remote.filter(|_| !self.local_only);
         let anywhere = remote.is_some();
-        let spec = Spec { conn, addrs: addrs.clone(), remote, pass: None, relay_only: self.relay_only, start: Start::Pair { secret: url.secret }, name: device_name(self.android) };
+        let spec = Spec { conn, addrs: addrs.clone(), remote, pass: None, relay_only: self.relay_only, start: Start::Pair { secret: url.secret }, name: device_name(self.android), probe: false };
         self.pairing = Some(Pairing { conn, link: Link::open(spec, self.mailbox.clone()), addrs, anywhere });
         while self.nav.can_pop() {
             self.nav.pop(cx);
@@ -2868,7 +3006,8 @@ impl Phone {
         mac.net = Net::Online;
         (mac.ready, mac.refused) = (false, false);
         // the hub says it again if it still holds
-        (mac.locked, mac.unlocking) = (false, false);
+        (mac.locked, mac.unlocking, mac.screen) = (false, false, None);
+        mac.screen_told = w["screen_state"] == true;
         apply_welcome(mac, w);
         // the windows of the last connection go; the new ones follow
         mac.saved.masters.retain(|m| m.received > 0);
@@ -2948,9 +3087,14 @@ impl Phone {
                 mac.ready = true;
                 // windows the Mac no longer has
                 mac.saved.masters.retain(|m| m.received > 0);
+                // such a hub says the screen before `ready`, or this phone may not hear of it
+                let silent = (mac.screen_told && mac.screen.is_none()).then(|| if mac.saved.mode == "control" { "off" } else { "view" });
                 let relay = mac.saved.relay.clone();
                 let resume = mac.saved.id.clone();
                 self.save();
+                if let Some(state) = silent {
+                    self.widget_heard(mac_id, state, cx);
+                }
                 if self.settings.notify {
                     if let Some(t) = relay.as_ref().and_then(|r| self.tickets.get(r)).map(|t| t.ticket.clone()) {
                         self.request(mac_id, json!({"op": "push_register", "ticket": t, "clears": true, "stops": true}), Pending::Ticket, cx);
@@ -2986,7 +3130,12 @@ impl Phone {
             }
             "screen" => {
                 mac.locked = msg["locked"] == true;
+                mac.screen = msg["state"].as_str().map(String::from);
                 cx.animate(50.0);
+                // a hub from before `state` says nothing the widget may claim
+                if let Some(state) = mac.screen.clone() {
+                    self.widget_heard(mac_id, &state, cx);
+                }
             }
             "reply" => self.reply(mac_id, msg, cx),
             "secret" => {

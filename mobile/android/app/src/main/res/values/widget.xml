@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Lock or unlock</string>
+    <string name="widget_description">Unlock your Mac with your fingerprint, or lock it.</string>
+    <string name="widget_check">Check again</string>
+    <string name="widget_open">Open app</string>
+    <color name="widget_background">#F4F5F8</color>
+    <color name="widget_text">#111319</color>
+    <color name="widget_muted">#5B616E</color>
+    <color name="widget_accent">#2F6BFF</color>
+</resources>

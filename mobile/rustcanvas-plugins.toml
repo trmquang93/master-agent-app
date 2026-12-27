@@ -59,3 +59,10 @@ ns = "unlock"
 swift_import = "Foundation"
 swift_class = "UnlockPlugin"
 kotlin_class = "com.quangtran.masteragent.UnlockPlugin"
+
+# the app's own: draws the home-screen widgets again (ios/App/WidgetPlugin.swift)
+[[plugin]]
+ns = "widget"
+swift_import = "Foundation"
+swift_class = "WidgetPlugin"
+kotlin_class = "com.quangtran.masteragent.WidgetPlugin"

@@ -6,12 +6,24 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lock {
     Locked,
     Unlocked,
     /// no graphic session, not this user's screen, or no way to ask: nothing is typed
+    #[default]
     Unknown,
+}
+
+impl Lock {
+    /// As a device is told it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Lock::Locked => "locked",
+            Lock::Unlocked => "unlocked",
+            Lock::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +45,10 @@ pub trait Screen: Send + Sync {
     fn wake(&self) {}
     /// false: the key could not be posted
     fn press(&self, key: Press) -> bool;
+    /// Lock it; false: there is no way to.
+    fn lock_now(&self) -> bool {
+        false
+    }
     fn pause(&self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
     }
@@ -119,6 +135,29 @@ pub fn attempt(screen: &dyn Screen, password: &str) -> Outcome {
     }
 }
 
+/// How long a lock may take to show.
+const LOCK_STEPS: u32 = 20;
+
+/// Lock the screen: only one that is known to be unlocked is touched, and success is a screen seen locked.
+pub fn lock_screen(screen: &dyn Screen) -> Result<(), (&'static str, &'static str)> {
+    match screen.lock() {
+        Lock::Locked => return Ok(()),
+        // no one logged in, or another user at the screen
+        Lock::Unknown => return Err(("unknown_screen", "The Mac cannot tell what is on its screen. Nothing was done.")),
+        Lock::Unlocked => {}
+    }
+    if !screen.lock_now() {
+        return Err(("failed", "The Mac could not lock its screen."));
+    }
+    for _ in 0..LOCK_STEPS {
+        if screen.lock() == Lock::Locked {
+            return Ok(());
+        }
+        screen.pause(CONFIRM_MS);
+    }
+    Err(("unconfirmed", "The Mac was asked to lock, but it does not say that it is locked."))
+}
+
 /// The longest password that is typed.
 const MAX_CHARS: usize = 256;
 
@@ -173,6 +212,11 @@ impl Limits {
         }
     }
 
+    /// A password is being typed.
+    pub fn typing(&self) -> bool {
+        self.running
+    }
+
     /// The screen was seen unlocked, or the owner switched the feature at the Mac.
     pub fn forgive(&mut self) {
         self.refused = 0;
@@ -208,7 +252,8 @@ impl Screen for NoScreen {
 }
 
 /// A made-up lock screen kept in a folder, for tests and `hub demo`: `state` is locked, unlocked or denied (locked, and typing is not
-/// permitted); `password` is the one that unlocks it; `keys` records what kind of key was pressed, never which character.
+/// permitted); `password` is the one that unlocks it; `keys` records what kind of key was pressed, never which character, and `lock`
+/// when it was locked.
 pub struct Fake {
     pub dir: PathBuf,
 }
@@ -256,6 +301,11 @@ impl Screen for Fake {
         let matched = next.map_or_else(|| "x".to_string(), |n| n.to_string());
         std::fs::File::create(self.dir.join("matched")).and_then(|mut f| f.write_all(matched.as_bytes())).is_ok()
     }
+    fn lock_now(&self) -> bool {
+        let keys = self.read("keys") + "lock\n";
+        let _ = std::fs::write(self.dir.join("keys"), keys);
+        std::fs::write(self.dir.join("state"), "locked").is_ok()
+    }
     fn pause(&self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms / 20));
     }
@@ -300,6 +350,20 @@ mod mac {
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
         fn IOPMAssertionDeclareUserActivity(name: Ref, user: u32, id: *mut u32) -> i32;
+    }
+
+    /// `SACLockScreenImmediate` of the login framework, what the Apple menu's "Lock Screen" does. It is private: looked up by name, so a
+    /// macOS without it answers "failed" instead of not starting. Unlike a posted Control-Command-Q it needs no permission and no keyboard
+    /// layout.
+    pub(super) fn lock_call() -> Option<unsafe extern "C" fn() -> i32> {
+        unsafe {
+            let lib = libc::dlopen(c"/System/Library/PrivateFrameworks/login.framework/Versions/Current/login".as_ptr(), libc::RTLD_LAZY);
+            if lib.is_null() {
+                return None;
+            }
+            let f = libc::dlsym(lib, c"SACLockScreenImmediate".as_ptr());
+            (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(f))
+        }
     }
 
     const UTF8: u32 = 0x0800_0100;
@@ -403,6 +467,10 @@ mod mac {
                 CFRelease(name);
             }
         }
+        fn lock_now(&self) -> bool {
+            // what it returns is not documented: the screen is looked at afterwards
+            lock_call().map(|lock| unsafe { lock() }).is_some()
+        }
         fn press(&self, key: Press) -> bool {
             match key {
                 Press::Reveal => post(LEFT_ARROW, &[]),
@@ -415,6 +483,12 @@ mod mac {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The call that locks is there on this macOS. It is looked up, never made.
+        #[test]
+        fn the_lock_call_is_there() {
+            assert!(lock_call().is_some());
+        }
 
         /// Reads only: run by hand, at an unlocked screen.
         #[test]
@@ -540,6 +614,46 @@ mod tests {
         assert_eq!(attempt(&s, "pa ss"), Outcome::Unlocked);
         let keys = std::fs::read_to_string(dir.path().join("keys")).unwrap();
         assert!(keys.lines().all(|l| ["reveal", "char", "enter"].contains(&l)), "{keys}");
+    }
+
+    /// A screen that says what `says` holds, and takes the next of `after` when told to lock.
+    struct Locking {
+        says: Mutex<Lock>,
+        after: Option<Lock>,
+        told: Mutex<u32>,
+    }
+
+    impl Screen for Locking {
+        fn lock(&self) -> Lock {
+            *self.says.lock().unwrap()
+        }
+        fn permitted(&self) -> bool {
+            false
+        }
+        fn press(&self, _: Press) -> bool {
+            panic!("locking types nothing")
+        }
+        fn lock_now(&self) -> bool {
+            *self.told.lock().unwrap() += 1;
+            self.after.inspect(|l| *self.says.lock().unwrap() = *l).is_some()
+        }
+        fn pause(&self, _: u64) {}
+    }
+
+    #[test]
+    fn only_a_screen_known_to_be_unlocked_is_locked_and_success_is_one_seen_locked() {
+        let run = |was: Lock, after: Option<Lock>| {
+            let s = Locking { says: Mutex::new(was), after, told: Mutex::new(0) };
+            let code = lock_screen(&s).err().map(|e| e.0);
+            let told = *s.told.lock().unwrap();
+            (code, told)
+        };
+        // it needs no permission to type
+        assert_eq!(run(Lock::Unlocked, Some(Lock::Locked)), (None, 1));
+        assert_eq!(run(Lock::Locked, Some(Lock::Locked)), (None, 0), "already locked: nothing is called");
+        assert_eq!(run(Lock::Unknown, Some(Lock::Locked)), (Some("unknown_screen"), 0));
+        assert_eq!(run(Lock::Unlocked, Some(Lock::Unlocked)), (Some("unconfirmed"), 1), "asked once");
+        assert_eq!(run(Lock::Unlocked, None), (Some("failed"), 1));
     }
 
     #[test]

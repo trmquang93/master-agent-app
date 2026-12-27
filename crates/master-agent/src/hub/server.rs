@@ -163,10 +163,12 @@ struct Phone {
     sock: TcpStream,
     /// it came through the relay
     relayed: bool,
-    /// the phone app, not a browser: it alone may unlock the screen
+    /// the phone app, not a browser: it alone may lock and unlock the screen
     app: bool,
-    /// what it was last told of the screen ([tell_screen])
-    told_locked: bool,
+    /// what it was last told of the screen ([tell_screen]); None: nothing
+    told: Option<&'static str>,
+    /// a widget looking by itself: it is not the person using the phone, so it keeps no pairing alive and no window awake
+    probe: bool,
 }
 
 impl Phone {
@@ -303,7 +305,9 @@ struct State {
     relay_state: relay::State,
     unlock: unlock::Limits,
     /// the screen as last looked at, while unlocking from the phone is on
-    locked: bool,
+    screen: Lock,
+    /// the screen is being locked: one at a time
+    locking: bool,
     can_type: bool,
     /// a device was paired or a code on offer at some time: once neither is, the hub ends without waiting
     had_one: bool,
@@ -418,7 +422,8 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
             relay_at: None,
             relay_state: relay::State::Off,
             unlock: unlock::Limits::default(),
-            locked: false,
+            screen: Lock::Unknown,
+            locking: false,
             can_type: false,
             had_one: false,
         }),
@@ -529,7 +534,7 @@ impl Hub {
         let mut guard = self.st.lock().unwrap();
         let st = &mut *guard;
         let now = now_ms();
-        let connected: HashSet<String> = st.phones.values().map(|p| p.device.clone()).collect();
+        let connected: HashSet<String> = st.phones.values().filter(|p| !p.probe).map(|p| p.device.clone()).collect();
         for ticket in self.push.gone() {
             for d in st.devices.iter_mut().filter(|d| d.push.as_ref() == Some(&ticket)) {
                 d.push = None;
@@ -614,7 +619,7 @@ impl Hub {
         }
         let (lock, can_type) = (self.opts.screen.lock(), self.opts.screen.permitted());
         let mut st = self.st.lock().unwrap();
-        (st.locked, st.can_type) = (lock == Lock::Locked, can_type);
+        (st.screen, st.can_type) = (lock, can_type);
         if lock == Lock::Unlocked {
             st.unlock.forgive();
         }
@@ -791,7 +796,7 @@ impl Hub {
     }
 
     fn set_watched(&self, st: &State) {
-        let on = !st.phones.is_empty();
+        let on = watched(st);
         if self.watched.swap(on, Ordering::SeqCst) != on {
             for s in st.sources.values() {
                 let _ = s.tx.send(json!({"t": "watched", "on": on}));
@@ -873,7 +878,7 @@ fn device_list(st: &State, you: Option<&str>) -> Vec<Value> {
     st.devices
         .iter()
         .map(|d| {
-            let connected = st.phones.values().filter(|p| p.device == d.id).count();
+            let connected = st.phones.values().filter(|p| p.device == d.id && !p.probe).count();
             let relayed = d.remote && st.relay_at.is_some();
             json!({"id": d.id, "label": d.label, "mode": d.mode.name(), "connected": connected, "created_ms": d.created_ms, "last_seen_ms": d.last_seen_ms,
                    // with the relay it needs no Tailscale, whatever it last came over
@@ -901,14 +906,28 @@ fn status(st: &State) -> Value {
     })
 }
 
-/// `locked`: the screen is locked and this device may unlock it. Said only when it changes, so a hub with the feature off says nothing.
+/// A device is at the hub: the windows look more often.
+fn watched(st: &State) -> bool {
+    st.phones.values().any(|p| !p.probe)
+}
+
+/// What this connection may hear of the screen: the phone app with control, while the owner has unlocking on. None: nothing.
+fn screen_for(on: bool, screen: Lock, devices: &[Device], device: &str, app: bool) -> Option<&'static str> {
+    (on && app && devices.iter().any(|d| d.id == device && d.mode == Mode::Control)).then(|| screen.word())
+}
+
+/// `locked` is what an app from before `state` reads.
+fn screen_event(state: &str) -> Value {
+    json!({"ev": "screen", "locked": state == "locked", "state": state})
+}
+
+/// Said only when it changes, so a hub with the feature off says nothing. `off`: it may no longer hear of the screen.
 fn tell_screen(st: &mut State) {
-    let on = st.cfg.unlock && st.locked;
     for p in st.phones.values_mut() {
-        let locked = on && p.app && st.devices.iter().any(|d| d.id == p.device && d.mode == Mode::Control);
-        if p.told_locked != locked {
-            p.told_locked = locked;
-            p.send(Out::Msg(json!({"ev": "screen", "locked": locked})));
+        let now = screen_for(st.cfg.unlock, st.screen, &st.devices, &p.device, p.app);
+        if p.told != now {
+            p.told = now;
+            p.send(Out::Msg(screen_event(now.unwrap_or("off"))));
         }
     }
 }
@@ -1103,7 +1122,7 @@ fn source(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: Sender<Value>, hello:
     {
         let mut st = hub.st.lock().unwrap();
         let _ = tx.send(json!({"t": "ok", "link": link}));
-        let _ = tx.send(json!({"t": "watched", "on": !st.phones.is_empty()}));
+        let _ = tx.send(json!({"t": "watched", "on": watched(&st)}));
         st.sources.insert(id.clone(), Source { conn, pid, tx, kind: text("kind"), name: text("name"), path: text("path"), state: Value::Null, asked: HashSet::new(), worked: false, idle_since: None, stop: None, said: None, ours });
         tell_watchers(&st);
     }
@@ -1262,7 +1281,7 @@ fn controls(st: &State) -> Vec<Device> {
 
 /// To every connected device that may control.
 fn tell_controls(st: &State, v: &Value) {
-    for p in st.phones.values().filter(|p| st.devices.iter().any(|d| d.id == p.device && d.mode == Mode::Control)) {
+    for p in st.phones.values().filter(|p| !p.probe && st.devices.iter().any(|d| d.id == p.device && d.mode == Mode::Control)) {
         p.send(Out::Msg(v.clone()));
     }
 }
@@ -1752,6 +1771,10 @@ fn hello(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream, 
     let range = (said["proto"][0].as_u64().unwrap_or(1) as u32, said["proto"][1].as_u64().unwrap_or(1) as u32);
     let (proto, upgrade) = wire::negotiate((wire::PROTO_MIN, wire::PROTO), range);
     let mut welcome = json!({"t": "welcome", "proto": proto, "upgrade": upgrade, "mac": {"id": st.cfg.id, "name": hub.name}, "addrs": addrs(&st), "relay": hub.push.url(), "version": env!("CARGO_PKG_VERSION")});
+    // this hub says the screen's state before `ready`, and can lock it
+    welcome["screen_state"] = true.into();
+    // a pairing is the person's own doing
+    let probe = !pairing && said["probe"] == true;
 
     let tailnet = from.tailnet;
     let (device, mode, next) = if pairing {
@@ -1779,7 +1802,9 @@ fn hello(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream, 
         if from.relayed && !d.remote {
             return deny(ws, "refused");
         }
-        (d.last_seen_ms, d.tailnet) = (now, tailnet);
+        if !probe {
+            (d.last_seen_ms, d.tailnet) = (now, tailnet);
+        }
         let (id, mode, key) = (d.id.clone(), d.mode, d.key);
         // forward secrecy: asked for by the device, and required of one that comes through the relay
         let next = match auth["epk"].as_str() {
@@ -1822,14 +1847,18 @@ fn hello(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream, 
     for (id, s) in &st.sources {
         let _ = tx.try_send(Out::Msg(json!({"ev": "master", "master": s.master(id)})));
     }
-    let _ = tx.try_send(Out::Msg(json!({"ev": "ready"})));
     // a browser says what it likes in `platform`, but it cannot leave out its Origin
     let app = !from.browser && said["platform"] == "ios";
-    if let Some(a) = st.secret.as_ref().filter(|a| a.tx.is_some() && mode == Mode::Control && upgrade.is_none()) {
+    // before `ready`: a widget that has seen `ready` without it knows that it will not come
+    let told = screen_for(st.cfg.unlock, st.screen, &st.devices, &device, app);
+    if let Some(state) = told {
+        let _ = tx.try_send(Out::Msg(screen_event(state)));
+    }
+    let _ = tx.try_send(Out::Msg(json!({"ev": "ready"})));
+    if let Some(a) = st.secret.as_ref().filter(|a| a.tx.is_some() && mode == Mode::Control && upgrade.is_none() && !probe) {
         let _ = tx.try_send(Out::Msg(a.event()));
     }
-    st.phones.insert(conn, Phone { device: device.clone(), tx, sock, relayed: from.relayed, app, told_locked: false });
-    tell_screen(&mut st);
+    st.phones.insert(conn, Phone { device: device.clone(), tx, sock, relayed: from.relayed, app, told, probe });
     hub.set_watched(&st);
     tell_watchers(&st);
     Some(Paired { conn, device, proto, readonly: upgrade.is_some(), app, rx })
@@ -1896,9 +1925,9 @@ fn session(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream
         }
     }
     let mut st = hub.st.lock().unwrap();
-    st.phones.remove(&me.conn);
+    let probe = st.phones.remove(&me.conn).is_some_and(|p| p.probe);
     st.pending.retain(|_, p| p.phone != me.conn);
-    if let Some(d) = st.devices.iter_mut().find(|d| d.id == me.device) {
+    if let Some(d) = st.devices.iter_mut().find(|d| d.id == me.device && !probe) {
         d.last_seen_ms = now_ms();
         st.dirty = true;
     }
@@ -1987,6 +2016,46 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
             hub.save(&mut st);
             return reply(ws, &rid, done);
         }
+        // the hub's own, under the same switch and the same rules as unlocking
+        "lock" => {
+            if me.readonly {
+                return reply(ws, &rid, no("version", "one side is too old to change anything"));
+            }
+            if mode != Mode::Control {
+                return reply(ws, &rid, no("view_only", "this device may only view"));
+            }
+            if !me.app {
+                return reply(ws, &rid, no("app_only", "only the phone app can lock the Mac"));
+            }
+            if !st.cfg.unlock {
+                return reply(ws, &rid, no("off", "Locking from the phone is off. On the Mac: master-agent hub unlock on"));
+            }
+            if st.locking || st.unlock.typing() {
+                return reply(ws, &rid, no("busy", "The Mac is being locked or unlocked."));
+            }
+            st.locking = true;
+            let label = st.devices.iter().find(|d| d.id == me.device).map(|d| d.label.clone()).unwrap_or_default();
+            // the screen takes a moment to say it is locked: never on the connection's thread, never under the lock
+            let (hub, conn, device) = (hub.clone(), me.conn, me.device.clone());
+            std::thread::spawn(move || {
+                let outcome = unlock::lock_screen(&*hub.opts.screen);
+                eprintln!("hub: lock asked by {label} ({device}): {}", outcome.map_or_else(|(code, _)| code, |()| "locked"));
+                let mut st = hub.st.lock().unwrap();
+                st.locking = false;
+                if let Some(phone) = st.phones.get(&conn) {
+                    let mut a = match outcome {
+                        Ok(()) => json!({"ok": true}),
+                        Err((code, error)) => json!({"ok": false, "code": code, "error": error}),
+                    };
+                    a["ev"] = "reply".into();
+                    a["rid"] = rid;
+                    phone.send(Out::Msg(a));
+                }
+                drop(st);
+                hub.look_at_screen();
+            });
+            return true;
+        }
         // typed by the hub itself: the password reaches no window, no file and no log
         "unlock" => {
             if me.readonly {
@@ -2002,6 +2071,9 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
                 return reply(ws, &rid, no("off", "Unlocking from the phone is off. On the Mac: master-agent hub unlock on"));
             }
             let Some(password) = v["password"].as_str().filter(|p| unlock::usable(p)) else { return reply(ws, &rid, no("bad_request", "not a password this Mac can type")) };
+            if st.locking {
+                return reply(ws, &rid, no("busy", "The Mac is being locked."));
+            }
             if let Err((code, error)) = st.unlock.begin(Instant::now()) {
                 return reply(ws, &rid, no(code, error));
             }

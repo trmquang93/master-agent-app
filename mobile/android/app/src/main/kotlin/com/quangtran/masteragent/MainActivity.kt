@@ -1,6 +1,7 @@
 // The RustCanvas host view (rustcanvas hosts/android/MainActivity.kt), without its debug aids.
 package com.quangtran.masteragent
 
+import android.net.Uri
 import android.app.Activity
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -166,8 +167,11 @@ fun RustView(dataDir: String) {
         val main = Handler(Looper.getMainLooper())
         app.setWaker(object : HostWaker { override fun wake() { main.post { frame++ } } })
         plugins.mountNative()  // the real views of native widgets, above the canvas
-        (context as Activity).intent?.data?.let { plugins.deepLink(it) }
-        onDispose { plugins.stop() }
+        // the widget's link comes only from the widget's own screen (WidgetActivity): any app may name one in an intent to this one
+        (context as Activity).intent?.data?.takeIf { it.host != "widget" }?.let { plugins.deepLink(it) }
+        val tapped: (Uri) -> Unit = { plugins.deepLink(it) }
+        WidgetTap.listen(tapped)
+        onDispose { WidgetTap.stop(tapped); plugins.stop() }
     }
 
     // Set while the loop below has another frame coming; a draw made at rest asks Rust again (see the Canvas).

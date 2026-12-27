@@ -56,7 +56,7 @@ HTTPS only, through Tailscale: run `master-agent hub https on` once (off: `hub h
 
 Coming from the old per-window page (`--remote-web`): pair again. The live terminal and the key row are gone; the flags are still accepted and do nothing.
 
-## Unlock the Mac from the phone (macOS)
+## Lock and unlock the Mac from the phone (macOS)
 
 | | |
 |---|---|
@@ -64,6 +64,8 @@ Coming from the old per-window page (`--remote-web`): pair again. The live termi
 | Allow typing, once | System Settings > Privacy & Security > **Accessibility**. macOS asks when you turn it on; `hub status` says when it is missing |
 | On the phone | **Unlock Mac** shows while the screen is locked. The first time it asks for the Mac's password and keeps it in the iPhone's Keychain; Face ID every time. Forget it on that Mac's screen in the app |
 
+- **Widget** (iOS 17 or later, Android): a Home Screen widget with one button. **Unlock Mac** opens the app, which asks for Face ID or your fingerprint as usual; **Lock Mac** asks the Mac from the widget (on iPhone the phone has to be unlocked). It needs the same switch and needs no Accessibility to lock.
+- A widget is not live. It shows what was last heard, for 20 minutes, then **State unknown** with a **Check** button. The system decides when it may look again (iOS asks every 15 minutes, Android every 30, both may wait longer).
 - Nothing is typed unless macOS says this user's screen is locked. One attempt a tap; 10 s apart; 3 refused passwords stop it.
 - The password comes sealed, is typed and wiped. It is in no file or log of the Mac and reaches no window.
 - Away from the Mac it works through the relay too: sealed end to end with that connection's key, the relay sees only ciphertext.
