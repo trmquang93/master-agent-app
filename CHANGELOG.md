@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
 ### Changed
 - `worker_start` and a resume with a brief type the brief as written: the master's rules are no longer put after it. A worker follows the project's `CLAUDE.md` (and yours) as any claude session there does; a rule kept only in the master's notes that a worker needs has to be in the brief or in `CLAUDE.md`. The master's own `RULE` lines are unchanged. The manual and the `memory` tool say its rules are for managing workers, and that a rule about the project is suggested for the project's `CLAUDE.md` or `AGENTS.md`, written only with the user's yes.
 
@@ -316,6 +318,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.13.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.0
 [0.12.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.12.1
 [0.12.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.12.0
 [0.11.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.11.0
