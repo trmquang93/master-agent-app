@@ -1,0 +1,14 @@
+{
+  "hosting": {
+    "site": "master-agent-app",
+    "public": "hosting",
+    "ignore": ["**/.*"],
+    "redirects": [
+      {
+        "source": "/",
+        "destination": "https://raw.githubusercontent.com/trmquang93/master-agent-app/HEAD/install.sh",
+        "type": 302
+      }
+    ]
+  }
+}

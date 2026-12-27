@@ -48,6 +48,10 @@ with the tree left as it is. Any other changed file stops it too.
 Tests: `scripts/test.sh`, see below. A red run leaves the edits in the tree (`git restore .` undoes them); the commit is made only after a green run.
 `--no-test` makes the edits and the commit only.
 
+## The install address
+
+`https://master-agent-app.web.app` is a Firebase Hosting site ([firebase.json](../../firebase.json)) that redirects to [install.sh](../../install.sh) on the default branch, so a change to the script needs no deploy. After a change to `firebase.json`: `npx firebase-tools@15 deploy --only hosting`.
+
 ## The relay address
 
 The hub's notifications go through a relay whose address is kept out of git ([hub](../hub/README.md#notifications)). `scripts/sign-release.sh` builds it into the published binaries from `~/.config/master-agent/hub/relay.url` on the maintainer's Mac (`MA_RELAY_URL` overrides it) and stops when there is none. CI's draft archives have no address: they are replaced before the release is published.

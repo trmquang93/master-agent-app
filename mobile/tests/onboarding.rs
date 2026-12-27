@@ -50,21 +50,15 @@ fn the_install_command_can_be_copied_and_shared() {
     }
 }
 
-/// "V=v1.2.3; rest" as ("1.2.3", "rest").
-fn split_version(command: &str) -> (&str, &str) {
-    command.strip_prefix("V=v").and_then(|s| s.split_once("; ")).expect("the command starts with its version")
-}
-
-/// The app must not teach a command the README does not have. A comment after a command is left out: zsh, typed into,
-/// passes it on as arguments. The version is not compared: the README moves to a new one before its archives are published,
-/// and the installed app updates itself. It has to be one the phone works with.
+/// The app must not teach a command the README does not have, or one that runs a script the repository does not ship.
 #[test]
 fn the_install_command_is_the_readme_one() {
     let readme = include_str!("../../README.md");
     let block = readme.split("**Prebuilt binary**").nth(1).and_then(|s| s.split("```sh\n").nth(1)).and_then(|s| s.split("```").next()).expect("the README's prebuilt install block");
-    let commands: Vec<&str> = block.lines().map(|l| l.split("  #").next().unwrap().trim_end()).collect();
-    let (mine, rest) = split_version(INSTALL);
-    assert_eq!(rest, split_version(&commands.join("\n")).1);
-    let parts: Vec<u32> = mine.split('.').map(|n| n.parse().expect("a version")).collect();
-    assert!(parts >= vec![0, 12, 0], "the phone needs master-agent 0.12.0 or later, the app installs {mine}");
+    assert_eq!(block.trim_end(), INSTALL);
+    assert!(include_str!("../../install.sh").contains(&format!("#   {INSTALL}\n")), "install.sh is run by another command");
+    // the address is the site of firebase.json, and it sends on to that script
+    let hosting = include_str!("../../firebase.json");
+    assert!(hosting.contains(r#""site": "master-agent-app""#) && INSTALL.contains(" https://master-agent-app.web.app "), "{INSTALL}");
+    assert!(hosting.contains("/trmquang93/master-agent-app/HEAD/install.sh\""), "the site does not send on to install.sh");
 }
