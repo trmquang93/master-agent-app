@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Phone app: with text typed and not sent in the Mac's input box, only the first message went through; while claude worked on it every other one was refused. They now go into claude's queue one after the other and the text stays in the box, a slash command or a shell-mode (`!`) line included. A message can no longer be run as part of a shell-mode line, and keys typed at the Mac during a send wait for it. Needs a window restart.
+
 ## [0.14.0] - 2026-12-27
 
 ### Added

@@ -250,6 +250,9 @@ impl Screens for Claude {
         box_text(rows)
     }
     fn draft(&self, rows: &[String], cell: &ma_agent::CellAt) -> bool {
+        if shell_row(rows).is_some() {
+            return true;
+        }
         let Some(prompt_row) = prompt_row(rows) else { return false };
         for r in prompt_row..rows.len() {
             if r > prompt_row && matches!(rows[r].trim_start().chars().next(), Some('─') | Some('╌') | None) {
@@ -630,6 +633,14 @@ fn prompt_row(rows: &[String]) -> Option<usize> {
     (from.max(1)..end).rev().find(|&r| rows[r].trim_start().starts_with(PROMPT) && rows[r - 1].trim_start().starts_with('─'))
 }
 
+/// The input box in shell mode: `!` stands where the marker was (2.1.358). Whatever is typed there runs as a command, so the box is
+/// never free for a message, empty or not.
+fn shell_row(rows: &[String]) -> Option<usize> {
+    let r = (1..rows.len()).rev().find(|&r| rows[r].strip_prefix('!').is_some_and(|t| t.chars().next().is_none_or(char::is_whitespace)) && rows[r - 1].starts_with('─'))?;
+    // (claude's own box, when it is up, is lower than anything the history shows)
+    prompt_row(rows).is_none_or(|p| p < r).then_some(r)
+}
+
 /// What the first line of the input box holds, without the marker.
 pub fn box_line(rows: &[String]) -> Option<&str> {
     prompt_row(rows).and_then(|p| rows[p].trim_start().strip_prefix(PROMPT)).map(str::trim)
@@ -651,7 +662,7 @@ pub fn input_box_shown(rows: &[String]) -> bool {
 /// for as long as it does (2.1.354), alone or after another note ("… · draft stashed"). A second Ctrl+S would overwrite that stash.
 pub fn stash_shown(s: &dyn Screen) -> bool {
     let rows = s.rows();
-    let Some(r) = prompt_row(&rows).and_then(|p| p.checked_sub(2)) else { return false };
+    let Some(r) = shell_row(&rows).or_else(|| prompt_row(&rows)).and_then(|p| p.checked_sub(2)) else { return false };
     rows[r].starts_with("        ") && rows[r].trim_end().ends_with("draft stashed")
 }
 

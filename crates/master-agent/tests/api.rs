@@ -277,10 +277,9 @@ fn the_box_is_left_alone_when_it_cannot_be_set_aside_safely() {
     assert!(h.log("n").is_empty());
 }
 
-/// The call a phone's message goes through: a working pane takes it (claude reads it at its next step), two at once arrive as two, and
-/// what somebody types at the Mac stays in the box.
+/// The call a phone's message goes through: a working pane takes it (claude reads it at its next step), and two at once arrive as two.
 #[test]
-fn a_message_from_the_phone_reaches_a_working_pane_and_leaves_a_draft_alone() {
+fn a_message_from_the_phone_reaches_a_working_pane() {
     let h = H::new();
     let mut c = h.client();
     let p = c.spawn(h.fake("w", "idle", true, &[("FAKE_WORK_S", "60")]));
@@ -298,11 +297,89 @@ fn a_message_from_the_phone_reaches_a_working_pane_and_leaves_a_draft_alone() {
     got.sort();
     assert_eq!(got, ["first steer", "second steer", "start"], "each once, none joined to another");
 
+}
+
+/// The user's case: a half-typed line stays on the Mac, the phone's message starts a turn, and the phone goes on sending while claude
+/// works on it. Every message arrives whole, alone and in order; the line is neither sent nor lost.
+#[test]
+fn the_phone_goes_on_sending_to_a_working_pane_around_a_draft() {
+    let h = H::new();
+    let mut c = h.client();
+    let p = c.spawn(h.fake("w", "idle", true, &[("FAKE_WORK_S", "60"), ("FAKE_REDRAW_S", "0.3")]));
+    c.idle(p);
     h.pane(p).user_input(b"half a thou");
-    c.wait(p, "draft seen", |s| s["draft"] == true && s["ui"] == "busy");
-    let before = h.raw("w").len();
-    assert_eq!(h.m.send_around_draft(p as u32, "from the phone").unwrap_err().code, "draft");
-    assert_eq!(h.raw("w").len(), before, "not one byte was typed");
+    c.wait(p, "draft seen", |s| s["draft"] == true && s["ui"] == "idle");
+    let said = |h: &H| h.log("w").iter().map(|l| l["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let id = p as u32;
+
+    h.m.send_around_draft(id, "start").unwrap();
+    c.wait(p, "busy, the text is back", |s| s["ui"] == "busy" && s["draft"] == true);
+    // one right after the other: the second must not take the box for empty while the text is still coming back
+    h.m.send_around_draft(id, "first steer").unwrap();
+    h.m.send_around_draft(id, "second steer\nwith a second line").unwrap();
+    assert_eq!(said(&h), ["start", "first steer", "second steer\nwith a second line"], "each once, whole, in order");
+
+    // and two at once arrive as two
+    let at = &h;
+    std::thread::scope(|t| {
+        let sends: Vec<_> = ["third", "fourth"].map(|w| t.spawn(move || at.m.send_around_draft(id, w))).into_iter().collect();
+        for s in sends {
+            s.join().unwrap().unwrap();
+        }
+    });
+    let mut last = said(&h).split_off(3);
+    last.sort();
+    assert_eq!(last, ["fourth", "third"]);
+
+    c.wait(p, "the text is back", |s| s["draft"] == true);
+    h.pane(p).user_input(b"ght\r");
+    c.wait(p, "the person's own submit", |_| said(&h).len() == 6);
+    assert_eq!(said(&h)[5], "half a thought", "the text came back exactly");
+}
+
+/// Claude puts plain text back by itself after a submit, not a slash command or a shell-mode line: those come back all the same, and a
+/// shell-mode line never takes the message into itself (it would run as a command).
+#[test]
+fn a_slash_or_shell_draft_is_back_after_the_phone_message() {
+    let h = H::new();
+    let mut c = h.client();
+    for (name, draft) in [("slash", "/mod"), ("shell", "!echo half")] {
+        let p = c.spawn(h.fake(name, "idle", true, &[("FAKE_WORK_S", "60")]));
+        c.idle(p);
+        h.pane(p).user_input(draft.as_bytes());
+        c.wait(p, "draft seen", |s| s["draft"] == true);
+        h.m.send_around_draft(p as u32, "start").unwrap();
+        h.m.send_around_draft(p as u32, "steer").unwrap();
+        let said: Vec<Value> = h.log(name).iter().map(|l| l["text"].clone()).collect();
+        assert_eq!(said, [json!("start"), json!("steer")], "{name}");
+        c.wait(p, "the draft is in the box", |s| s["draft"] == true);
+        h.pane(p).user_input(b"\r");
+        c.wait(p, "the person's own submit", |_| h.log(name).len() == 3);
+        assert_eq!(h.log(name)[2]["text"], draft, "{name}: exactly as it was");
+    }
+}
+
+/// Somebody types at the Mac while the box is being set aside for the phone's message: those keys wait, so they are no part of it.
+#[test]
+fn keys_typed_while_the_box_is_set_aside_stay_out_of_the_phone_message() {
+    let h = H::new();
+    let mut c = h.client();
+    let p = c.spawn(h.fake("w", "idle", true, &[("FAKE_WORK_S", "60"), ("FAKE_STASH_S", "0.5")]));
+    c.idle(p);
+    h.pane(p).user_input(b"half");
+    c.wait(p, "draft seen", |s| s["draft"] == true && s["ui"] == "idle");
+    let at = &h;
+    std::thread::scope(|t| {
+        let send = t.spawn(move || at.m.send_around_draft(p as u32, "from the phone"));
+        std::thread::sleep(Duration::from_millis(200));
+        at.pane(p).user_input(b" way");
+        send.join().unwrap().unwrap();
+    });
+    assert_eq!(h.log("w")[0]["text"], "from the phone", "alone");
+    c.wait(p, "the text is back", |s| s["draft"] == true);
+    h.pane(p).user_input(b"\r");
+    c.wait(p, "the person's own submit", |_| h.log("w").len() == 2);
+    assert_eq!(h.log("w")[1]["text"], "half way", "the text and the keys typed meanwhile");
 }
 
 #[test]

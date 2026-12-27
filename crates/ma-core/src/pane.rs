@@ -1133,7 +1133,15 @@ impl Pane {
     /// Refuses (never types) when the pane is dead, shows a dialog, is busy (unless queue), or holds a typed draft.
     pub fn send(&self, text: &str, queue: bool, force: bool) -> Result<&'static str, ApiErr> {
         let _one = self.one_send.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.send_checked(text, queue, force, false)
+        self.holding_keys(|| self.send_checked(text, queue, force, false))
+    }
+
+    /// Run `f` with the person's keys held back: they are replayed when it is done.
+    fn holding_keys<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.set_sending(true);
+        let r = f();
+        self.set_sending(false);
+        r
     }
 
     /// `around_stash`: a prompt of the person's is stashed and comes back the moment this one is submitted.
@@ -1167,46 +1175,66 @@ impl Pane {
             let st = self.st.lock().unwrap();
             (st.s1.submits, transcript_size(&st.s1), st.screen.modes().bracketed_paste)
         };
-        self.set_sending(true);
-        let r = self.deliver(text, bracketed, before_sub, before_size, was_busy, around_stash);
-        self.set_sending(false);
-        r
+        self.deliver(text, bracketed, before_sub, before_size, was_busy, around_stash)
     }
 
     /// `send` for a person writing from another device while the input box holds text of its own: the box is set aside with Claude Code's
     /// own prompt stash (Ctrl+S), the message is submitted as an ordinary prompt, and Claude Code puts the text back by itself (lines,
-    /// pasted blocks and all). Refuses, leaving the box as it was, when it cannot be sure the text is safe. A working pane is not set aside:
-    /// with `queue` the message goes into claude's own queue (read at its next step), and a draft there refuses it.
+    /// pasted blocks and all). Refuses, leaving the box as it was, when it cannot be sure the text is safe. A working pane takes it the same
+    /// way, with `queue`: the message goes into claude's own queue (read at its next step) and the text is back at once.
     pub fn send_around_draft(&self, text: &str, queue: bool) -> Result<&'static str, ApiErr> {
         let _one = self.one_send.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let s = self.state();
         let ui: Ui = serde_json::from_value(s["ui"].clone()).unwrap_or(Ui::Starting);
         // every other refusal (dead, dialog, busy) is `send`'s, and comes before the box is touched
-        if !ma_agent::caps(self.agent()).prompt_stash || s["draft"] != json!(true) || s["proc"] != json!(Proc::Alive) || matches!(ui, Ui::Trust | Ui::Dialog | Ui::Permission | Ui::Held | Ui::Busy) {
-            return self.send_checked(text, queue, false, false);
+        let refuses = matches!(ui, Ui::Trust | Ui::Dialog | Ui::Permission | Ui::Held) || (ui == Ui::Busy && !queue);
+        if !ma_agent::caps(self.agent()).prompt_stash || s["draft"] != json!(true) || s["proc"] != json!(Proc::Alive) || refuses {
+            return self.holding_keys(|| self.send_checked(text, queue, false, false));
         }
+        // from the first Ctrl+S on: a key typed into the box while it is set aside would go out with the message
+        self.holding_keys(|| self.send_stashed(text, queue))
+    }
+
+    /// Set the box aside, submit `text`, and see the box's own text back. The person's keys are held back by the caller.
+    fn send_stashed(&self, text: &str, queue: bool) -> Result<&'static str, ApiErr> {
         let refused = |why: &str| Err(ApiErr::new(code::DRAFT, why.to_string()));
         if self.screen_says(detect::stash_shown) {
             return refused("the Mac's input box holds text and another one is already stashed there: nothing was sent. Send or clear one on the Mac");
         }
-        let stash = ["C-s".to_string()];
-        self.send_keys(&stash)?;
+        // written past the hold on the person's keys
+        let stash = || -> Result<(), ApiErr> {
+            let modes = self.st.lock().unwrap().screen.modes();
+            let key = crate::keys::encode(&["C-s".to_string()], &modes).map_err(|e| ApiErr::new(code::BAD_REQUEST, e))?;
+            self.write_raw(&key).map_err(|e| ApiErr::new(code::DEAD, format!("write failed: {e}")))
+        };
+        stash()?;
         let set_aside = self.wait_screen(|s| !detect::draft_shown(s) && detect::stash_shown(s));
         if !set_aside {
             // the box emptied without the note: the same key puts it back
-            if !self.screen_says(detect::draft_shown) {
-                self.send_keys(&stash)?;
+            if !self.screen_says(detect::draft_shown) && self.input_box() {
+                stash()?;
             }
             return refused("the Mac's input box holds text that could not be set aside (Ctrl+S): nothing was sent");
         }
-        self.send_checked(text, queue, false, true).map_err(|e| {
+        let sent = self.send_checked(text, queue, false, true).map_err(|e| {
             if e.code == code::NOT_SUBMITTED {
                 return ApiErr::new(e.code, "the pane did not start a turn. The text that was in the Mac's box is stashed: Ctrl+S in the empty box brings it back");
             }
-            // nothing was typed: put the text back
-            let _ = self.send_keys(&stash);
+            // nothing was typed: put the text back (never into a question that took the box's place: the stash then comes back by itself
+            // after the next submit)
+            if self.input_box() {
+                let _ = stash();
+            }
             e
-        })
+        })?;
+        // the hooks can tell of the submit before claude has drawn the box again: the next message must find the text in it, not an
+        // empty box that it would be typed into
+        let back = self.wait_screen(|s| detect::draft_shown(s) && !detect::stash_shown(s));
+        // claude puts plain text back by itself, but not a slash command or a shell-mode line (2.1.358): the same key does that
+        if !back && self.input_box() && self.screen_says(|s| detect::stash_shown(s) && !detect::draft_shown(s)) && stash().is_ok() {
+            self.wait_screen(detect::draft_shown);
+        }
+        Ok(sent)
     }
 
     fn screen_says(&self, f: fn(&dyn Screen) -> bool) -> bool {

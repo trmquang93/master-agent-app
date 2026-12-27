@@ -458,6 +458,9 @@ def draw():
         sys.stdout.flush()
         return
     text = draft.decode("utf-8", "replace")
+    shell = text.startswith("!")  # shell mode: "!" takes the marker's place
+    if shell:
+        text = text[1:]
     if len(draft) > 2000:
         shown = ["[Pasted text +%d lines]" % (text.count("\r") + text.count("\n") + 1)]
     else:
@@ -477,7 +480,7 @@ def draw():
             put(top + 1, "❯" + NBSP, "")
             out.append('\x1b[2mTry "edit <filepath> to…"\x1b[0m')
         else:
-            put(top + 1 + i, ("❯" + NBSP if i == 0 else "  ") + l)
+            put(top + 1 + i, (("!" + " " if shell else "❯" + NBSP) if i == 0 else "  ") + l)
     put(top + n + 1, "─" * cols)
     put(top + n + 2, "  ➜  proj  ⎇ main  ◆ Sonnet 5.5  ⚡high")
     put(top + n + 3, "  v2.1.348  ◇ Concise")
@@ -519,7 +522,10 @@ def describe_image(path):
 def submit(woken=None):
     global draft, stash
     raw = draft
-    draft, stash = stash, b""  # the real claude puts a stashed prompt back after a submit
+    # the real claude puts stashed plain text back after a submit; a slash command or a shell line stays stashed until Ctrl+S
+    draft = b""
+    if not stash.startswith((b"/", b"!")):
+        draft, stash = stash, b""
     text = raw.decode("utf-8", "replace").replace("\r", "\n")
     if text == "/model":  # a local command: no turn, no hook
         menu.update(at=menu_rows().index(model["at"]) if model["at"] in menu_rows() else 0, effort=model["effort"])
@@ -547,6 +553,7 @@ def submit(woken=None):
         hook("SessionEnd")
         sys.exit(int(os.environ.get("FAKE_EXIT_CODE", "0")))
     hook("UserPromptSubmit", prompt=text if woken else text[:50])
+    time.sleep(float(os.environ.get("FAKE_REDRAW_S", "0")))  # the hook tells of the submit before the box is drawn again
     if record:
         with open(PROMPTS, "a") as f:
             if PER_ACCOUNT:
@@ -682,6 +689,7 @@ def on_bytes(data, final=False):
                     submit()
             elif ch == b"\x13" and not pasting:
                 if not os.environ.get("FAKE_NO_STASH"):
+                    time.sleep(float(os.environ.get("FAKE_STASH_S", "0")))  # a claude slow to redraw
                     draft, stash = stash if not draft else b"", draft or b""
             elif ch == b"\x15" and not pasting:
                 draft = b""

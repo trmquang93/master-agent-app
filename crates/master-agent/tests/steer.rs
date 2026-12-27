@@ -78,14 +78,31 @@ fn real_claude_takes_a_message_sent_mid_turn_before_the_turn_ends() {
     let photo = send(&format!("And the word KIWI, after looking at this picture:\n{}", png.display()));
     screen("three messages queued");
 
-    // a draft typed at the Mac stays where it is
-    pane.user_input(b"half typed at the Mac");
+    // a draft typed at the Mac, two lines of it: the phone goes on sending around it, and it stays
+    pane.user_input(b"half typed at the Mac\x1b\rand its second line");
     std::thread::sleep(Duration::from_millis(500));
-    let over_draft = send("never typed either");
-    screen("a draft typed while busy");
-    for _ in 0..21 {
-        pane.user_input(b"\x7f");
+    let over_draft = send("And the word PLUM.");
+    screen("sent around a draft while busy");
+    let again = send("And the word FIG.");
+    screen("and once more");
+    let kept = pane.screen_text(40, false).join("\n");
+    // a slash command and a shell-mode line: claude does not put these back by itself
+    let clear = || {
+        for _ in 0..80 {
+            pane.user_input(b"\x7f");
+        }
+        std::thread::sleep(Duration::from_millis(600));
+    };
+    let mut others = vec![];
+    for (draft, message) in [("/model son", "And the word LIME."), ("!echo left alone", "And the word PEAR.")] {
+        clear();
+        pane.user_input(draft.as_bytes());
+        std::thread::sleep(Duration::from_millis(1200));
+        let r = send(message);
+        screen(draft);
+        others.push((r, pane.screen_text(40, false).join("\n").contains(draft.trim_start_matches('!'))));
     }
+    clear();
 
     let transcript = pane.state()["transcript"].as_str().unwrap_or("").to_string();
     assert!(!transcript.is_empty(), "no transcript path from the hooks");
@@ -107,14 +124,17 @@ fn real_claude_takes_a_message_sent_mid_turn_before_the_turn_ends() {
     pane.kill(true);
 
     assert!(first.is_ok() && second.is_ok() && photo.is_ok(), "{first:?} {second:?} {photo:?}");
-    assert!(over_draft.as_ref().is_err_and(|e| e.starts_with("draft")), "{over_draft:?}");
+    assert!(over_draft.is_ok() && again.is_ok(), "{over_draft:?} {again:?}");
+    assert!(others.iter().all(|(r, back)| r.is_ok() && *back), "{others:?}");
+    assert!(kept.contains("half typed at the Mac") && kept.contains("and its second line"), "the draft is in the box: {kept}");
     let end = all.iter().position(|r| r["message"]["stop_reason"] == "end_turn").expect("the turn ended");
     let steered = all.iter().position(|r| r["type"] == "attachment" && r["attachment"]["type"] == "queued_command" && r["attachment"]["prompt"].to_string().contains("PINEAPPLE")).expect("the message was taken mid-turn");
     assert!(steered < end, "read after the turn: record {steered}, end {end}");
     // (claude files its thinking and its words as records of their own, both closing the turn)
     let answer: String = all.iter().filter(|r| r["type"] == "assistant").flat_map(|r| r["message"]["content"].as_array().into_iter().flatten()).filter_map(|b| b["text"].as_str()).collect();
-    assert!(answer.contains("PINEAPPLE") && answer.contains("MANGO") && answer.contains("KIWI"), "{answer}");
+    assert!(answer.contains("PINEAPPLE") && answer.contains("MANGO") && answer.contains("KIWI") && answer.contains("PLUM") && answer.contains("FIG"), "{answer}");
     let said = |w: &str| all.iter().filter(|r| (r["type"] == "user" && r["message"]["content"].to_string().contains(w)) || (r["type"] == "attachment" && r["attachment"]["prompt"].to_string().contains(w))).count();
-    assert_eq!((said("PINEAPPLE"), said("never typed")), (1, 0), "once, and nothing that was refused");
+    assert_eq!((said("PINEAPPLE"), said("PLUM."), said("FIG."), said("half typed at the Mac")), (1, 1, 1, 0), "each once, and never the draft");
+    assert_eq!((said("LIME."), said("PEAR."), said("left alone")), (1, 1, 0), "each once, and the shell line never ran");
     let _ = std::fs::remove_dir_all(Path::new(&dir));
 }

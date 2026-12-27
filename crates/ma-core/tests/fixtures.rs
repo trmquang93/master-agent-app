@@ -278,6 +278,23 @@ fn a_stash_is_seen_by_its_note_above_the_box() {
 }
 
 #[test]
+fn a_box_in_shell_mode_is_never_free_for_a_message() {
+    let shell = |inside: &str, note: &str| {
+        let mut s = Vt100Screen::new(20, 100, 0);
+        let rule = "─".repeat(100);
+        s.process(format!("\x1b[2J\x1b[H⏺ done\r\n{note:>98}\r\n{rule}\r\n!{inside}\r\n{rule}\r\n  ! for shell mode").as_bytes());
+        s
+    };
+    assert!(detect::draft_shown(&shell(" echo half", "")), "a message typed there would run as a command");
+    assert!(detect::draft_shown(&shell("", "")), "empty too");
+    assert!(detect::stash_shown(&shell(" echo half", "draft stashed")));
+    // a shell line in the history, above a free box
+    let mut s = input_box("", "");
+    s.process("\x1b[2J\x1b[H────\r\n! ls\r\n  ⎿  a\r\n\r\n────\r\n❯ \r\n────".as_bytes());
+    assert!(!detect::draft_shown(&s));
+}
+
+#[test]
 fn interrupt_without_stop_hook_heals_busy() {
     // P0: Esc mid-turn sends UserPromptSubmit but no Stop: S1 stays busy, the idle screen must win after the silence
     let mut s1 = S1::default();

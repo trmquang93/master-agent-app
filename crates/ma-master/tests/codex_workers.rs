@@ -96,6 +96,23 @@ fn more_than_the_users_default_needs_their_words_and_the_default_is_theirs_to_se
     assert!(h.refused("worker_start", json!({"name": "db", "cwd": h.repo, "brief": "b", "agent": "codex"})).contains("codex_permissions"));
 }
 
+/// Codex has no prompt stash: a phone message to a worker whose box holds typed text is refused with the reason (`draft`), and the
+/// text is left as it is.
+#[test]
+fn a_message_from_the_phone_never_joins_the_text_in_a_codex_box() {
+    let h = harness(&[]);
+    start(&h, "api", "b", json!({}));
+    h.settle("api");
+    let id = h.pane("api");
+    h.m.pane(id).unwrap().user_input(b"half a thou");
+    h.until("the draft is seen", || h.state("api")["draft"] == true);
+    let before = h.typed();
+    assert_eq!(h.m.send_around_draft(id, "from the phone").unwrap_err().code, "draft");
+    assert_eq!(h.typed(), before);
+    h.m.pane(id).unwrap().user_input(b"ght\r");
+    h.until("the person's own submit", || h.typed().last().is_some_and(|t| t == "half a thought"));
+}
+
 /// Claude accounts are Claude's: a switch leaves a Codex worker running, and a resume never changes a worker's agent.
 #[test]
 fn a_claude_account_switch_leaves_codex_workers_and_a_resume_keeps_the_agent() {
