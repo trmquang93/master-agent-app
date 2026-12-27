@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- `install.sh`: the latest release is installed with one line, `curl -fsSL https://master-agent-app.web.app | sh`. The README and the phone app's first screen show it, and that screen's steps are shorter.
+
 ## [0.13.0] - 2026-12-27
 
 ### Changed

@@ -60,10 +60,21 @@ You need macOS and the [Claude Code](https://docs.claude.com/en/docs/claude-code
 **Prebuilt binary** (Apple silicon and Intel; it [updates itself](#updating) from then on):
 
 ```sh
+curl -fsSL https://master-agent-app.web.app | sh
+```
+
+[install.sh](install.sh) puts the latest release into `~/.local/bin` and prints the next step.
+
+<details>
+<summary><b>By hand</b></summary>
+
+```sh
 V=v0.13.0; A=$(uname -m | sed s/arm64/aarch64/); N=master-agent-$V-$A-apple-darwin
 curl -fsSL https://github.com/trmquang93/master-agent-app/releases/download/$V/$N.tar.gz | tar xz
 mkdir -p ~/.local/bin && install -m 755 $N/master-agent ~/.local/bin/   # any directory on PATH
 ```
+
+</details>
 
 Releases after 0.9.3 are signed: to check an archive before installing it, see [release signing](SECURITY.md#release-signing).
 

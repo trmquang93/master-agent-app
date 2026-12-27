@@ -2,20 +2,18 @@
 use super::*;
 use crate::native::worded;
 
-/// The install command of the README ("Install", prebuilt binary), without its comment: an interactive zsh would read it as
-/// arguments. A test keeps the two the same, but for the version: this one must be published, and the app updates itself.
-pub const INSTALL: &str = "V=v0.12.1; A=$(uname -m | sed s/arm64/aarch64/); N=master-agent-$V-$A-apple-darwin
-curl -fsSL https://github.com/trmquang93/master-agent-app/releases/download/$V/$N.tar.gz | tar xz
-mkdir -p ~/.local/bin && install -m 755 $N/master-agent ~/.local/bin/";
+/// The install command of the README ("Install", prebuilt binary). The script it runs (install.sh) finds the latest release:
+/// an app installed long ago must not name one.
+pub const INSTALL: &str = "curl -fsSL https://master-agent-app.web.app | sh";
 pub const GUIDE_URL: &str = "https://github.com/trmquang93/master-agent-app#install";
 const START: &str = "cd your-project
 master-agent";
 
 /// What the share sheet carries to the Mac: the whole setup, so it reads without the phone beside it.
 pub fn share_text() -> String {
-    format!("Set up your Mac for Master Agent Remote. You need the Claude Code CLI (claude), logged in.
+    format!("Set up your Mac for Master Agent Remote. It needs Claude Code (claude), logged in.
 
-1. Install, in a terminal:
+1. Paste into Terminal:
 
 {INSTALL}
 
@@ -23,7 +21,7 @@ pub fn share_text() -> String {
 
 {START}
 
-3. Show the pairing code: press Ctrl-] then m, then s. Scan it with the app.
+3. Press Ctrl-] then m, then s, and scan the code with the app.
 
 Guide: {GUIDE_URL}")
 }
@@ -54,10 +52,10 @@ fn steps(p: &mut P, x: f32, top: f32, w: f32) -> f32 {
     let mut y = top + 8.0;
     p.t("Set up your Mac first", x + 2.0, y, w - 4.0, 20.0, true, c.fg, L);
     y += 32.0;
-    y += p.para(&worded("This app controls master-agent on your Mac. The Mac needs the Claude Code CLI (claude), logged in."), x + 2.0, y, w - 4.0, 14.0, false, c.dim, 5, L) + 14.0;
+    y += p.para(&worded("This app controls master-agent on your Mac, which needs Claude Code logged in."), x + 2.0, y, w - 4.0, 14.0, false, c.dim, 5, L) + 14.0;
 
     y = step(p, x, y, w, "1", "Install it on your Mac", |p, x, mut y, w| {
-        y += text(p, x, y, w, "Run this in a terminal on the Mac:") + 8.0;
+        y += text(p, x, y, w, "Paste this into Terminal on the Mac:") + 8.0;
         y += code(p, x, y, w, INSTALL) + 10.0;
         let half = (w - 8.0) / 2.0;
         p.button("Copy command", x, y, half, 44.0, false, Action::CopyInstall);
@@ -65,15 +63,13 @@ fn steps(p: &mut P, x: f32, top: f32, w: f32) -> f32 {
         y + 44.0
     });
     y = step(p, x, y, w, "2", "Start it in a project", |p, x, mut y, w| {
-        y += code(p, x, y, w, START) + 8.0;
-        y + text(p, x, y, w, "Command not found? Add ~/.local/bin to your PATH.")
+        y + code(p, x, y, w, START)
     });
     y = step(p, x, y, w, "3", "Show the pairing code", |p, x, mut y, w| {
-        y += text(p, x, y, w, "In that window press Ctrl-] then m, then s. A QR code appears.") + 6.0;
-        y + text(p, x, y, w, &worded("Press v instead of s to let this phone only watch."))
+        y + text(p, x, y, w, "Press Ctrl-] then m, then s. A QR code appears.")
     });
     y = step(p, x, y, w, "4", "Scan it", |p, x, y, w| {
-        y + text(p, x, y, w, &worded("Tap Pair a Mac and point this phone at the code. Keep it on the Mac's Wi-Fi or Tailscale."))
+        y + text(p, x, y, w, &worded("Tap Pair a Mac, on the same Wi-Fi or Tailscale as the Mac."))
     });
 
     p.ic("lock", x + 8.0, y + 4.0, 18.0, c.faint);
