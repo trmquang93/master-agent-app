@@ -159,8 +159,8 @@ One process on the Mac, the [hub](docs/hub/README.md), serves every window. Pair
 | **Model** | change model or effort for one session |
 | **Open items** | across masters: asks you, waiting, later |
 | **Notifications** | sealed with your phone's key; removed once the question is over (app only) |
-| **Passwords and codes** | a tool that needs one (safari-mcp does) asks on the Mac and the phone; the agent never gets the value |
-| **Unlock Mac** | Face ID unlocks the Mac's screen; off until `master-agent hub unlock on` (app only) |
+| **Passwords and codes** | [typed on the phone or the Mac](#type-a-password-or-code-for-an-agent) when a tool asks; the agent never gets the value (app only) |
+| **Unlock Mac** | [Face ID unlocks the Mac's screen](#unlock-the-mac); off until you turn it on (app only) |
 | **No Mac at hand** | **Try the demo** shows the app on made-up data (app only) |
 
 | Where the phone is | What it takes |
@@ -169,6 +169,38 @@ One process on the Mac, the [hub](docs/hub/README.md), serves every window. Pair
 | Any other network | the app's **Remote Access** subscription ($0.99 a month, 7 days free), or [your own relay](relay/README.md); sealed end to end |
 
 The web page is HTTPS only and needs Tailscale: run `master-agent hub https on` once. `master-agent hub install` starts the hub at login; `master-agent hub remote off` keeps it on your own network. Lost a phone? `Ctrl-] m`, `d`, revoke it. Details and limits: [docs/hub](docs/hub/README.md), [app](mobile/README.md), [privacy](mobile/PRIVACY.md).
+
+### Unlock the Mac
+
+Your Mac has locked and you are not at it: tap **Unlock Mac** in the app, pass Face ID, and the Mac types your login password at its lock screen. **Off by default.**
+
+| | |
+|---|---|
+| Needs | master-agent 0.12.0 or later, the iPhone or iPad app paired with control (not the web page) |
+| Turn on, at the Mac | `master-agent hub unlock on` (off: `hub unlock off`) |
+| Allow typing | System Settings > Privacy & Security > **Accessibility** |
+| First tap | the app asks for the Mac's password and keeps it in the iPhone's Keychain; Face ID every time after |
+| Where the password goes | sealed end to end to your Mac (a relay sees only ciphertext), typed, then wiped. The Mac stores and logs it nowhere |
+| Limits | the Mac awake (display may sleep) and you logged in: not after a restart, a logout or during sleep. 10 s between tries; 3 refused passwords stop it |
+| After an update | with `hub install`, remove `master-agent` from Accessibility and add it again: releases are signed ad hoc |
+
+> [!WARNING]
+> Any program running as you can read the hub's keys. With unlocking on, it could pose as the hub and **receive your Mac password at your next tap**. Leave it off on a Mac that runs software you do not trust. A lost phone: revoke it (`Ctrl-] m`, `d`).
+
+### Type a password or code for an agent
+
+An agent needs a password, one-time code or token: a hidden-input box opens on the Mac and, at the same time, on your phone. The first answer wins. The hub puts the value where it goes; the agent only hears how it went.
+
+| | |
+|---|---|
+| Needs | master-agent 0.12.0 or later with the hub running (`master-agent hub install`), and a tool that asks: [safari-mcp](https://github.com/trmquang93/safari-mcp) (installed separately from that repository; the npm package of the same name is another project) |
+| On the phone | the iPhone or iPad app paired with control (not the web page). No phone: the Mac box alone works |
+| Where the value can go | a field of an https page in Safari, the login Keychain, a file (mode 600, never one git would commit), or one command you read whole first |
+| What is stored | the hub keeps and logs nothing; the value stays only where you sent it |
+| Limits | one line, up to 4096 bytes; one request at a time; repeated refused or unanswered requests are blocked for a while |
+
+> [!WARNING]
+> This keeps the value out of the agent's answers and chat, but it is **not a sandbox**: a program running as you can read a filled field or a written file. A command you approve gets the value and can send it anywhere.
 
 ## Keys
 
