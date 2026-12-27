@@ -40,6 +40,12 @@ Check a download by hand: `minisign -Vm master-agent-<tag>-<target>.tar.gz -P RW
 - **0.9.3 and older do not check signatures.** Their next update is trusted on the GitHub release alone, as before; from the version it installs on, a signature is required. To skip that last step of trust, download the new version and run the `minisign` command above before installing it.
 - A lost or leaked key is replaced by a release signed with the old key that carries the new public key; if the old key cannot be used, a new version has to be installed by hand.
 
+## Code signature (macOS)
+
+Releases after 0.13.1 are signed with the maintainer's Apple Developer ID (team `WVYA86B7LC`, identifier `io.github.trmquang93.master-agent`), on the same Mac as above. It is what keeps a macOS permission across updates; the updater's trust stays with the minisign signature. They are not notarized and have no hardened runtime: a copy downloaded with a browser is quarantined and Gatekeeper refuses it, while `install.sh`, `curl` and the updater set no quarantine flag.
+
+Check an unpacked binary: `codesign -dvv master-agent`.
+
 ## Good to know
 
 - The phone app and the web page reach the Mac through the hub ([docs/hub](docs/hub/README.md)), which listens only while a device is paired or a code is shown. A browser's key covers every window, so the web page is served over HTTPS only (`tailscale serve`, to your tailnet), never over plain HTTP.

@@ -11,6 +11,7 @@
 #
 # Env: MA_SIGNING_KEY (the minisign secret key, default in the maintainer's iCloud DevelopmentCertificates folder; never in the repository),
 #      MA_SIGNING_PASSWORD (the key's password, fed to minisign on stdin; without it minisign asks, if the key has one),
+#      MA_CODESIGN_IDENTITY (the code signing identity, default the maintainer's Developer ID in the login keychain),
 #      MA_RELAY_URL (the push relay's address built into the binaries, default the line in ~/.config/master-agent/hub/relay.url; never in the repository),
 #      CARGO_TARGET_DIR (default <repo>/target/sign). Needs minisign, gh, and both apple-darwin rustup targets. Docs: docs/release/README.md
 set -eu
@@ -24,6 +25,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 REPO=trmquang93/master-agent-app
 KEY=${MA_SIGNING_KEY:-"$HOME/Library/Mobile Documents/com~apple~CloudDocs/DevelopmentCertificates/master-agent-release.minisign.key"}
+CODESIGN_IDENTITY=${MA_CODESIGN_IDENTITY:-"Developer ID Application: Quang Tran Minh (WVYA86B7LC)"}
 say() { printf 'sign-release: %s\n' "$*"; }
 die() { printf 'sign-release: FAIL: %s\n' "$*" >&2; exit 1; }
 usage="usage: scripts/sign-release.sh vX.Y.Z | --build-only REF DIR"
@@ -42,6 +44,7 @@ fi
 
 for t in cargo minisign; do command -v $t >/dev/null || die "no $t on PATH"; done
 [ -f "$KEY" ] || die "no signing key at $KEY (set MA_SIGNING_KEY)"
+security find-identity -v -p codesigning | grep -qF "\"$CODESIGN_IDENTITY\"" || die "no valid code signing identity '$CODESIGN_IDENTITY' in the keychain"
 COMMIT=$(git rev-parse -q --verify "$REF^{commit}") || die "no such tag or ref here: $REF"
 # Only the build is given the address (hub/push.rs takes it at compile time); git and gh never see it, and nothing prints it.
 RELAY=${MA_RELAY_URL:-$(cat "$HOME/.config/master-agent/hub/relay.url" 2>/dev/null | tr -d '[:space:]')}
@@ -69,7 +72,7 @@ PUB=$(sed -n 's/^pub const RELEASE_PUBLIC_KEY: &str = "\(.*\)";$/\1/p' "$WORK/sr
 [ -n "$PUB" ] || die "no RELEASE_PUBLIC_KEY in $REF: its updater does not check signatures"
 
 say "building $TAG ($COMMIT) for both targets"
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$ROOT/target/sign"} MA_RELAY_URL="$RELAY" "$WORK/src/scripts/package-release.sh" "$TAG"
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$ROOT/target/sign"} MA_RELAY_URL="$RELAY" MA_CODESIGN_IDENTITY="$CODESIGN_IDENTITY" "$WORK/src/scripts/package-release.sh" "$TAG"
 
 # printf is a shell builtin: the password is never in a process's arguments
 sign() {

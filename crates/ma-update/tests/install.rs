@@ -195,7 +195,7 @@ fn payload_must_be_a_signed_binary_of_this_target() {
         let me = std::env::current_exe().unwrap();
         let host = format!("{}-apple-darwin", std::env::consts::ARCH);
         assert!(verify::check_binary_kind(&me, &host).is_ok(), "{host}");
-        // codesign: an unsigned or altered file is refused, an ad-hoc signed one (what the release workflow ships) passes
+        // codesign: an unsigned or altered file is refused, an ad-hoc signed one (what the release workflow and 0.13.1 and older ship) passes
         let copy = d.path().join("signed");
         std::fs::copy(&me, &copy).unwrap();
         let sign = std::process::Command::new("codesign").args(["-s", "-", "--force"]).arg(&copy).output().unwrap();
