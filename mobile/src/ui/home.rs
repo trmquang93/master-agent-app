@@ -53,7 +53,7 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
     };
     title(p, r, "Masters", &sub, 60.0);
     if app.macs.is_empty() {
-        empty(p, r);
+        super::setup::draw(p, r, bottom);
         return false;
     }
     p.fill(r.right() - 56.0, r.y + 6.0, 40.0, 40.0, 12.0, c.raised);
@@ -249,22 +249,6 @@ pub(crate) fn master_rows(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac) -> f32 {
         ry += rh;
     }
     total
-}
-
-fn empty(p: &mut P, r: Rect) {
-    let c = p.c;
-    let w = r.w;
-    let x = r.x;
-    let y = r.y + 100.0;
-    p.boxed(x + w / 2.0 - 40.0, y, 80.0, 80.0, 24.0, c.surface, c.line);
-    p.ic("layers", x + w / 2.0 - 19.0, y + 21.0, 38.0, c.dim);
-    p.t("All your masters, here", x + 24.0, y + 106.0, w - 48.0, 22.0, true, c.fg, C);
-    let h = p.para("Pair a Mac once. Every master-agent window on it shows up by itself, and the ones that need you come first.", x + 36.0, y + 144.0, w - 72.0, 15.0, false, c.dim, 4, C);
-    let by = y + 158.0 + h;
-    p.button("Pair a Mac", x + 16.0, by, w - 32.0, 52.0, true, Action::Pair);
-    p.button("Try the demo", x + 16.0, by + 62.0, w - 32.0, 52.0, false, Action::Sample);
-    p.ic("lock", x + 40.0, by + 144.0, 18.0, c.faint);
-    p.para(&worded("Sealed from your phone to your Mac. No account."), x + 66.0, by + 143.0, w - 106.0, 13.0, false, c.dim, 3, L);
 }
 
 // ---- settings --------------------------------------------------------------------------------------------------------------------------

@@ -458,7 +458,7 @@ fn every_pane_and_tab_draws_on_a_phone_and_a_tablet() {
         }
         app.act(Action::LeaveSample);
         assert!(app.rt.app.macs.is_empty());
-        assert!(app.see().contains("All your masters, here"), "{}", app.see());
+        assert!(app.see().contains("Set up your Mac first"), "{}", app.see());
     }
 }
 

@@ -14,11 +14,13 @@ mod kit;
 mod model;
 mod master;
 mod pair;
+mod setup;
 mod table;
 mod tablet;
 mod usage;
 
 pub use chat::scroll_id;
+pub use setup::{share_text, GUIDE_URL, INSTALL};
 pub use kit::shaped as texts_laid;
 pub use kit::cut_lines as lines_cut;
 pub(crate) use items::{reveal, STRIP};
