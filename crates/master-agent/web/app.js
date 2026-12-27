@@ -134,7 +134,8 @@
   const age = (ms) => { const s = Math.floor(ms / 1000); return s < 10 ? 'now' : s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
   const paneAge = (w, p) => (p.since_ms ?? p.ended_ms ?? 0) + Math.max(0, Date.now() - w.received);
   const paneOf = (w, n) => w && w.panes.find((p) => p.pane === n);
-  const paneName = (w, p) => (p.pane === w.master_pane ? 'Master' : p.name);
+  // a pane that is not Claude's says what it is and how much it may do without asking
+  const paneName = (w, p) => (p.pane === w.master_pane ? 'Master' : p.name) + (p.agent ? ' · ' + p.agent + (p.mode ? ' ' + p.mode : '') : '');
   const workers = (w) => w.panes.filter((p) => p.pane !== w.master_pane);
   const masters = () => [...S.masters.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   const asks = () => masters().flatMap((w) => w.panes.filter((p) => p.ask).map((p) => ({ w, p }))).sort((a, b) => paneAge(a.w, a.p) - paneAge(b.w, b.p));

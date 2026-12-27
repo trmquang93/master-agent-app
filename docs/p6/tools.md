@@ -47,12 +47,13 @@ No parameters.
 
 ## worker_start
 
-Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR.
+Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent.
 
 Callable by: master.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
+| `agent` | string | no | claude (default) or codex |
 | `branch` | string | no | with cloud: the pushed branch it starts from (default: cwd's current branch) |
 | `brief` | string | yes | what the worker must do, self-contained |
 | `claim` | array of string | no | paths or areas this worker owns (overlap with another worker is refused) |
@@ -62,7 +63,9 @@ Callable by: master.
 | `keep` | boolean | no | keep the pane after the worker stops |
 | `model` | string | no | model alias or id |
 | `name` | string | yes | worker name, unique in the focus |
+| `permissions` | string | no | agent=codex: read-only, ask, auto or full; default: the user's setting. More than that setting needs user_quote |
 | `resume` | boolean | no | resume the worker's earlier session |
+| `user_quote` | string | no | the user's own words that allow these permissions |
 
 ## worker_send
 

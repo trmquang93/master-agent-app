@@ -179,13 +179,29 @@ fn pane_of(p: &ma_core::pane::Pane, master: u32) -> Value {
     let line = status::line(&ask, working, transcript, &p.screen_text(40, false), title);
     // only the master's: a device shows it on the card of the window
     let said = transcript.filter(|_| p.id == master).and_then(status::answer);
-    json!({
+    let codex = !p.agent().is_claude();
+    let mut model = p.model().unwrap_or(Value::Null);
+    let title = if codex { ma_ui::cards::codex_topic(title) } else { unmarked(title).to_string() };
+    // the app draws the model's name: a Codex pane's says what it is and how much it may do without asking
+    if codex {
+        let mode = s["mode"].as_str().unwrap_or("");
+        if !model.is_object() {
+            model = json!({});
+        }
+        model["name"] = format!("Codex · {mode}").into();
+    }
+    let mut out = json!({
         "said": said,
         "pane": p.id, "pid": s["pid"], "name": p.name, "role": if p.id == master { "master" } else { "worker" },
         "proc": s["proc"], "ui": s["ui"], "since_ms": s["since_ms"], "ended_ms": s["ended_ms"], "exit_status": s["exit_status"],
-        "line": text(&line), "title": text(unmarked(title)),
-        "draft": s["draft"], "held": s["held"], "chat": chat, "ask": ask, "model": p.model(),
-    })
+        "line": text(&line), "title": text(&title),
+        "draft": s["draft"], "held": s["held"], "chat": chat, "ask": ask, "model": model,
+    });
+    if codex {
+        out["agent"] = s["agent"].clone();
+        out["mode"] = s["mode"].clone();
+    }
+    out
 }
 
 /// Everything a device shows of this window.
@@ -239,7 +255,7 @@ mod tests {
 
     fn pane(m: &std::sync::Arc<ma_core::Manager>, draws: &[u8]) -> std::sync::Arc<ma_core::pane::Pane> {
         let p = m
-            .spawn(ma_proto::SpawnReq { name: "w".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: Some(40), cols: Some(120), on_exit: None })
+            .spawn(ma_proto::SpawnReq { name: "w".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: Some(40), cols: Some(120), on_exit: None, ..Default::default() })
             .unwrap();
         p.feed(draws);
         m.pane(p.id).unwrap()
@@ -273,6 +289,27 @@ mod tests {
     }
     fn result(id: &str) -> Value {
         json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}})
+    }
+
+    /// A device sees what a Codex pane is and how much it may do without asking, and its title without the spinner and folder.
+    #[test]
+    fn a_codex_pane_says_its_agent_and_mode() {
+        let m = ma_core::Manager::new(ma_core::config::Config::default());
+        let p = m
+            .spawn(ma_proto::SpawnReq {
+                name: "cx".into(),
+                argv: ["cat", "-u"].map(String::from).to_vec(),
+                cwd: "/tmp".into(),
+                env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(),
+                agent: ma_proto::AgentKind::Codex,
+                ..Default::default()
+            })
+            .unwrap();
+        p.feed("\x1b]0;\u{280b} Fix the parser | proj\x07".as_bytes());
+        let pane = &super::state(&m)["panes"][0];
+        assert_eq!((pane["agent"].as_str(), pane["mode"].as_str(), pane["title"].as_str()), (Some("codex"), Some("ask"), Some("Fix the parser")), "{pane}");
+        assert_eq!(pane["model"]["name"], "Codex · ask");
+        assert!(crate::hub::models::list(&p).unwrap_err().contains("/model"));
     }
 
     #[test]

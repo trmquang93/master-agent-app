@@ -225,6 +225,11 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value
             }
             return match m.pane(pane) {
                 Ok(p) => {
+                    // Codex's payload, told under the session id the window knows the pane by
+                    let payload = match p.agent() {
+                        ma_proto::AgentKind::Claude => payload,
+                        ma_proto::AgentKind::Codex => ma_agent::codex::hook::normalize(&event, &payload, p.st.lock().unwrap().spec.session.as_deref()),
+                    };
                     if event != tool::WAIT_EVENTS && event != tool::ACCOUNT_CHECK {
                         p.on_hook(&event, &payload);
                     }

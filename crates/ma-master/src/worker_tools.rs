@@ -3,18 +3,26 @@
 use crate::cloud_tools::{in_window, is_cloud};
 use crate::done::clean_summary;
 use crate::worker::{Inner, Out};
+use crate::worker_codex::{agent_of, is_codex, Mode};
 use crate::worker_files::*;
 use crate::worker_redact::redact;
 use crate::worker_text::{clean_text, guard_text, one_line, py_strip};
 use crate::worker_transcript::{cut_turn, ends_on_report, last_finished_turn, new_records, render, report_lines, turn_end};
 use ma_core::pane::ApiErr;
 use ma_proto::tool::CallCtx;
-use ma_proto::{code, SpawnReq};
+use ma_proto::{code, AgentKind, SpawnReq};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct CodexKept {
+    session: Option<String>,
+    transcript: Option<String>,
+    mode: Option<Mode>,
+}
 
 /// What the window shows that only the user answers.
 const DIALOG_UI: [&str; 4] = ["trust", "dialog", "permission", "held"];
@@ -98,7 +106,7 @@ pub fn shlex_split(s: &str) -> Vec<String> {
     out
 }
 
-fn which(prog: &str, path: &str) -> Option<String> {
+pub(crate) fn which(prog: &str, path: &str) -> Option<String> {
     path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(prog)).find(|p| p.is_file()).map(|p| p.display().to_string())
 }
 
@@ -204,6 +212,10 @@ impl Inner {
             // the one its pane writes from the cloud log
             return meta["transcript"].as_str().map(PathBuf::from).filter(|p| p.is_file());
         }
+        if is_codex(meta) {
+            // its rollout, as the pane's hooks named it
+            return meta["transcript"].as_str().map(PathBuf::from).filter(|p| p.is_file());
+        }
         let acct = meta["account"].as_str().filter(|s| !s.is_empty()).map(String::from).or_else(|| {
             self.cfg.base_env.as_ref().map_or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok(), |e| e.get("CLAUDE_CONFIG_DIR").cloned())
         });
@@ -231,7 +243,7 @@ impl Inner {
 
     // -- gates ---------------------------------------------------------------------------------------------------------
     /// `what` (force, any_focus, a move of another focus's worker) needs the user's own words.
-    fn need_quote(&self, ctx: &CallCtx, a: &Value, what: &str) -> R<()> {
+    pub(crate) fn need_quote(&self, ctx: &CallCtx, a: &Value, what: &str) -> R<()> {
         let q = sarg(a, "user_quote").map(py_strip).unwrap_or("");
         if q.is_empty() {
             return Err(BErr(format!("{what} needs user_quote: the user's own words, copied from a prompt they typed to you, that allow it")));
@@ -311,13 +323,13 @@ impl Inner {
                 (true, crate::worker_hints::Words::Skill) => format!("`worker.py send --name {name} --buffered` types the brief"),
                 (false, _) => "send the brief again".to_string(),
             };
+            let codex = self.dir(name).ok().and_then(|d| load_json(&meta_path(&d)).ok().flatten()).is_some_and(|m| is_codex(&m));
+            let pick = if codex { "pick `Trust and continue`" } else { "the cursor starts on `No, exit`: pick Yes" };
             o.out(&[
                 "NEEDS_USER",
                 name,
                 "trust",
-                &format!(
-                    "open the pane and answer the folder-trust question once (the cursor starts on `No, exit`: pick Yes); then {then} (if the pane ended: `worker.py resume --name {name}`)"
-                ),
+                &format!("open the pane and answer the folder-trust question once ({pick}); then {then} (if the pane ended: `worker.py resume --name {name}`)"),
             ]);
         } else {
             o.out(&["NEEDS_USER", name, "dialog"]);
@@ -379,12 +391,24 @@ impl Inner {
         claude
     }
 
+    /// The command of this worker's pane; `resume`: go on with the session it has.
+    fn argv(&self, ctx: &CallCtx, meta: &Value, resume: bool) -> Vec<String> {
+        match agent_of(meta) {
+            AgentKind::Claude => self.claude_argv(ctx, meta, resume),
+            AgentKind::Codex => self.codex_argv(ctx, meta, meta["agent_session"].as_str().filter(|_| resume)),
+        }
+    }
+
     fn spawn(self: &Arc<Self>, ctx: &CallCtx, meta: &Value, resume: bool, account: &str) -> R<u32> {
+        let agent = agent_of(meta);
         let spec = SpawnReq {
             name: meta["name"].as_str().unwrap_or("").to_string(),
-            argv: self.claude_argv(ctx, meta, resume),
+            argv: self.argv(ctx, meta, resume),
             cwd: meta["cwd"].as_str().unwrap_or("").to_string(),
             env: worker_env(&self.master_env(ctx), account),
+            agent,
+            // Codex names its sessions itself: its hooks are told under the window's id
+            session: (!agent.is_claude()).then(|| meta["session_id"].as_str().unwrap_or("").to_string()),
             ..SpawnReq::default()
         };
         let pane = self.m.spawn(spec).map_err(|e| BErr(e.msg))?;
@@ -403,21 +427,54 @@ impl Inner {
         let me = self.clone();
         let (name, sid) = (meta["name"].as_str().unwrap_or("").to_string(), meta["session_id"].as_str().unwrap_or("").to_string());
         let pid = self.m.pane(pane).map(|p| p.state()["pid"].clone()).unwrap_or(Value::Null);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(ms(200));
-            if me.m.shutdown.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            let Ok(p) = me.m.pane(pane) else { return };
-            let st = p.state();
-            if st["pid"] != pid || st["stopped"] == json!(true) {
-                return; // respawned, or ended by a tool on purpose
-            }
-            if st["proc"] == "dead" {
-                me.pane_ended(&name, &sid, st["exit_status"].as_i64().map(|s| s as i32));
-                return;
+        std::thread::spawn(move || {
+            let mut kept = CodexKept::default();
+            loop {
+                std::thread::sleep(ms(200));
+                if me.m.shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(p) = me.m.pane(pane) else { return };
+                let st = p.state();
+                if st["pid"] != pid || st["stopped"] == json!(true) {
+                    return; // respawned, or ended by a tool on purpose
+                }
+                if st["agent"] == "codex" {
+                    me.keep_codex(&name, &sid, &p, &st, &mut kept);
+                }
+                if st["proc"] == "dead" {
+                    me.pane_ended(&name, &sid, st["exit_status"].as_i64().map(|s| s as i32));
+                    return;
+                }
             }
         });
+    }
+
+    /// What only the running pane knows of a Codex worker, kept for its resume and its readers: its session id, its rollout, and the
+    /// permission mode (the user may change it in the pane).
+    fn keep_codex(&self, name: &str, sid: &str, p: &ma_core::pane::Pane, st: &Value, kept: &mut CodexKept) {
+        let mode = p.model().and_then(|m| m["mode"].as_str().and_then(Mode::parse));
+        let now = (st["agent_session"].as_str().map(String::from), st["transcript"].as_str().map(String::from), mode);
+        if (now.0.is_none() && now.1.is_none()) || (&now.0, &now.1, now.2) == (&kept.session, &kept.transcript, kept.mode) {
+            return;
+        }
+        let Ok(d) = self.dir(name) else { return };
+        if !load_json(&meta_path(&d)).ok().flatten().is_some_and(|m| m["session_id"] == sid) {
+            return;
+        }
+        let mut fields = vec![];
+        if let Some(s) = &now.0 {
+            fields.push(("agent_session", json!(s)));
+        }
+        if let Some(t) = &now.1 {
+            fields.push(("transcript", json!(t)));
+        }
+        if let Some(m) = now.2 {
+            fields.push(("permission_mode", json!(m.name())));
+        }
+        if update_meta(&d, &fields).is_ok() {
+            *kept = CodexKept { session: now.0, transcript: now.1, mode: now.2 };
+        }
     }
 
     fn pane_ended(&self, name: &str, sid: &str, status: Option<i32>) {
@@ -497,7 +554,8 @@ impl Inner {
                 return Err(BErr(format!("worker {name} shows a dialog only the user answers (in its pane)")));
             }
             if ready != "ready" {
-                return Err(BErr(format!("worker {name} is still starting (no input box yet): send again in a few seconds")));
+                let menu = if is_codex(meta) { ", or a menu is open in its pane" } else { "" };
+                return Err(BErr(format!("worker {name} is still starting (no input box yet{menu}): send again in a few seconds")));
             }
             info = self.pane_info(meta);
         }
@@ -678,6 +736,13 @@ impl Inner {
             return Err(BErr(format!("--cwd must be an absolute path of an existing folder: {cwd}")));
         }
         let brief = self.brief(sarg(a, "brief").unwrap_or(""))?;
+        match sarg(a, "agent").unwrap_or("") {
+            "" | "claude" if sarg(a, "permissions").is_some_and(|p| !p.is_empty()) => return Err(BErr::new("permissions is for a Codex worker (agent=codex)")),
+            "" | "claude" => {}
+            "codex" if flag(a, "cloud") => return Err(BErr::new("a Codex worker does not run in the cloud: leave cloud off")),
+            "codex" => {}
+            other => return Err(BErr(format!("agent: `{other}` is not one of claude, codex"))),
+        }
         let claim = list(a, "claim");
         if !claim.is_empty() {
             self.claim_for_start(ctx, o, name, &claim)?;
@@ -719,6 +784,14 @@ impl Inner {
 
     #[allow(clippy::too_many_arguments)]
     fn start_locked(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, old: &Value, brief: &str, focus: &str, cwd: &str) -> R<()> {
+        // refused or set up before anything of an earlier worker of this name is removed
+        let codex = if sarg(a, "agent") == Some("codex") {
+            let mode = self.codex_mode(ctx, a, None)?;
+            self.codex_ready(ctx, o)?;
+            Some(mode)
+        } else {
+            None
+        };
         if d.is_dir() {
             let (state, _) = if in_window(old) { self.state_and_busy(old) } else { ("gone", false) };
             if state == "alive" || state == "dialog" {
@@ -736,14 +809,17 @@ impl Inner {
             return self.start_cloud(ctx, a, o, name, d, brief, focus, cwd);
         }
         let sid = uuid4();
-        let account = self.account(ctx);
+        // (a Codex worker has no Claude account)
+        let account = if codex.is_some() { String::new() } else { self.account(ctx) };
         let mut meta = json!({
             "name": name, "backend": "tui", "cwd": cwd, "session_id": sid, "model": sarg(a, "model").unwrap_or(""),
-            "permission_mode": "bypassPermissions", "session": format!("bridge-{focus}"), "focus": focus, "started": now_iso(),
+            "permission_mode": codex.map_or("bypassPermissions", Mode::name), "session": format!("bridge-{focus}"), "focus": focus, "started": now_iso(),
             "read_off": 0, "wait_off": 0, "sock": self.m.cfg.sock.as_ref().map(|s| s.display().to_string()).unwrap_or_default(),
             "account": account,
         });
-        if let Some(who) = self.m.master_who() {
+        if codex.is_some() {
+            meta["agent"] = json!("codex");
+        } else if let Some(who) = self.m.master_who() {
             meta["who"] = who.json();
         }
         if flag(a, "job") {
@@ -760,6 +836,9 @@ impl Inner {
         write_meta(d, &meta)?;
         self.forget_ended(ctx, &meta, name);
         o.out(&["STARTED", name, &sid, "tui", &pane.to_string()]);
+        if let Some(mode) = codex {
+            o.out(&["AGENT", name, "codex", mode.name()]);
+        }
         self.register(ctx, o, &sid, name)?; // before the brief: the worker's first Stop is then `stop`, never `unowned`
         self.first_message(o, name, d, &meta, brief)
     }
@@ -797,7 +876,14 @@ impl Inner {
             _ => String::new(),
         };
         // the one gate of every resume (a tool, a restart, the saved work): another account's session is not gone on with
-        if self.m.master_who().is_some_and(|who| self.foreign(&meta, &who)) {
+        let codex = is_codex(&meta);
+        if let Some(other) = sarg(a, "agent").filter(|x| !x.is_empty() && *x != agent_of(&meta).as_str()) {
+            return Err(BErr(format!(
+                "worker {name} is a {} worker: a resume keeps its agent. To move the work to {other}, start a new worker (worker_start without resume)",
+                agent_of(&meta).as_str()
+            )));
+        }
+        if !codex && self.m.master_who().is_some_and(|who| self.foreign(&meta, &who)) {
             let path = self.worker_ref(name, &meta, if cut_turn(self.transcript(&meta).as_deref()).is_some() { "cut" } else { "done" })?;
             return Err(BErr(format!(
                 "worker {name} ran on another Claude account: it is not resumed. Start a new worker (worker_start without resume) whose brief says to read {} first",
@@ -811,8 +897,8 @@ impl Inner {
         if state == "alive" || state == "dialog" {
             return Err(BErr(format!("worker {name} is running (pane {}): send to it", meta["pane"])));
         }
-        let acct = self.resume_account(ctx, &meta);
-        let master = self.account(ctx);
+        let acct = if codex { String::new() } else { self.resume_account(ctx, &meta) };
+        let master = if codex { String::new() } else { self.account(ctx) };
         if acct != master {
             let show = |s: &str| if s.is_empty() { "(unset)".to_string() } else { s.to_string() };
             o.out(&["NOTICE", &format!("worker {name} resumes under CLAUDE_CONFIG_DIR={} (where its session is), the master's is {}", show(&acct), show(&master))]);
@@ -825,10 +911,21 @@ impl Inner {
         if truthy(&meta["buffered"]) && brief.is_empty() {
             o.out(&["NOTICE", &format!("the brief that waited for the dialog answer was dropped: send it again with `worker.py send --name {name}`")]);
         }
+        let meta = if codex {
+            // a restart of the window goes on in the mode the worker was in; a call may name another one
+            let mode = self.codex_mode(ctx, a, meta["permission_mode"].as_str().and_then(Mode::parse))?;
+            self.codex_ready(ctx, o)?;
+            if meta["agent_session"].as_str().is_none() {
+                o.out(&["NOTICE", &format!("worker {name} never began a Codex session: it starts a fresh one, send it its brief")]);
+            }
+            update_meta(d, &[("permission_mode", json!(mode.name()))])?
+        } else {
+            meta
+        };
         let pane = if state == "dead" {
             let pane = meta["pane"].as_u64().unwrap_or(0) as u32;
             self.m
-                .respawn(pane, self.claude_argv(ctx, &meta, true), Some(worker_env(&self.master_env(ctx), &acct)), meta["cwd"].as_str().map(String::from))
+                .respawn(pane, self.argv(ctx, &meta, true), Some(worker_env(&self.master_env(ctx), &acct)), meta["cwd"].as_str().map(String::from))
                 .map_err(|e| BErr(e.msg))?;
             self.watch(&meta, pane);
             pane
@@ -842,6 +939,9 @@ impl Inner {
         )?;
         self.forget_ended(ctx, &meta, name);
         o.out(&["STARTED", name, meta["session_id"].as_str().unwrap_or(""), "tui", &pane.to_string()]);
+        if codex {
+            o.out(&["AGENT", name, "codex", meta["permission_mode"].as_str().unwrap_or("-")]);
+        }
         // `stop` took the worker out of its focus: a resumed one is owned again
         match self.register(ctx, o, meta["session_id"].as_str().unwrap_or(""), name) {
             Err(e) if restoring => o.out(&["NOTICE", &e.0]),
@@ -1052,6 +1152,9 @@ impl Inner {
                 "CLI_WORKER", &n, state, meta["backend"].as_str().unwrap_or("tui"), &meta["pane"].as_u64().map_or("-".to_string(), |p| p.to_string()),
                 meta["cwd"].as_str().unwrap_or("-"), sid, &format!("busy={}", if busy { "yes" } else { "no" }), &format!("last={last}s"), &format!("acct={acct}"),
             ]);
+            if is_codex(&meta) {
+                out.out(&["AGENT", &n, "codex", meta["permission_mode"].as_str().unwrap_or("-")]);
+            }
             if is_cloud(&meta) {
                 let problem = self.dir(&n).map(|d| crate::cloud::State::load(&d).problem).unwrap_or_default();
                 out.out(&["CLOUD", &n, meta["url"].as_str().unwrap_or("-"), &problem]);

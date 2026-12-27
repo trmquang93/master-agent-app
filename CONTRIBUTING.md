@@ -37,6 +37,7 @@ Some tests compare against the original Python implementation and skip themselve
 | --- | --- |
 | `ma-proto` | wire types, tool definitions |
 | `ma-core` | PTY panes, screen state, detection, control socket |
+| `ma-agent` | what differs between the agents in a pane: screen, hooks, transcript, launch |
 | `ma-ui` | terminal UI (ratatui): layouts, cards, copy mode |
 | `ma-master` | the master and worker tools |
 | `ma-mcp` | stdio MCP server, claude argument injection, `doctor` |

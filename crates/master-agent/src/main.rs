@@ -182,7 +182,9 @@ pub(crate) fn tool_layer(m: &std::sync::Arc<Manager>) -> std::sync::Arc<dyn ma_p
     let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let stub = std::sync::Arc::new(ma_mcp::stub::StubTools::new(m.clone()));
     let events = ma_master::EventsLayer::for_daemon(m.clone(), project.clone());
-    let assembled = ma_master::assemble(m.clone(), ma_master::MasterOpts::new(project, Some(m.cfg.exe.clone())), events.slots(), stub);
+    let mut opts = ma_master::MasterOpts::new(project, Some(m.cfg.exe.clone()));
+    opts.worker_cfg = Some(ma_master::WorkerCfg { prefs: Some(ui_prefs_file()), ..Default::default() });
+    let assembled = ma_master::assemble(m.clone(), opts, events.slots(), stub);
     events.attach(&assembled);
     events.set_notifier(notifier(m.clone()));
     events.start();
@@ -637,7 +639,7 @@ fn spawn_master(m: &std::sync::Arc<Manager>, token: &str, claude: &[String], siz
     }
     let cwd = std::env::current_dir()?.display().to_string();
     let pane = m
-        .spawn(ma_proto::SpawnReq { name: "master".into(), argv, cwd, env, rows: Some(size.0), cols: Some(size.1), on_exit: None })
+        .spawn(ma_proto::SpawnReq { name: "master".into(), argv, cwd, env, rows: Some(size.0), cols: Some(size.1), on_exit: None, ..Default::default() })
         .map_err(|e| anyhow::anyhow!("cannot start the master: {}", e.msg))?;
     Ok((pane.id, ask.then_some(shim), ask))
 }

@@ -2,7 +2,9 @@
 //! worker_tmux.py (busy_shown, prompt_shown, dialog_title, trust_options): the same fixtures must give the same answers.
 //! Precedence: dialog (S3 only: no session exists yet) > busy > idle > starting.
 use crate::screen::Screen;
-use ma_proto::Ui;
+use ma_agent::codex::Codex;
+pub use ma_agent::{DialogOption, Screens};
+use ma_proto::{AgentKind, Ui};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -149,14 +151,6 @@ pub fn permission_title(rows: &[String]) -> String {
     asks_under(rows, permission_titles())
 }
 
-/// One choice of a dialog: `n` is its number when the dialog numbers them, `cursor` whether the highlight is on it now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DialogOption {
-    pub n: Option<u32>,
-    pub text: String,
-    pub cursor: bool,
-}
-
 fn numbered_option() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, r"^([❯>]\s*)?(\d+)\.\s+(\S.*)$")
@@ -218,6 +212,66 @@ pub fn attention_title(rows: &[String], ui: Ui) -> String {
         Ui::Trust | Ui::Dialog | Ui::Held => dialog_title(rows),
         Ui::Permission => permission_title(rows),
         Ui::Starting | Ui::Idle | Ui::Busy => String::new(),
+    }
+}
+
+/// Claude Code's side of [`Screens`]: the rules of this file.
+pub struct Claude;
+
+impl Screens for Claude {
+    fn dialog_kind(&self, rows: &[String]) -> Option<Ui> {
+        dialog_kind(rows)
+    }
+    fn title(&self, rows: &[String], ui: Ui) -> String {
+        attention_title(rows, ui)
+    }
+    fn options(&self, rows: &[String], ui: Ui) -> Vec<DialogOption> {
+        dialog_options(rows, ui)
+    }
+    fn body(&self, rows: &[String], ui: Ui) -> (Vec<String>, bool) {
+        let a = ask_as(rows, ui);
+        (a.body, a.whole)
+    }
+    fn input_box(&self, rows: &[String]) -> bool {
+        input_box_shown(rows)
+    }
+    fn box_text(&self, rows: &[String]) -> String {
+        box_text(rows)
+    }
+    fn draft(&self, rows: &[String], cell: &ma_agent::CellAt) -> bool {
+        let Some(prompt_row) = prompt_row(rows) else { return false };
+        for r in prompt_row..rows.len() {
+            if r > prompt_row && matches!(rows[r].trim_start().chars().next(), Some('─') | Some('╌') | None) {
+                break;
+            }
+            let mut seen_marker = r > prompt_row;
+            let mut c = 0;
+            while let Some((t, dim)) = cell(r, c) {
+                c += 1;
+                if t.is_empty() || t.chars().all(|ch| ch.is_whitespace()) {
+                    continue;
+                }
+                if !seen_marker {
+                    seen_marker = t == "❯";
+                    continue;
+                }
+                if !dim {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn busy(&self, rows: &[String]) -> bool {
+        busy_shown(rows)
+    }
+}
+
+/// The screen rules of the agent in a pane.
+pub fn rules(agent: AgentKind) -> &'static dyn Screens {
+    match agent {
+        AgentKind::Claude => &Claude,
+        AgentKind::Codex => &Codex,
     }
 }
 
@@ -304,6 +358,12 @@ fn still(lines: &[String]) -> Vec<String> {
 }
 
 pub fn ask(rows: &[String], s1: &S1) -> Option<Ask> {
+    if s1.agent == AgentKind::Codex {
+        let kind = Codex.dialog_kind(rows)?;
+        let mut ask = ask_for(s1.agent, rows, kind);
+        codex_request(&mut ask, rows, s1);
+        return Some(ask);
+    }
     let kind = dialog_kind(rows).or_else(|| question_shown(rows, s1).then_some(Ui::Dialog))?;
     let mut ask = ask_as(rows, kind);
     if !ask.whole {
@@ -426,6 +486,61 @@ fn from_request(ask: &mut Ask, rows: &[String], s1: &S1) {
     (ask.body, ask.whole, ask.exact) = (body, true, true);
 }
 
+/// [`ask_as`] by the rules of the pane's agent.
+pub fn ask_for(agent: AgentKind, rows: &[String], kind: Ui) -> Ask {
+    if agent == AgentKind::Claude {
+        return ask_as(rows, kind);
+    }
+    let r = rules(agent);
+    let (title, options, (body, whole)) = (r.title(rows, kind), r.options(rows, kind), r.body(rows, kind));
+    let mut h = Sha256::new();
+    for part in [format!("{kind:?}"), title.clone()].iter().chain(options.iter().map(|o| &o.text)).chain(&body) {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part.as_bytes());
+    }
+    let id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    Ask { id, kind, title, body, options, whole, exact: false }
+}
+
+/// Codex draws an edit without its content and folds a long command: the PermissionRequest hook told the whole of it. It stands for the
+/// screen only when exactly one request is pending and everything the screen shows of it is in that request.
+fn codex_request(ask: &mut Ask, rows: &[String], s1: &S1) {
+    if ask.kind != Ui::Permission || s1.requests_lost || ask.options.is_empty() {
+        return;
+    }
+    let mut asked = s1.requests.iter().filter(|r| r.asked);
+    let (Some(Request { tool, input, .. }), None) = (asked.next(), asked.next()) else { return };
+    let Some(command) = input["command"].as_str() else { return };
+    let hidden = |s: &str| s.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || unseen(c));
+    let fits = if ask.title.contains("run the following command") && tool == "Bash" {
+        // the command as drawn: from "$ " to the choices, folded lines aside. It must be how the request's command begins.
+        let Some(from) = ask.body.iter().position(|l| l.trim_start().starts_with("$ ")) else { return };
+        let shown: String = ask.body[from..].iter().map(|l| l.trim()).take_while(|l| !l.starts_with("[…")).map(squeeze).collect();
+        shown.strip_prefix('$').is_some_and(|s| !s.is_empty() && squeeze(command).starts_with(s))
+    } else if ask.title.contains("make the following edits") && tool == "apply_patch" {
+        let drawn = rows.iter().filter_map(|l| l.trim().strip_prefix("Destination:")).map(str::trim).collect::<Vec<_>>();
+        !drawn.is_empty() && drawn.iter().all(|d| command.contains(d))
+    } else {
+        false
+    };
+    if !fits || command.len() > MAX_COMMAND || hidden(command) {
+        return;
+    }
+    let mut body = vec![];
+    if let Some(d) = input["description"].as_str() {
+        if hidden(d) {
+            return;
+        }
+        body.extend([d.to_string(), String::new()]);
+    }
+    body.extend(command.split('\n').map(|l| l.replace('\t', "    ")));
+    let mut h = Sha256::new();
+    h.update(ask.id.as_bytes());
+    h.update(input.to_string().as_bytes());
+    ask.id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    (ask.body, ask.whole, ask.exact) = (body, true, true);
+}
+
 /// `ask` for a caller that already knows the pane waits, and how (a window's copy of a daemon's pane has no hooks to tell it).
 pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
     let title = attention_title(rows, kind);
@@ -541,37 +656,23 @@ fn question_shown(rows: &[String], s1: &S1) -> bool {
 /// A typed, unsent draft in the input box: text after the prompt marker (or on its continuation lines) that is not
 /// the dim placeholder. P0: the empty box shows a dim "Try ..." placeholder with the cursor at column 2.
 pub fn draft_shown(s: &dyn Screen) -> bool {
+    draft_of(AgentKind::Claude, s)
+}
+
+/// [`draft_shown`] by the rules of the pane's agent.
+pub fn draft_of(agent: AgentKind, s: &dyn Screen) -> bool {
     let rows = s.rows();
     let (nrows, ncols) = s.size();
-    let Some(prompt_row) = prompt_row(&rows) else {
-        return false;
-    };
-    for r in prompt_row..rows.len().min(nrows as usize) {
-        if r > prompt_row && matches!(rows[r].trim_start().chars().next(), Some('─') | Some('╌') | None) {
-            break;
-        }
-        let mut seen_marker = r > prompt_row;
-        for c in 0..ncols {
-            let Some(cell) = s.cell(r as u16, c) else { break };
-            let t = cell.text.as_str();
-            if t.is_empty() || t.chars().all(|ch| ch.is_whitespace()) {
-                continue;
-            }
-            if !seen_marker {
-                seen_marker = t == "❯";
-                continue;
-            }
-            if !cell.dim {
-                return true;
-            }
-        }
-    }
-    false
+    rules(agent).draft(&rows[..rows.len().min(nrows as usize)], &|r, c| (c < ncols as usize).then(|| s.cell(r as u16, c as u16).map(|c| (c.text.clone(), c.dim))).flatten())
 }
 
 /// S1: what claude's hooks said.
 #[derive(Default, Clone, Debug)]
 pub struct S1 {
+    /// whose hooks and screen these are
+    pub agent: AgentKind,
+    /// the agent's own session id, where the window knows the pane by another one (Codex)
+    pub agent_session: Option<String>,
     pub busy: bool,
     /// the pane of a cloud worker: its turns run on claude.ai and go on across a restart of this window
     pub cloud: bool,
@@ -670,6 +771,15 @@ impl S1 {
     fn note_request(&mut self, event: &str, payload: &Value) {
         let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
         let input = &payload["tool_input"];
+        // Codex asks about one call at a time, and says nothing of it before (PreToolUse's input is not the request's)
+        if self.agent == AgentKind::Codex {
+            match event {
+                "PermissionRequest" => self.requests = vec![Request { tool: tool.to_string(), input: input.clone(), asked: true, on_screen: false }],
+                "PostToolUse" | "Stop" | "Interrupt" | "UserPromptSubmit" => self.requests.clear(),
+                _ => {}
+            }
+            return;
+        }
         match event {
             "PreToolUse" | "PermissionRequest" => {
                 let asked = event == "PermissionRequest";
@@ -706,6 +816,10 @@ impl S1 {
         if let Some(s) = payload.get("transcript_path").and_then(Value::as_str) {
             self.transcript = Some(s.to_string());
         }
+        if let Some(s) = payload.get("agent_session").and_then(Value::as_str) {
+            self.agent_session = Some(s.to_string());
+        }
+        let codex = self.agent == AgentKind::Codex;
         let own = payload.get("agent_id").is_none(); // not a subagent's hook
         let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or("");
         if own && !text("cwd").is_empty() {
@@ -721,6 +835,9 @@ impl S1 {
                 }
             }
             "PostToolBatch" if own => self.work.asking.clear(),
+            // Codex has no batch end: its one question is answered when the call ends, or the turn is interrupted
+            "PostToolUse" if codex => self.work.asking.clear(),
+            "Interrupt" => (self.work.action, self.work.asking) = Default::default(),
             "UserPromptSubmit" => {
                 if self.work.task.is_empty() {
                     self.work.task = first_line(text("prompt"));
@@ -745,15 +862,21 @@ impl S1 {
                 self.attention = None;
             }
             // a tool hook after Stop (hooks are separate processes) must not make an idle pane busy
+            "PostToolUse" if codex => self.attention = None,
             "PreToolUse" | "PostToolUse" => {
                 if self.busy && !self.asks_user() {
                     self.attention = None;
                 }
             }
             "PostToolBatch" if payload.get("agent_id").is_none() => self.attention = None,
+            "Interrupt" => {
+                self.busy = false;
+                self.attention = None;
+            }
             "PermissionRequest" => {
                 let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("a tool");
-                self.attention = Some(format!("Claude needs your permission to use {tool}"));
+                let who = if codex { "Codex" } else { "Claude" };
+                self.attention = Some(format!("{who} needs your permission to use {tool}"));
             }
             "Notification" => self.attention = Some(payload.get("message").and_then(Value::as_str).unwrap_or("").to_string()),
             "Stop" => {
@@ -806,11 +929,13 @@ pub struct Verdict {
 }
 
 pub fn ui(i: &Inputs, t: &Timing) -> Verdict {
-    if let Some(d) = dialog_kind(i.rows).or_else(|| question_shown(i.rows, i.s1).then_some(Ui::Dialog)) {
+    let claude = i.s1.agent == AgentKind::Claude;
+    let rules = rules(i.s1.agent);
+    if let Some(d) = rules.dialog_kind(i.rows).or_else(|| (claude && question_shown(i.rows, i.s1)).then_some(Ui::Dialog)) {
         return Verdict { ui: d, s3_busy: false, prompt: false, healed: false };
     }
-    let prompt = prompt_shown(i.rows) || i.draft;
-    let s3 = busy_shown(i.rows);
+    let prompt = if claude { prompt_shown(i.rows) } else { rules.input_box(i.rows) } || i.draft;
+    let s3 = rules.busy(i.rows);
     let recent = i.since_send_ms.map_or(false, |m| m < t.busy_send_ms);
     let mut healed = false;
     let s1 = i.s1.busy && {

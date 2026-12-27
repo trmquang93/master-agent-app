@@ -53,6 +53,8 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
             let rows: Vec<String> = redact(&pane.screen_text(lines, false).join("\n")).lines().map(String::from).collect();
             json!({"ok": true, "rows": rows})
         }
+        // (the list is Claude Code's: a Codex pane has none to offer)
+        "commands" if !pane.agent().is_claude() => json!({"ok": true, "items": []}),
         "commands" => {
             let (cwd, config) = pane.launch();
             let at = remote::catalog::Places::of(transcript().as_deref(), cwd, config);
@@ -62,6 +64,7 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
             Ok(models) => json!({"ok": true, "models": models}),
             Err(e) => no("unavailable", e),
         },
+        "usage" if !pane.agent().is_claude() => no("unavailable", "the plan limits shown here are Claude's: this is a Codex pane"),
         // the plan limits of the account this window runs under: the same for every pane of it
         "usage" => super::usage::read(m, &pane, req["refresh"] == true),
         // the model and effort of this session only, through claude's own menu

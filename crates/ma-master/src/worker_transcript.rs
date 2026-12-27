@@ -26,7 +26,11 @@ pub fn new_records(path: Option<&Path>, offset: u64) -> (Vec<(u64, Value)>, u64)
         }
         used += raw.len();
         if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(raw) {
-            records.push((offset + used as u64, v));
+            // a Codex rollout is told in the same records
+            let v = if ma_agent::codex::history::is_rollout(&v) { ma_agent::codex::history::normalize(&v) } else { Some(v) };
+            if let Some(v) = v {
+                records.push((offset + used as u64, v));
+            }
         }
     }
     (records, offset + used as u64)

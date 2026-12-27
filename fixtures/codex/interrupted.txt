@@ -1,0 +1,32 @@
+╭───────────────────────────────────────────────────────────────╮
+│ ✨ Update available! 0.179.0 -> 0.180.0                       │
+│ See https://github.com/openai/codex for installation options. │
+│                                                               │
+│ See full release notes:                                       │
+│ https://github.com/openai/codex/releases/latest               │
+╰───────────────────────────────────────────────────────────────╯
+
+
+  >_ OpenAI Codex (v0.179.0)
+     /tmp/demo/fresh2
+
+• Model changed to gpt-6-luna medium for Plan mode.
+
+
+› Use the request_user_input tool to ask me which color I want: red or blue. Wait for my answer.
+
+
+■ Conversation interrupted - use /feedback if something went wrong
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6-Luna medium · /tmp/demo/fresh2 · Ask for color choice
+  ← for agents · ? for shortcuts              Plan mode (⇧tab to cycle) · ⚠ 2 warnings · f2 to view

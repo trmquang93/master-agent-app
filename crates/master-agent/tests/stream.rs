@@ -18,6 +18,7 @@ fn snapshot_plus_stream_equals_the_daemons_screen() {
             rows: Some(20),
             cols: Some(60),
             on_exit: None,
+            ..Default::default()
         })
         .unwrap();
     std::thread::sleep(Duration::from_millis(150)); // mid-stream

@@ -1,0 +1,32 @@
+  step-7 && echo step-8 && echo step-9 && echo step-10 && echo step-11 && echo step-12 && echo
+  step-13 && echo step-14 && echo step-15 && echo step-16 && echo step-17 && echo step-18 && echo
+  step-19 && echo step-20 && echo LAST
+
+
+• I’ll run the command exactly as provided with escalated permissions.
+
+    ▸ Running printf "%s\\n" line01 line02 line03 line04 line05 line06 line07 line08 line09 line10 &
+
+
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: Do you want to allow this exact command to run with escalated permissions?
+
+  $ printf "%s\\n" line01 line02 line03 line04 line05 line06 line07 line08 line09 line10 && echo
+  step-1 && echo step-2 && echo step-3 && echo step-4 && echo step-5 && echo step-6 && echo step-7
+  && echo step-8 && echo step-9 && echo step-10 && echo step-11 && echo step-12 && echo step-13 &&
+  echo step-14 && echo step-15 && echo step-16 && echo step-17 && echo step-18 && echo step-19 &&
+  echo step-20 && echo LAST
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `printf "%s\\n" line01 line02 line03
+     line04 line05 line06 line07 line08 line09 line10 && echo step-1 && echo step-2 && echo step-3
+     && echo step-4 && echo step-5 && echo step-6 && echo step-7 && echo step-8 && echo step-9 &&
+     echo step-10 && echo step-11 && echo step-12 && echo step-13 && echo step-14 && echo step-15 &&
+     echo step-16 && echo step-17 && echo step-18 && echo step-19 && echo step-20 && echo LAST` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

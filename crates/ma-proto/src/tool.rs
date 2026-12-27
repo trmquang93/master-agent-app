@@ -215,7 +215,7 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "worker_start",
             roles: M,
-            description: "Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR.",
+            description: "Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent.",
             schema: || {
                 obj(
                     vec![
@@ -223,6 +223,9 @@ pub fn defs() -> &'static [ToolDef] {
                         ("cwd", s("absolute folder the worker runs in")),
                         ("brief", s("what the worker must do, self-contained")),
                         ("model", s("model alias or id")),
+                        ("agent", s("claude (default) or codex")),
+                        ("permissions", s("agent=codex: read-only, ask, auto or full; default: the user's setting. More than that setting needs user_quote")),
+                        ("user_quote", s("the user's own words that allow these permissions")),
                         ("resume", b("resume the worker's earlier session")),
                         ("keep", b("keep the pane after the worker stops")),
                         ("job", b("stop the worker after its report")),

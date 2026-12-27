@@ -19,6 +19,7 @@ mod worker_prs;
 pub mod worker_redact;
 pub mod worker_restore;
 pub mod worker_text;
+mod worker_codex;
 pub mod worker_tools;
 pub mod worker_transcript;
 

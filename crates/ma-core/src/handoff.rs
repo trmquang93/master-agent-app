@@ -30,6 +30,8 @@ pub struct S1Snap {
     pub work: Work,
     #[serde(default)]
     pub cloud: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
 }
 
 impl S1Snap {
@@ -45,6 +47,7 @@ impl S1Snap {
             last: s.last.as_ref().map(|(e, t)| (e.clone(), t.elapsed().as_millis() as u64)),
             work: s.work.clone(),
             cloud: s.cloud,
+            agent_session: s.agent_session.clone(),
         }
     }
 
@@ -60,6 +63,7 @@ impl S1Snap {
             last: self.last.map(|(e, ms)| (e, ago(ms))),
             work: self.work,
             cloud: self.cloud,
+            agent_session: self.agent_session,
             // not carried over a restart: a dialog too tall for its pane is then answered at the screen
             ..Default::default()
         }

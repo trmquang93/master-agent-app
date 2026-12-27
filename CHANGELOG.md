@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Codex workers: `worker_start` with `agent: "codex"` runs the Codex CLI in a worker's pane, next to Claude ones. Done, questions and permission requests reach the master; they are answered from the window, the phone and the browser; a stop, a resume and a window restart keep the session. A worker shows `codex` and its permission mode (`read-only`, `ask`, `auto`, `full`). The default is `ask`; `codex_permissions` in `ui.toml` changes it, more than the default needs the user's words, and `/permissions` in the pane still works. The window writes only its own profile, `master-agent.config.toml` in Codex's folder, never `config.toml`. Needs a window restart.
+
 ### Changed
 - macOS releases are signed with a Developer ID instead of ad hoc, so the Accessibility permission of a hub started at login (`hub install`) stays across updates. Once, on the first update to such a release: remove `master-agent` from System Settings > Privacy & Security > Accessibility and add it again.
 

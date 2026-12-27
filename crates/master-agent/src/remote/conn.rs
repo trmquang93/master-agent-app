@@ -84,7 +84,7 @@ mod tests {
         let m = Manager::new(ma_core::config::Config::default());
         let env = [("PATH".to_string(), "/usr/bin:/bin".to_string())].into();
         // the size the dialog was captured at, or it does not read as one
-        let p = m.spawn(ma_proto::SpawnReq { name: "dlg".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env, rows: Some(40), cols: Some(120), on_exit: None }).unwrap();
+        let p = m.spawn(ma_proto::SpawnReq { name: "dlg".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env, rows: Some(40), cols: Some(120), on_exit: None, ..Default::default() }).unwrap();
         p.feed(&std::fs::read(format!("{}/../../fixtures/screens/permission.ansi", env!("CARGO_MANIFEST_DIR"))).unwrap());
         let t = tempfile::tempdir().unwrap();
         let store = images::Store::new(t.path().join("images"));

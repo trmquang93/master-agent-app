@@ -41,7 +41,7 @@ fn real_claude_takes_a_message_sent_mid_turn_before_the_turn_ends() {
     let claude = format!("{home}/.local/bin/claude");
     let argv = [claude.as_str(), "--model", "haiku", "--setting-sources", "project", "--permission-mode", "default", "--strict-mcp-config", "--allowedTools", "Bash(sleep:*)", "--settings", &m.hook_settings()];
     let id = m
-        .spawn(SpawnReq { name: "steer".into(), argv: argv.iter().map(|s| s.to_string()).collect(), cwd: dir.display().to_string(), env: env.into_iter().collect(), rows: Some(40), cols: Some(120), on_exit: None })
+        .spawn(SpawnReq { name: "steer".into(), argv: argv.iter().map(|s| s.to_string()).collect(), cwd: dir.display().to_string(), env: env.into_iter().collect(), rows: Some(40), cols: Some(120), on_exit: None, ..Default::default() })
         .unwrap()
         .id;
     let pane = m.pane(id).unwrap();

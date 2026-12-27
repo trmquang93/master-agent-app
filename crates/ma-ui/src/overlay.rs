@@ -30,6 +30,13 @@ pub fn parse(jsonl: &str) -> Vec<(Kind, String)> {
     let mut out = Vec::new();
     for line in jsonl.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        // a Codex rollout is told in the same records
+        let v = if ma_agent::codex::history::is_rollout(&v) {
+            let Some(v) = ma_agent::codex::history::normalize(&v) else { continue };
+            v
+        } else {
+            v
+        };
         let kind = v["type"].as_str().unwrap_or("");
         if kind != "user" && kind != "assistant" {
             continue;
@@ -157,6 +164,16 @@ mod tests {
                 (Kind::Assistant, "Xong.".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn a_codex_rollout_reads_as_the_same_conversation() {
+        let rollout = r#"{"timestamp":"t","type":"session_meta","payload":{}}
+{"timestamp":"t","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"run ls"}]}}}
+{"timestamp":"t","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c","command":["/bin/zsh","-lc","ls"],"aggregated_output":"a.rs","exit_code":0,"status":"completed"}}}
+{"timestamp":"t","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a","content":[{"type":"Text","text":"one file"}],"phase":"final_answer"}}}"#;
+        let got = parse(rollout);
+        assert_eq!(got.iter().map(|e| e.1.as_str()).collect::<Vec<_>>(), ["run ls", "Bash: ls", "⎿ a.rs", "one file"]);
     }
 
     #[test]

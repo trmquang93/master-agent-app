@@ -736,7 +736,11 @@ fn lines_in(path: &Path, from: u64, to: u64) -> Option<(Vec<(u64, u64, Value)>, 
             continue;
         }
         if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(raw) {
-            records.push((start, pos, v));
+            // a Codex rollout is told in the same records
+            let v = if ma_agent::codex::history::is_rollout(&v) { ma_agent::codex::history::normalize(&v) } else { Some(v) };
+            if let Some(v) = v {
+                records.push((start, pos, v));
+            }
         }
     }
     Some((records, pos))
@@ -790,6 +794,26 @@ fn page(path: &Path, to: u64, pics: Option<&mut Pics>) -> Option<(Vec<Value>, u6
 
 #[cfg(test)]
 mod tests {
+    /// A Codex rollout is the same chat: what was asked, the command it ran, its answer.
+    #[test]
+    fn a_codex_rollout_is_a_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let at = "2026-12-27T07:00:00.000Z";
+        let item = |item: serde_json::Value| serde_json::json!({"timestamp": at, "type": "event_msg", "payload": {"type": "item_completed", "item": item}}).to_string() + "\n";
+        let noise = serde_json::json!({"timestamp": at, "type": "session_meta", "payload": {"base_instructions": "never shown"}}).to_string() + "\n";
+        let lines = noise
+            + &item(serde_json::json!({"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": "list the files"}]}))
+            + &item(serde_json::json!({"type": "CommandExecution", "id": "c", "command": ["/bin/zsh", "-lc", "ls"], "aggregated_output": "a.rs", "exit_code": 0, "status": "completed"}))
+            + &item(serde_json::json!({"type": "AgentMessage", "id": "a", "content": [{"type": "Text", "text": "One file."}], "phase": "final_answer"}));
+        std::fs::write(&path, lines).unwrap();
+        let feed = super::read_with(&path, None, None).unwrap();
+        let all = serde_json::to_string(&feed.items).unwrap();
+        assert!(all.contains("list the files") && all.contains("\"ls") && all.contains("One file."), "{all}");
+        assert!(!all.contains("never shown"), "{all}");
+        assert!(!feed.more);
+    }
+
     use super::*;
 
     fn rec(line: &str) -> Value {

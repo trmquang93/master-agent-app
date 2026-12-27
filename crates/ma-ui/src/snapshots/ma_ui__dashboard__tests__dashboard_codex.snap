@@ -1,0 +1,20 @@
+---
+source: crates/ma-ui/src/dashboard.rs
+expression: "dump(&draw(80, 16, &m, &Scroll::default(), None, &Theme::default()).0)"
+---
+╭─────────────────╮ ╭──────────────────────────────────────╮ ╭─────────────────╮
+│ ● Open items  0 │ │ ● Workers                         2  │ │ ● Done       0  │
+│                 │ │                                      │ │                 │
+│ none open       │ │ WORKING · 2 ──────────────────────── │ │ nothing yet     │
+│                 │ │                                      │ │                 │
+│                 │ │ ▎ ● parser  codex · ask        12m   │ │                 │
+│                 │ │ ▎   Fix the parser                   │ │                 │
+│                 │ │ ▎   ▸ cargo test                     │ │                 │
+│                 │ │                                      │ │                 │
+│                 │ │                                      │ │                 │
+│                 │ │ ▎ ● render-fix                 12m   │ │                 │
+│                 │ │ ▎   Measure the frame rate           │ │                 │
+│                 │ │ ▎   ▸ Edit src/cut.rs                │ │                 │
+│                 │ │                                      │ │                 │
+│ +2 legacy rows  │ │                                      │ │                 │
+╰─────────────────╯ ╰──────────────────────────────────────╯ ╰─────────────────╯

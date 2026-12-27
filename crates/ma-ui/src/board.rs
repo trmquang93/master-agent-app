@@ -83,6 +83,8 @@ pub struct Worker {
     pub branch: String,
     /// the question of a dialog or permission prompt ("" when none was read)
     pub title: String,
+    /// the agent and its permission mode when it is not Claude ("codex · ask"), else ""
+    pub tag: String,
 }
 
 impl Worker {

@@ -18,6 +18,9 @@ type Key = (PathBuf, Option<PathBuf>, PathBuf);
 /// [{"value", "id", "name", "desc", "efforts": [..], "more"}], in claude's order.
 pub fn list(pane: &Pane) -> Result<Vec<Value>, String> {
     static KNOWN: OnceLock<Mutex<HashMap<Key, (Instant, Vec<Value>)>>> = OnceLock::new();
+    if !pane.agent().is_claude() {
+        return Err("Codex changes these in its own menus: send /model or /permissions as a message".into());
+    }
     let (cwd, config) = pane.launch();
     let env = pane.env();
     let claude = claude(env.get("PATH").map(String::as_str).unwrap_or("")).ok_or("claude is not on this window's PATH")?;

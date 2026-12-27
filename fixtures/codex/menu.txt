@@ -1,0 +1,32 @@
+│ ✨ Update available! 0.179.0 -> 0.180.0                       │
+│ See https://github.com/openai/codex for installation options. │
+│                                                               │
+│ See full release notes:                                       │
+│ https://github.com/openai/codex/releases/latest               │
+╰───────────────────────────────────────────────────────────────╯
+
+
+  >_ OpenAI Codex (v0.179.0)
+     /tmp/demo/fresh2
+
+• Model changed to gpt-6-luna medium for Plan mode.
+
+
+› Use the request_user_input tool to ask me which color I want: red or blue. Wait for my answer.
+
+
+■ Conversation interrupted - use /feedback if something went wrong
+
+
+  Update Model Permissions
+
+
+› 1. Ask for approval (current)  Read and edit workspace files and run commands, with approval
+                                 required for internet access or edits outside the workspace
+  2. Approve for me              Only ask for actions detected as potentially unsafe
+  3. Full Access                 Use with caution: Codex can edit files outside this workspace and
+                                 access the internet without approval
+  4. Read Only                   Read workspace files, with approval required for edits or internet
+                                 access
+
+  enter select · esc back

@@ -158,6 +158,8 @@ pub struct Card {
     pub branch: String,
     /// an ended pane (its card can be opened, not answered)
     pub dead: bool,
+    /// shown after the name: the agent and mode of a worker that is not Claude's
+    pub tag: String,
 }
 
 impl Card {
@@ -192,6 +194,7 @@ impl Card {
             project: w.project.clone(),
             branch: w.branch.clone(),
             dead: w.dead,
+            tag: w.tag.clone(),
         }
     }
 
@@ -203,6 +206,7 @@ impl Card {
             right: board::age(e.age_ms),
             line2: e.summary.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string(),
             dead: true,
+            tag: String::new(),
             ..Card::default()
         }
     }
@@ -995,7 +999,11 @@ fn title_row(p: &mut Paint, c: &Card, x: u16, y: u16, end: u16, l: &Look) -> u16
     if l.selected && l.focused && !p.theme.color {
         ns = ns.add_modifier(Modifier::REVERSED);
     }
-    let used = p.text(x + 2, y, name_w, &c.name, ns);
+    let mut used = p.text(x + 2, y, name_w, &c.name, ns);
+    let tag_w = c.tag.width() as u16;
+    if tag_w > 0 && used + 2 + tag_w <= name_w {
+        used += 2 + p.text(x + 2 + used + 2, y, tag_w, &c.tag, p.theme.ink(Ink::Dim));
+    }
     if keep {
         p.text(end - rw, y, rw, &c.right, p.theme.ink(Ink::Dim));
     }
@@ -1683,6 +1691,17 @@ mod tests {
         insta::assert_snapshot!("dashboard_many_scrolled", dump(&draw(89, 24, &many, &s, Some(&Cursor::Worker(30)), &theme).0));
         insta::assert_snapshot!("dashboard_many", dump(&draw(89, 40, &crowd(12), &Scroll::default(), None, &theme).0));
         insta::assert_snapshot!("dashboard_too_small", dump(&draw(20, 6, &m, &Scroll::default(), None, &theme).0));
+    }
+
+    /// A Codex worker says what it is and how much it may do without asking.
+    #[test]
+    fn a_codex_workers_card_names_its_agent_and_mode() {
+        let ws = [
+            Worker { tag: "codex · ask".into(), ..busy(1, "parser", "Fix the parser", "cargo test", "proj", "fix/parser") },
+            busy(2, "render-fix", "Measure the frame rate", "Edit src/cut.rs", "game-engine", "fix/cut-lag"),
+        ];
+        let m = Model::build(&ws, &[], &[], &[], 2, false);
+        insta::assert_snapshot!("dashboard_codex", dump(&draw(80, 16, &m, &Scroll::default(), None, &Theme::default()).0));
     }
 
     // ---- cards of workers stopped with a summary ---------------------------------------------------------------------

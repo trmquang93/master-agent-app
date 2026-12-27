@@ -225,6 +225,17 @@ struct Info {
     topic: String,
     /// what the hooks say it works on (empty from a daemon older than this window)
     work: ma_core::detect::Work,
+    /// the agent and its permission mode when it is not Claude ("codex · ask"), else ""
+    tag: String,
+}
+
+/// What a pane's state says about an agent that is not Claude.
+fn agent_tag(state: &serde_json::Value) -> String {
+    match (state["agent"].as_str(), state["mode"].as_str()) {
+        (Some(agent), Some(mode)) => format!("{agent} · {mode}"),
+        (Some(agent), None) => agent.to_string(),
+        _ => String::new(),
+    }
 }
 
 impl Info {
@@ -247,6 +258,7 @@ impl Info {
             answer: self.work.answer.clone(),
             project: at.name,
             branch: at.branch,
+            tag: self.tag.clone(),
         }
     }
 }
@@ -1204,7 +1216,11 @@ impl App {
                     ended_ms: s["ended_ms"].as_u64(),
                     dialog_title: s["dialog_title"].as_str().unwrap_or("").to_string(),
                     session_id: s["session_id"].as_str().unwrap_or("").to_string(),
-                    topic: cards::topic(s["title"].as_str().unwrap_or("")),
+                    topic: match s["agent"].as_str() {
+                        Some("codex") => cards::codex_topic(s["title"].as_str().unwrap_or("")),
+                        _ => cards::topic(s["title"].as_str().unwrap_or("")),
+                    },
+                    tag: agent_tag(&s),
                     work: serde_json::from_value(s["work"].clone()).unwrap_or_default(),
                 },
             );
@@ -1654,7 +1670,8 @@ impl App {
     /// keys that are the window's own in its bottom edge.
     fn draw_popup(&self, buf: &mut ratatui::buffer::Buffer, pu: &Popup, g: &PopupGeom) {
         let i = self.info.get(&pu.pane).cloned().unwrap_or_default();
-        let title = format!("{}  {}", i.name, if i.dead { format!("ended (status {})", i.exit_status.unwrap_or(-1)) } else { format!("{} {}", i.ui, ago(i.since_ms)) });
+        let who = if i.tag.is_empty() { i.name.clone() } else { format!("{}  {}", i.name, i.tag) };
+        let title = format!("{who}  {}", if i.dead { format!("ended (status {})", i.exit_status.unwrap_or(-1)) } else { format!("{} {}", i.ui, ago(i.since_ms)) });
         render::popup_frame(buf, g.frame, &title);
         let st = render::popup_style();
         let right = g.frame.right();
@@ -1771,7 +1788,8 @@ impl App {
     /// What a pane's header says after its dot.
     fn header_text(&self, id: u32) -> String {
         let i = self.info.get(&id).cloned().unwrap_or_default();
-        let mut t = format!(" {}  {}", i.name, if i.dead { format!("ended (status {})", i.exit_status.unwrap_or(-1)) } else { format!("{} {}", i.ui, ago(i.since_ms)) });
+        let who = if i.tag.is_empty() { i.name.clone() } else { format!("{}  {}", i.name, i.tag) };
+        let mut t = format!(" {who}  {}", if i.dead { format!("ended (status {})", i.exit_status.unwrap_or(-1)) } else { format!("{} {}", i.ui, ago(i.since_ms)) });
         if let Some(off) = self.scroll.get(&id).filter(|o| **o > 0) {
             t.push_str(&format!("  [scroll +{off}]"));
         }
@@ -2029,6 +2047,7 @@ impl App {
         let (end, dim) = (r.x + r.width, base.add_modifier(Modifier::DIM));
         let name = if id == self.focus { base.add_modifier(Modifier::BOLD) } else { base };
         let state = if i.dead { "ended".to_string() } else { format!("{} {}", i.ui, ago(i.since_ms)) };
+        let state = if i.tag.is_empty() { state } else { format!("{}  {state}", i.tag) };
         let mut x = render::put(buf, r.x, r.y, end, " ", base);
         x = dots::put(buf, x, r.y, end, base, &self.dot(&i));
         x = render::put(buf, x, r.y, end, &format!(" {}", i.name), name);

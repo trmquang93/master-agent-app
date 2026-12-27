@@ -100,6 +100,8 @@ pub struct Pane {
     switching: AtomicBool,
     /// the model and effort claude is on, as far as its transcript has been read (see [`Pane::model`])
     model: Mutex<model_use::Tracker>,
+    /// the same for a Codex pane, from its rollout
+    codex: Mutex<ma_agent::codex::history::Settings>,
     /// when this process started the child, unix ms; 0 for a child it took over
     born_ms: std::sync::atomic::AtomicU64,
     /// one answer or key press from away at a time: the look at the screen and the typing go together
@@ -171,7 +173,7 @@ impl Pane {
                 ended_at: None,
                 last_output: Instant::now(),
                 last_send: None,
-                s1: S1::default(),
+                s1: S1 { agent: spec.agent, ..S1::default() },
                 hold: None,
                 title: String::new(),
                 carry: vec![],
@@ -185,6 +187,7 @@ impl Pane {
             one_send: Mutex::new(()),
             switching: AtomicBool::new(false),
             model: Mutex::default(),
+            codex: Mutex::default(),
             born_ms: Default::default(),
             writer: Mutex::new(None),
             ctl: Mutex::new(None),
@@ -359,7 +362,7 @@ impl Pane {
             st.last_output = ago(snap.quiet_ms);
             st.last_send = snap.since_send_ms.map(ago);
             st.ui_last = (snap.ui, ago(snap.ui_since_ms));
-            st.s1 = snap.s1.clone().into_s1();
+            st.s1 = S1 { agent: snap.spec.agent, ..snap.s1.clone().into_s1() };
             st.hold = snap.hold.clone();
             st.title = snap.title.clone();
             st.carry = unb64(&snap.carry);
@@ -423,6 +426,8 @@ impl Pane {
             st.exit_status = v["exit_status"].as_i64().map(|x| x as i32);
             st.pid = v["pid"].as_u64().unwrap_or(0) as u32;
             st.s1.transcript = v["transcript"].as_str().map(String::from);
+            st.s1.agent = serde_json::from_value(v["agent"].clone()).unwrap_or_default();
+            st.s1.agent_session = v["agent_session"].as_str().map(String::from);
             st.s1.session_id = v["session_id"].as_str().map(String::from);
         }
         *self.cached.lock().unwrap() = (v.clone(), Instant::now());
@@ -450,13 +455,14 @@ impl Pane {
             st.ended_at = None;
             st.last_output = Instant::now();
             st.last_send = None;
-            st.s1 = S1::default();
+            st.s1 = S1 { agent: st.spec.agent, ..S1::default() };
             st.hold = None;
             st.carry.clear();
             st.stopped = false;
             st.ui_last = (Ui::Starting, Instant::now());
         }
         *self.model.lock().unwrap() = model_use::Tracker::default();
+        *self.codex.lock().unwrap() = Default::default();
         self.born_ms.store(born, Ordering::SeqCst);
         if let Some(t) = self.tap.lock().unwrap().as_ref() {
             t.send(Frame::Json(json!({"ev": "reset", "pane": self.id, "rows": rows, "cols": cols})));
@@ -690,7 +696,8 @@ impl Pane {
         }
         let mut st = self.st.lock().unwrap();
         let rows = st.screen.rows();
-        let draft = detect::draft_shown(&*st.screen);
+        let rules = detect::rules(st.s1.agent);
+        let draft = detect::draft_of(st.s1.agent, &*st.screen);
         let quiet_ms = age(st.last_output);
         let v = detect::ui(
             &Inputs {
@@ -712,12 +719,12 @@ impl Pane {
         if st.ui_last.0 != ui {
             st.ui_last = (ui, now);
         }
-        json!({
+        let mut out = json!({
             "pane": self.id, "name": self.name, "proc": st.proc, "ui": ui, "size": [st.screen.size().0, st.screen.size().1],
             "since_ms": age(st.ui_last.1),
             "ask": shown(if switching { None } else { detect::ask(&rows, &st.s1) }),
-            "dialog_title": detect::attention_title(&rows, ui),
-            "dialog_options": detect::dialog_options(&rows, ui).iter().map(|o| json!({"n": o.n, "text": o.text, "cursor": o.cursor})).collect::<Vec<_>>(),
+            "dialog_title": rules.title(&rows, ui),
+            "dialog_options": rules.options(&rows, ui).iter().map(|o| json!({"n": o.n, "text": o.text, "cursor": o.cursor})).collect::<Vec<_>>(),
             "ended_ms": st.ended_at.map(age),
             "exit_status": st.exit_status, "pid": st.pid,
             "session_id": st.s1.session_id, "transcript": st.s1.transcript,
@@ -728,11 +735,28 @@ impl Pane {
             "signals": {"s1_busy": st.s1.busy, "s3_busy": v.s3_busy, "prompt": v.prompt, "healed": v.healed,
                         "quiet_ms": quiet_ms,
                         "submits": st.s1.submits, "stops": st.s1.stops, "attention": st.s1.attention},
-        })
+        });
+        // (absent for Claude Code: what older readers have always seen)
+        if !st.s1.agent.is_claude() {
+            out["agent"] = st.s1.agent.as_str().into();
+            out["agent_session"] = st.s1.agent_session.clone().into();
+            // what the rollout last said (read by [`Pane::model`]), else what it was started with
+            let said = self.codex.lock().unwrap().last().map(|s| s.2);
+            out["mode"] = said.unwrap_or_else(|| ma_agent::codex::launch::mode_of(&st.spec.argv)).name().into();
+        }
+        out
+    }
+
+    /// Which agent runs here.
+    pub fn agent(&self) -> ma_proto::AgentKind {
+        self.st.lock().unwrap().s1.agent
     }
 
     /// The model and effort this pane's claude is on, read from its transcript; `None` while that has not said, or with no claude.
     pub fn model(&self) -> Option<Value> {
+        if !self.agent().is_claude() {
+            return self.codex_model();
+        }
         let (path, pid, argv, env) = {
             let st = self.st.lock().unwrap();
             if st.proc != Proc::Alive {
@@ -746,6 +770,31 @@ impl Pane {
             ms => ms,
         };
         self.model.lock().unwrap().read(path.as_ref(), born, resumed).map(model_use::Model::json)
+    }
+
+    /// The model, effort and permission mode of a Codex pane: what its rollout last said, else the mode it was started with.
+    fn codex_model(&self) -> Option<Value> {
+        let (path, pid, argv) = {
+            let st = self.st.lock().unwrap();
+            if st.proc != Proc::Alive {
+                return None;
+            }
+            (st.s1.transcript.clone(), st.pid, st.spec.argv.clone())
+        };
+        // a resumed session's rollout also says what its earlier runs ran with
+        let born = match self.born_ms.load(Ordering::SeqCst) {
+            0 if argv.iter().any(|a| a == "resume") => {
+                let at = model_use::born_ms(pid);
+                self.born_ms.store(at, Ordering::SeqCst);
+                at
+            }
+            at => at,
+        };
+        let said = path.and_then(|p| self.codex.lock().unwrap().read(p.as_ref(), born));
+        Some(match said {
+            Some((model, effort, mode)) => json!({"id": model, "name": model, "effort": effort, "mode": mode.name()}),
+            None => json!({"mode": ma_agent::codex::launch::mode_of(&argv).name()}),
+        })
     }
 
     /// The window has just set this through claude's menu: [`Pane::model`] says so until the transcript says otherwise.
@@ -820,7 +869,8 @@ impl Pane {
             return None;
         }
         let rows = st.screen.rows();
-        detect::ask(&rows, &st.s1).or_else(|| (told && !detect::input_box_shown(&rows)).then(|| detect::ask_as(&rows, Ui::Dialog)))
+        let agent = st.s1.agent;
+        detect::ask(&rows, &st.s1).or_else(|| (told && !detect::rules(agent).input_box(&rows)).then(|| detect::ask_for(agent, &rows, Ui::Dialog)))
     }
 
     /// Whether somebody away from the screen may act on the question `id`: it is what the screen asks, the frame is complete, and it has
@@ -906,7 +956,14 @@ impl Pane {
 
     /// claude's input box is on screen (a dialog, a question or a menu takes its place).
     pub fn input_box(&self) -> bool {
-        self.screen_says(|s| detect::input_box_shown(&s.rows()))
+        let st = self.st.lock().unwrap();
+        detect::rules(st.s1.agent).input_box(&st.screen.rows())
+    }
+
+    /// A typed, unsent text is in the input box.
+    fn draft_up(&self) -> bool {
+        let st = self.st.lock().unwrap();
+        detect::draft_of(st.s1.agent, &*st.screen)
     }
 
     /// [`Pane::send_keys`] for somebody who is not at this screen (see [`Pane::check_seen`]).
@@ -937,6 +994,9 @@ impl Pane {
         let s = self.state();
         if s["proc"] != json!(Proc::Alive) {
             return Err(ApiErr::new(code::DEAD, format!("pane {} is not running", self.id)));
+        }
+        if !ma_agent::caps(self.agent()).model_menu {
+            return Err(ApiErr::new(code::BAD_REQUEST, "the window does not change a Codex session's model: type /model in its pane"));
         }
         let ui: Ui = serde_json::from_value(s["ui"].clone()).unwrap_or(Ui::Starting);
         if ui == Ui::Starting {
@@ -1097,6 +1157,10 @@ impl Pane {
             if s["draft"] == json!(true) {
                 return Err(ApiErr::new(code::DRAFT, "the input box holds a typed draft"));
             }
+            // Codex's menus ask nothing, but an Enter into one picks its choice
+            if !self.agent().is_claude() && ui != Ui::Busy && !self.input_box() {
+                return Err(ApiErr::new(code::BUSY, "its input box is not on screen (a menu is open, or it is still starting)"));
+            }
         }
         let was_busy = ui == Ui::Busy;
         let (before_sub, before_size, bracketed) = {
@@ -1118,7 +1182,7 @@ impl Pane {
         let s = self.state();
         let ui: Ui = serde_json::from_value(s["ui"].clone()).unwrap_or(Ui::Starting);
         // every other refusal (dead, dialog, busy) is `send`'s, and comes before the box is touched
-        if s["draft"] != json!(true) || s["proc"] != json!(Proc::Alive) || matches!(ui, Ui::Trust | Ui::Dialog | Ui::Permission | Ui::Held | Ui::Busy) {
+        if !ma_agent::caps(self.agent()).prompt_stash || s["draft"] != json!(true) || s["proc"] != json!(Proc::Alive) || matches!(ui, Ui::Trust | Ui::Dialog | Ui::Permission | Ui::Held | Ui::Busy) {
             return self.send_checked(text, queue, false, false);
         }
         let refused = |why: &str| Err(ApiErr::new(code::DRAFT, why.to_string()));
@@ -1168,7 +1232,7 @@ impl Pane {
 
     /// A question has taken the place of the input box (a message that quotes one stands inside the box).
     fn question_up(&self) -> bool {
-        self.ask().is_some() && !self.screen_says(|s| detect::input_box_shown(&s.rows()))
+        self.ask().is_some() && !self.input_box()
     }
 
     fn deliver(&self, text: &str, bracketed: bool, before_sub: u64, before_size: u64, was_busy: bool, around_stash: bool) -> Result<&'static str, ApiErr> {
@@ -1203,14 +1267,16 @@ impl Pane {
         if let Some(a) = self.wait_ack(before_sub, before_size, was_busy, around_stash) {
             return Ok(a);
         }
-        if slash && !self.screen_says(detect::draft_shown) {
+        if slash && !self.draft_up() {
             return Ok("box");
         }
         if opened() {
             return Err(unconfirmed());
         }
         // the second Enter: around a stash only while the note says it is still set aside, or it would submit the person's text
-        if !self.at_home() && (!around_stash || self.screen_says(detect::stash_shown)) {
+        // (Codex: only while the text still stands in its box, else the Enter could land on whatever came after it)
+        let held = self.agent().is_claude() || (self.draft_up() && self.input_box());
+        if held && !self.at_home() && (!around_stash || self.screen_says(detect::stash_shown)) {
             self.write_raw(b"\r").map_err(io)?;
         }
         if let Some(a) = self.wait_ack(before_sub, before_size, was_busy, around_stash) {
@@ -1236,10 +1302,10 @@ impl Pane {
                 if !was_busy && transcript_size(&st.s1) > before_size {
                     return Some("transcript");
                 }
-                if !was_busy && detect::busy_shown(&st.screen.rows()) {
+                if !was_busy && detect::rules(st.s1.agent).busy(&st.screen.rows()) {
                     return Some("screen");
                 }
-                if was_busy && start.elapsed() >= Duration::from_millis(150) && !detect::draft_shown(&*st.screen) {
+                if was_busy && start.elapsed() >= Duration::from_millis(150) && !detect::draft_of(st.s1.agent, &*st.screen) {
                     return Some("box");
                 }
                 // Claude Code puts a stashed prompt back only after a submit

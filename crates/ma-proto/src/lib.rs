@@ -37,6 +37,27 @@ pub struct Envelope {
     pub req: Request,
 }
 
+/// Which coding agent runs in a pane. Absent (saved state, older peers) is Claude Code.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl AgentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+        }
+    }
+    pub fn is_claude(&self) -> bool {
+        *self == AgentKind::Claude
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct SpawnReq {
     pub name: String,
@@ -49,6 +70,11 @@ pub struct SpawnReq {
     pub cols: Option<u16>,
     /// Run when the child exits; "{status}" in an argument is replaced by the exit status.
     pub on_exit: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "AgentKind::is_claude")]
+    pub agent: AgentKind,
+    /// The session id the window knows this pane by, for an agent that chooses its own (Codex): its hooks are told under this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

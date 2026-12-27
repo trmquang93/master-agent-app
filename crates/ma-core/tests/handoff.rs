@@ -25,6 +25,7 @@ fn echoing(m: &Arc<Manager>, name: &str) -> Arc<ma_core::pane::Pane> {
         rows: Some(24),
         cols: Some(80),
         on_exit: None,
+        ..Default::default()
     })
     .unwrap()
 }
@@ -70,7 +71,7 @@ fn a_frozen_manager_hands_its_pane_to_a_second_one_with_screen_hook_state_and_ch
     std::thread::sleep(Duration::from_millis(400));
     assert!(!text(&pa).contains("got:abc") && !text(&pb).contains("got:zzz"), "A:\n{}\nB:\n{}", text(&pa), text(&pb));
     // the new manager carries on the ids
-    let next = b.spawn(SpawnReq { name: "n".into(), argv: vec!["/usr/bin/true".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: None, cols: None, on_exit: None }).unwrap();
+    let next = b.spawn(SpawnReq { name: "n".into(), argv: vec!["/usr/bin/true".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: None, cols: None, on_exit: None, ..Default::default() }).unwrap();
     assert!(next.id > pa.id);
     pb.kill(true);
 }
@@ -123,6 +124,7 @@ fn script(m: &Arc<Manager>, name: &str, sh: &str) -> Arc<ma_core::pane::Pane> {
         rows: Some(24),
         cols: Some(80),
         on_exit: None,
+        ..Default::default()
     })
     .unwrap()
 }

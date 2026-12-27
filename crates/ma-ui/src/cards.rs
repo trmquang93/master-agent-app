@@ -52,9 +52,27 @@ pub fn topic(title: &str) -> String {
     if generic { String::new() } else { t.to_string() }
 }
 
+/// The same of Codex's title: "⠇ Fix the parser | proj" while it works, "[ . ] Action Required | Fix the parser | proj" at a dialog,
+/// only the folder before the session has a name.
+pub fn codex_topic(title: &str) -> String {
+    let t: String = title.chars().filter(|c| !c.is_control()).collect();
+    let t = t.split_once("Action Required | ").map_or(t.as_str(), |(_, rest)| rest);
+    let t = t.trim_start_matches(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c) || c == ' ');
+    t.rsplit_once(" | ").map_or(String::new(), |(thread, _)| thread.trim().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_codex_title_names_the_work_without_its_marks_and_folder() {
+        assert_eq!(codex_topic("⠇ Fix the parser | proj"), "Fix the parser");
+        assert_eq!(codex_topic("[ . ] Action Required | Fix the parser | proj"), "Fix the parser");
+        assert_eq!(codex_topic("[ ! ] Action Required | a | b | proj"), "a | b");
+        assert_eq!(codex_topic("Fix the parser | proj"), "Fix the parser");
+        assert_eq!(codex_topic("proj"), "");
+    }
 
     fn rows(s: &[&str]) -> Vec<String> {
         s.iter().map(|l| l.to_string()).collect()

@@ -73,6 +73,8 @@ pub struct WorkerCfg {
     pub viewer: Option<Vec<String>>,
     /// how long `claude --cloud` has to print the session it made
     pub cloud_wait: Duration,
+    /// ui.toml, for the user's settings; None: none
+    pub prefs: Option<PathBuf>,
 }
 
 impl Default for WorkerCfg {
@@ -89,6 +91,7 @@ impl Default for WorkerCfg {
             mcp_exe: None,
             viewer: None,
             cloud_wait: Duration::from_secs(120),
+            prefs: None,
         }
     }
 }

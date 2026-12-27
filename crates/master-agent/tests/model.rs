@@ -45,7 +45,7 @@ fn real_claude_says_its_model_in_the_transcript_and_changes_it_for_one_session_o
     let spawn = |name: &str, more: &[&str]| {
         let mut argv = vec![claude.as_str(), "--permission-mode", "default", "--strict-mcp-config", "--allowedTools", "Bash(sleep:*)", "--settings", &hooks];
         argv.extend(more);
-        let req = SpawnReq { name: name.into(), argv: argv.iter().map(|s| s.to_string()).collect(), cwd: dir.display().to_string(), env: env.clone().into_iter().collect(), rows: Some(40), cols: Some(120), on_exit: None };
+        let req = SpawnReq { name: name.into(), argv: argv.iter().map(|s| s.to_string()).collect(), cwd: dir.display().to_string(), env: env.clone().into_iter().collect(), rows: Some(40), cols: Some(120), on_exit: None, ..Default::default() };
         let id = m.spawn(req).unwrap().id;
         let pane = m.pane(id).unwrap();
         let ui = || pane.state()["ui"].as_str().unwrap_or("").to_string();

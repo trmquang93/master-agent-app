@@ -1,0 +1,19 @@
+[package]
+name = "ma-agent"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "What differs between the coding agents Master Agent runs in a pane: screen, hooks, transcript and launch"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+ma-proto = { version = "0.13.1", path = "../ma-proto" }
+regex = "1.13.2"
+serde_json = "1.0.157"
+toml_edit = "0.25.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
