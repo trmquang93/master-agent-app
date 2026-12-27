@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-27
+
 ### Added
 - Phone app: the account button by the master's model. It lists the saved commands with who each is signed in to (addresses masked), switches the master to one of them (with working panes it asks: wait, or cut them), and the window's resume question can be answered from the phone. Control devices only; needs a window restart and an app update. A question card on the phone now highlights the choice the Mac has selected (the resume question's is "No"), not always the first.
 - Codex workers: `worker_start` with `agent: "codex"` runs the Codex CLI in a worker's pane, next to Claude ones. Done, questions and permission requests reach the master; they are answered from the window, the phone and the browser; a stop, a resume and a window restart keep the session. A worker shows `codex` and its permission mode (`read-only`, `ask`, `auto`, `full`). The default is `ask`; `codex_permissions` in `ui.toml` changes it, more than the default needs the user's words, and `/permissions` in the pane still works. The window writes only its own profile, `master-agent.config.toml` in Codex's folder, never `config.toml`. Needs a window restart.
@@ -335,6 +337,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.14.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.0
 [0.13.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.1
 [0.13.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.0
 [0.12.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.12.1
