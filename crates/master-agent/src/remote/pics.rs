@@ -7,6 +7,7 @@
 //! No picture is left out. A feed carries the newest ones themselves (`FEED_BYTES`); each older one is only its size and its `id` (a hash of the source), and
 //! the phone asks for it when it comes into view. That request names a record and an id, never a file: the source is found in the transcript again, by the same
 //! rules (`feed::picture`).
+use super::files;
 use super::images::{self, Kind};
 use super::secret::B64;
 use base64::Engine as _;
@@ -266,17 +267,17 @@ fn unescape(s: &str) -> Option<String> {
     String::from_utf8(out).ok().filter(|s| !s.contains('\0'))
 }
 
-/// The image files an answer names, as (what is written, the path it means): the targets of markdown links and images, a code span that is one path, and a bare word with a slash.
-fn linked_in(text: &str) -> Vec<(String, String)> {
+/// The files an answer names that `wanted` takes (by the path and whether it is a markdown link), as (what is written, the path it means): the targets of markdown links and images, a code span that is one path, and a bare word with a slash.
+pub(super) fn linked_in(text: &str, wanted: &dyn Fn(&str, bool) -> bool) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = vec![];
-    let add = |found: &mut Vec<(String, String)>, written: &str, path: Option<String>| {
+    let add = |found: &mut Vec<(String, String)>, written: &str, path: Option<String>, link: bool| {
         let Some(path) = path else { return };
         let path = match path.strip_prefix("file://") {
             Some(p) => p.to_string(),
             None if path.contains("://") => return,
             None => path,
         };
-        if written.len() < 1024 && image_name(Path::new(&path)) && !found.iter().any(|(w, _)| w == written) {
+        if written.len() < 1024 && wanted(&path, link) && !found.iter().any(|(w, _)| w == written) {
             found.push((written.to_string(), path));
         }
     };
@@ -311,14 +312,14 @@ fn linked_in(text: &str) -> Vec<(String, String)> {
             // a title after the address: (path "title")
             None => target.split_once(" \"").map_or(target, |(t, _)| t).trim(),
         };
-        add(&mut found, target, unescape(target));
+        add(&mut found, target, unescape(target), true);
         s = &after[end + 1..];
     }
     rest.push_str(s);
     let mut words = String::new();
     for (n, part) in rest.split('`').enumerate() {
         if n % 2 == 1 && !part.contains('\n') {
-            add(&mut found, part, Some(part.trim().to_string()));
+            add(&mut found, part, Some(part.trim().to_string()), false);
             words.push(' ');
         } else {
             words.push_str(part);
@@ -328,7 +329,7 @@ fn linked_in(text: &str) -> Vec<(String, String)> {
     for w in words.split(|c: char| c.is_whitespace() || "\"'()[]<>,;*|".contains(c)) {
         let w = w.trim_end_matches(['.', ':']);
         if w.contains('/') {
-            add(&mut found, w, Some(w.to_string()));
+            add(&mut found, w, Some(w.to_string()), false);
         }
     }
     found
@@ -338,6 +339,11 @@ fn linked_in(text: &str) -> Vec<(String, String)> {
 /// but: what the file system says it is (links followed) must be an image by name and by its bytes; a relative path stays inside the worker's folder; in the home
 /// folder nothing under Library, a dot folder or a photo library, unless it is inside the worker's own folder.
 fn from_link(path: &str, home: &Path, cwd: Option<&Path>) -> Option<Source> {
+    Source::new(read_file(&allowed(path, home, cwd, &image_name)?)?, LINKED_SIDE, LINKED_BYTES)
+}
+
+/// The file an answer names by `path`, when the rule above lets it be read and `name_ok` takes both its name and that of what it really is.
+pub(super) fn allowed(path: &str, home: &Path, cwd: Option<&Path>, name_ok: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let p = match path.strip_prefix("~/") {
         Some(r) => home.join(r),
         None => PathBuf::from(path),
@@ -349,7 +355,7 @@ fn from_link(path: &str, home: &Path, cwd: Option<&Path>) -> Option<Source> {
         let cwd = cwd.as_deref()?;
         std::fs::canonicalize(cwd.join(&p)).ok().filter(|r| r.starts_with(cwd))?
     };
-    if !image_name(&p) || !image_name(&real) {
+    if !name_ok(&p) || !name_ok(&real) {
         return None;
     }
     let own = cwd.as_deref().is_some_and(|c| c != home && !home.starts_with(c) && real.starts_with(c));
@@ -359,7 +365,7 @@ fn from_link(path: &str, home: &Path, cwd: Option<&Path>) -> Option<Source> {
             return None;
         }
     }
-    Source::new(read_file(&real)?, LINKED_SIDE, LINKED_BYTES)
+    Some(real)
 }
 
 /// The paths a text names: whole words that start with a slash and end in an image extension (a path with a space in it is not read).
@@ -394,6 +400,10 @@ impl Pics {
     /// For the one picture `id`.
     pub fn only(id: &str) -> Pics {
         Pics { want: Some(id.to_string()), ..Pics::new() }
+    }
+
+    pub(super) fn home(&self) -> &Path {
+        &self.home
     }
 
     pub fn full(self, full: bool) -> Pics {
@@ -445,7 +455,7 @@ impl Pics {
             return out;
         }
         // every name is listed, also a second one of the same file: each link of the answer opens its picture
-        for (written, path) in linked_in(text) {
+        for (written, path) in linked_in(text, &|p, _| image_name(Path::new(p))) {
             let had = out.len();
             if let Some(s) = from_link(&path, &self.home, cwd.map(Path::new)) {
                 self.take(s, &mut out);
@@ -496,7 +506,7 @@ fn show(args: &Value, home: &Path, cwd: Option<&Path>) -> ma_proto::tool::ToolOu
     use ma_proto::tool::ToolOut;
     let paths: Vec<&str> = args["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if paths.is_empty() {
-        return ToolOut::err("ERROR\tpaths: at least one image file".to_string());
+        return ToolOut::err("ERROR\tpaths: at least one file".to_string());
     }
     let (mut lines, mut refused) = (vec![], vec![]);
     for path in paths {
@@ -506,7 +516,7 @@ fn show(args: &Value, home: &Path, cwd: Option<&Path>) -> ma_proto::tool::ToolOu
                 lines.push(format!("- [{name}]({})", file_url(&real)));
             }
             None => refused.push(format!(
-                "ERROR\t{path}: not shown. It must be a png, jpg, gif or webp of at most 8 MB, and not under ~/Library or a dot folder of home (unless inside your own folder): copy it elsewhere, e.g. /tmp."
+                "ERROR\t{path}: not shown. It must be an image (png, jpg, gif, webp) of at most 8 MB, or a video, audio, PDF, zip, office or text file of at most 100 MB, and not a dot file, nor under ~/Library or a dot folder of home (unless inside your own folder): copy it elsewhere, e.g. /tmp."
             )),
         }
     }
@@ -528,7 +538,11 @@ fn showable(path: &str, home: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
     if home.as_os_str().is_empty() || !(path.starts_with('/') || path.starts_with("~/")) {
         return None;
     }
-    from_link(path, home, cwd)?;
+    if from_link(path, home, cwd).is_none() {
+        let ok = |p: &Path| p.to_str().is_some_and(|s| files::kind_of(s).is_some());
+        let real = allowed(path, home, cwd, &ok)?;
+        return std::fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= files::MAX_FILE).then_some(real);
+    }
     std::fs::canonicalize(path.strip_prefix("~/").map_or_else(|| PathBuf::from(path), |r| home.join(r))).ok()
 }
 
@@ -556,6 +570,10 @@ impl Default for Pics {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    fn images_in(text: &str) -> Vec<(String, String)> {
+        linked_in(text, &|p, _| image_name(Path::new(p)))
+    }
 
     #[test]
     fn show_picture_returns_links_the_phone_turns_into_pictures_and_refuses_what_it_would_not_show() {
@@ -717,10 +735,10 @@ mod tests {
     #[test]
     fn an_answer_names_files_by_link_code_span_or_bare_path() {
         let text = "xem [mockup-sheet.png](/v/a b/mockup-sheet.png) va ![x](<rel/c d.png> \"t\"), [y](/p/e%20f.jpg), `out/g h.png`, /q/i.webp. [web](https://x.test/j.png) http://x.test/k.png [doc](/a/n.md) m.png [u](file:///z/l.gif)";
-        let got: Vec<String> = linked_in(text).into_iter().map(|(_, p)| p).collect();
+        let got: Vec<String> = images_in(text).into_iter().map(|(_, p)| p).collect();
         assert_eq!(got, ["/v/a b/mockup-sheet.png", "rel/c d.png", "/p/e f.jpg", "/z/l.gif", "out/g h.png", "/q/i.webp"]);
-        assert_eq!(linked_in("[a](/x%20y.png)")[0].0, "/x%20y.png", "what the phone matches is what is written");
-        assert!(linked_in("```\nls\n/r/s.png\n```").iter().any(|(_, p)| p == "/r/s.png"), "a path in a code block");
+        assert_eq!(images_in("[a](/x%20y.png)")[0].0, "/x%20y.png", "what the phone matches is what is written");
+        assert!(images_in("```\nls\n/r/s.png\n```").iter().any(|(_, p)| p == "/r/s.png"), "a path in a code block");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Messages on their way: a message is in its chat from the tap on Send until the Mac's transcript shows it, so nothing typed is ever out
 //! of sight. A working claude reads it at its next step; until then the bubble says so.
+use crate::files::Attached;
 use crate::model::Entry;
 use crate::Key;
 
@@ -13,11 +14,26 @@ pub enum Sent {
     Unsure,
 }
 
+/// A message whose files are on their way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Upload {
+    /// the request of the piece that is out, None between two
+    pub piece: Option<u64>,
+    pub queue: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Outgoing {
     pub key: Key,
     pub text: String,
     pub images: Vec<String>,
+    pub files: Vec<Attached>,
+    /// its files are not all on the Mac yet: the message itself has not gone
+    pub uploading: Option<Upload>,
+    /// the Mac lost the files and they were sent over again
+    pub again: u8,
+    /// see [`crate::Action::DiscardAndSend`]: it goes with the message once the files are up
+    pub discard: Option<String>,
     pub rid: u64,
     /// the chat's last entry when it was sent
     pub after: Option<(u64, u64)>,
@@ -38,7 +54,7 @@ pub fn arrived(outbox: &mut Vec<Outgoing>, key: &Key, fresh: &[Entry]) {
         let mut shown: Vec<String> = Vec::new();
         outbox.retain(|o| {
             let text = words(&o.text);
-            let here = o.key == *key && o.after.is_none_or(|a| (e.o, e.i) > a) && !shown.contains(&text) && (said.contains(&text) || (e.cut && text.starts_with(&said)));
+            let here = o.key == *key && o.uploading.is_none() && (o.files.is_empty() || !e.files.is_null()) && o.after.is_none_or(|a| (e.o, e.i) > a) && !shown.contains(&text) && (said.contains(&text) || (e.cut && text.starts_with(&said)));
             if here {
                 shown.push(text);
             }
@@ -52,7 +68,7 @@ mod tests {
     use super::*;
 
     fn out(text: &str, after: u64) -> Outgoing {
-        Outgoing { key: Key::new("m", "w", 1), text: text.into(), images: vec![], rid: 0, after: Some((after, 0)), state: Sent::Delivered, settled: false }
+        Outgoing { key: Key::new("m", "w", 1), text: text.into(), images: vec![], files: vec![], uploading: None, again: 0, discard: None, rid: 0, after: Some((after, 0)), state: Sent::Delivered, settled: false }
     }
 
     fn user(o: u64, text: &str) -> Entry {

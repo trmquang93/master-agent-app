@@ -469,7 +469,7 @@
       "name": "notify_user"
     },
     {
-      "description": "Show the user image files (screenshot, mockup, chart) whenever they want to see one; they may be on their phone. Returns link lines you must copy into your reply: the phone app then shows the pictures in the chat and the terminal makes each file name clickable. Tool results are not visible to the user.",
+      "description": "Show the user image files (screenshot, mockup, chart), a video or another file (audio, PDF, zip, text, office) whenever they want to see or get one; they may be on their phone. Returns link lines you must copy into your reply: the phone app then shows the pictures in the chat, plays videos and opens files, and the terminal makes each file name clickable. Tool results are not visible to the user.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -478,7 +478,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "image files (png, jpg, gif, webp), absolute paths",
+            "description": "files (images, video, audio, PDF, zip, text, office), absolute paths",
             "items": {
               "type": "string"
             },
@@ -495,7 +495,7 @@
   ],
   "worker": [
     {
-      "description": "Show the user image files (screenshot, mockup, chart) whenever they want to see one; they may be on their phone. Returns link lines you must copy into your reply: the phone app then shows the pictures in the chat and the terminal makes each file name clickable. Tool results are not visible to the user.",
+      "description": "Show the user image files (screenshot, mockup, chart), a video or another file (audio, PDF, zip, text, office) whenever they want to see or get one; they may be on their phone. Returns link lines you must copy into your reply: the phone app then shows the pictures in the chat, plays videos and opens files, and the terminal makes each file name clickable. Tool results are not visible to the user.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -504,7 +504,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "image files (png, jpg, gif, webp), absolute paths",
+            "description": "files (images, video, audio, PDF, zip, text, office), absolute paths",
             "items": {
               "type": "string"
             },

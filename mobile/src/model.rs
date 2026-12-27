@@ -72,6 +72,14 @@ pub struct ModelChoice {
     pub more: bool,
 }
 
+/// The biggest file a window takes, on the Mac's network and through the relay.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileLimits {
+    pub max: u64,
+    pub relay_max: u64,
+}
+
 /// The command the master runs, and a switch that waits for working panes.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -172,6 +180,8 @@ pub struct Master {
     pub done: Vec<Done>,
     /// There when the window can be opened with another saved command; None from an older Mac: no switch is offered then.
     pub account: Option<Account>,
+    /// What the window takes of files; None from an older Mac: only photos are sent then.
+    pub files: Option<FileLimits>,
     /// The phone's clock when this arrived.
     pub received: u64,
 }
@@ -216,6 +226,8 @@ pub struct Entry {
     /// a picture of a note, and those of a result: `{t, w, h, d}`
     pub pic: Value,
     pub pics: Value,
+    /// the other files a message names: `{id, n, size, k, p}`
+    pub files: Value,
     pub err: bool,
     /// the text is only its beginning
     pub cut: bool,

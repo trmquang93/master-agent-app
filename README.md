@@ -182,7 +182,7 @@ One process on the Mac, the [hub](docs/hub/README.md), serves every window. Pair
 | **Needs you** | every waiting question of every master, longest wait first |
 | **Chats** | the whole conversation: tool calls, diffs, checklists, tables, pictures |
 | **Answer** | permission, trust and multiple-choice questions; a question the phone cannot show whole can only be cancelled there |
-| **Send** | messages (read at once, even while claude works), photos, slash commands, **Stop** |
+| **Send** | messages (read at once, even while claude works), photos, videos and files (100 MB; 50 MB over Remote Access), slash commands, **Stop** |
 | **Model** | change model or effort for one session |
 | **Open items** | across masters: asks you, waiting, later |
 | **Notifications** | sealed with your phone's key; removed once the question is over (app only) |

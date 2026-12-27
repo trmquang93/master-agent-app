@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 
 /// What somebody away from the screen may still press on a question they cannot be shown whole: these cancel it.
 pub const CANCEL: [&str; 2] = ["Esc", "C-c"];
@@ -46,11 +47,12 @@ impl Write for Pipe {
 }
 
 /// One message of a device: its words and its images (checked, saved, named by path), through the guarded send. The reply is its "sent" event.
+/// `files`: uploads that are whole (files.rs). They stay on a refusal, so that sending again does not carry them again.
 /// Never forced: a message typed past a dialog ends in an Enter that answers it. `discard`: the token of a refusal over text typed on the
 /// Mac that could not be kept, sent back by a sender who was warned and chose to delete that text.
-pub fn send_with_images(m: &Manager, store: &images::Store, id: u32, text: String, images: &[Value], discard: Option<&str>) -> Value {
+pub fn send_with_images(m: &Manager, store: &images::Store, id: u32, text: String, images: &[Value], files: &[PathBuf], discard: Option<&str>) -> Value {
     let refused = |code: &str, error: String| json!({"ev": "sent", "pane": id, "ok": false, "code": code, "error": error});
-    if images.is_empty() && text.trim().is_empty() {
+    if images.is_empty() && files.is_empty() && text.trim().is_empty() {
         return refused("empty", "nothing to send".into());
     }
     let saved = if images.is_empty() {
@@ -61,13 +63,13 @@ pub fn send_with_images(m: &Manager, store: &images::Store, id: u32, text: Strin
             Err(e) => return refused("image", e),
         }
     };
-    let message = images::message(&text, &saved);
+    let message = images::message(&text, &[&saved[..], files].concat());
     let sent = match discard {
         Some(token) => m.send_discarding(id, &message, true, token),
         None => m.send_around_draft(id, &message),
     };
     match sent {
-        Ok(v) => json!({"ev": "sent", "pane": id, "ok": true, "result": v, "images": saved.len()}),
+        Ok(v) => json!({"ev": "sent", "pane": id, "ok": true, "result": v, "images": saved.len(), "files": files.len()}),
         Err(e) => {
             // refused before anything was typed (a dialog, a restarting window, a draft, a dead pane): the files have no message to belong to. Only "typed, but the turn did
             // not start" keeps them: the text is in the pane's box and names them.
@@ -99,7 +101,7 @@ mod tests {
         let store = images::Store::new(t.path().join("images"));
         // the smallest thing that sniffs as a PNG (images.rs judges the bytes)
         let png = json!(super::super::secret::B64.encode([&b"\x89PNG\r\n\x1a\n"[..], &[0u8; 24]].concat()));
-        let r = send_with_images(&m, &store, p.id, "what is this?".into(), &[png.clone(), png], None);
+        let r = send_with_images(&m, &store, p.id, "what is this?".into(), &[png.clone(), png], &[], None);
         assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("dialog")), "{r}");
         let left = std::fs::read_dir(t.path().join("images")).map(|d| d.count()).unwrap_or(0);
         assert_eq!(left, 0, "the pane showed a dialog: nothing was typed and no file stays");

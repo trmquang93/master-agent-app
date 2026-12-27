@@ -4,6 +4,7 @@
 use super::secret::{hex, random, B64};
 use base64::Engine as _;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
@@ -100,16 +101,30 @@ pub struct Store {
     dir: PathBuf,
     /// what this run saved and not yet removed: a window that stops removes these, never another window's files in the same folder
     made: Mutex<Vec<PathBuf>>,
+    /// files arriving in pieces, by their id (files.rs)
+    pub(super) uploads: Mutex<HashMap<String, super::files::Upload>>,
 }
 
-fn ours(name: &str) -> bool {
-    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    stem.len() == 32 && stem.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) && ["png", "jpg", "gif", "webp"].contains(&ext)
+/// A name this folder's files have: 32 hex digits and an image's extension, or 16, a dot and the name of a file a phone sent (files.rs).
+pub(super) fn ours_name(name: &str) -> bool {
+    let hex = |s: &[u8]| s.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c));
+    let b = name.as_bytes();
+    let image = b.len() > 33 && hex(&b[..32]) && b[32] == b'.' && ["png", "jpg", "gif", "webp"].contains(&&name[33..]);
+    image || (b.len() > 17 && hex(&b[..16]) && b[16] == b'.')
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Store {
-        Store { dir, made: Mutex::new(vec![]) }
+        Store { dir, made: Mutex::new(vec![]), uploads: Mutex::new(HashMap::new()) }
+    }
+
+    pub(super) fn folder(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// A file this store made.
+    pub(super) fn made(&self, path: &std::path::Path) {
+        self.made.lock().unwrap().push(path.to_path_buf());
     }
 
     #[cfg(test)]
@@ -118,7 +133,7 @@ impl Store {
     }
 
     /// The folder exists, is ours (a real folder, not a link someone put there) and only we can enter it.
-    fn prepare(&self) -> std::io::Result<()> {
+    pub(super) fn prepare(&self) -> std::io::Result<()> {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
         let md = std::fs::symlink_metadata(&self.dir)?;
         if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
@@ -176,7 +191,7 @@ impl Store {
         let Ok(rd) = std::fs::read_dir(&self.dir) else { return 0 };
         let now = SystemTime::now();
         rd.flatten()
-            .filter(|e| e.file_name().to_str().is_some_and(ours) && e.file_type().is_ok_and(|t| t.is_file()))
+            .filter(|e| e.file_name().to_str().is_some_and(ours_name) && e.file_type().is_ok_and(|t| t.is_file()))
             .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() >= ttl))
             .filter(|e| std::fs::remove_file(e.path()).is_ok())
             .count()
@@ -258,7 +273,7 @@ mod tests {
         let p = s.save(Kind::Png, PNG).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), PNG);
         let name = p.file_name().unwrap().to_str().unwrap();
-        assert!(ours(name) && name.ends_with(".png") && name.len() == 36, "{name}");
+        assert!(ours_name(name) && name.ends_with(".png") && name.len() == 36, "{name}");
         assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600, "files are 0600");
         assert_eq!(std::fs::metadata(s.dir()).unwrap().mode() & 0o777, 0o700, "the folder is 0700");
         let q = s.save(Kind::Png, PNG).unwrap();

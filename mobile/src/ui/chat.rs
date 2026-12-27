@@ -207,6 +207,8 @@ enum Block<'a> {
     Note(String, bool),
     /// the pictures of one turn, one row; true: those the person sent, in a row on their side
     Pics(Vec<&'a Entry>, bool),
+    /// the files a message lists, under it; true: the person's
+    Files(&'a Entry, bool),
 }
 
 /// `working`: what is on its way waits under all that happens meanwhile; else it stands where it was sent.
@@ -263,12 +265,22 @@ fn blocks<'a>(chat: &'a Chat, sent: &[&'a Outgoing], working: bool) -> Vec<Block
             }
             "user" => {
                 flush(&mut out, &mut run);
-                out.push(if crate::events::is_events(e.from.as_str(), &e.text) { Block::Events(e) } else { Block::User(e) });
+                // files sent with no words are their cards alone
+                let bare = !crate::files::listed(e).is_empty() && crate::files::words(e).is_empty();
+                if !bare {
+                    out.push(if crate::events::is_events(e.from.as_str(), &e.text) { Block::Events(e) } else { Block::User(e) });
+                }
+                if !crate::files::listed(e).is_empty() {
+                    out.push(Block::Files(e, true));
+                }
             }
             "assistant" => {
                 flush(&mut out, &mut run);
                 out.push(Block::Text(e));
-                // the files it names go to the turn's row
+                if !crate::files::listed(e).is_empty() {
+                    out.push(Block::Files(e, false));
+                }
+                // the image files it names go to the turn's row
                 if !crate::pictures::listed(e).is_empty() {
                     turn.push(e);
                 }
@@ -377,9 +389,11 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
                 let mut wide = Sideways::new(&app.slid, format!("{}/{}", scroll_id(key), name(b, n)));
                 block(app, &mut p, b, x, y, w, &mut wide);
                 // a row of pictures swipes; there is nothing in it to select
-                if !matches!(b, Block::Older | Block::Pics(..)) {
+                if !matches!(b, Block::Older | Block::Pics(..) | Block::Files(..)) {
                     let (id, source) = match b {
-                        Block::User(e) | Block::Text(e) => (format!("said:{}-{}", e.o, e.i), e.text.as_str()),
+                        // the paths under a person's words are not drawn, so they are not what a selection is of
+                        Block::User(e) if e.files.is_null() => (format!("said:{}-{}", e.o, e.i), e.text.as_str()),
+                        Block::Text(e) => (format!("said:{}-{}", e.o, e.i), e.text.as_str()),
                         _ => (format!("block:{n}"), ""),
                     };
                     p.ui.selectable_since(m, &id, Rect::new(x, y, w, *h), source);
@@ -409,6 +423,7 @@ fn name(b: &Block, n: usize) -> String {
     let e = match b {
         Block::User(e) | Block::Events(e) | Block::Text(e) | Block::Plan(e) => e,
         Block::Pics(list, mine) => return format!("pics{}-{}-{}", u8::from(*mine), list[0].o, list[0].i),
+        Block::Files(e, _) => return format!("files{}-{}", e.o, e.i),
         Block::Tools(run) => run[0].0,
         _ => return n.to_string(),
     };
@@ -426,19 +441,33 @@ fn block(app: &Phone, p: &mut P, b: &Block, x: f32, y: f32, w: f32, wide: &mut S
             36.0
         }
         // from another session: say whom
-        Block::User(e) => bubble(p, &e.text, e.from.as_str().filter(|f| !f.is_empty() && *f != "you"), x, y, w),
+        Block::User(e) => bubble(p, &crate::files::words(e), e.from.as_str().filter(|f| !f.is_empty() && *f != "you"), x, y, w),
+        Block::Files(e, mine) => file_cards(app, p, e, *mine, x, y, w),
         Block::Outgoing(o) => {
             let photos = match o.images.len() {
                 0 => String::new(),
                 1 => "1 photo".to_string(),
                 n => format!("{n} photos"),
             };
-            let text = match (o.text.is_empty(), photos.is_empty()) {
-                (true, _) => photos.clone(),
+            let mut with: Vec<String> = if photos.is_empty() { Vec::new() } else { vec![photos] };
+            with.extend(o.files.iter().map(|f| format!("{} ({})", f.name, crate::files::size_words(f.size))));
+            let with = with.join("\n+ ");
+            let text = match (o.text.is_empty(), with.is_empty()) {
+                (true, _) => with,
                 (false, true) => o.text.clone(),
-                (false, false) => format!("{}\n+ {photos}", o.text),
+                (false, false) => format!("{}\n+ {with}", o.text),
             };
             let h = bubble(p, &text, None, x, y, w);
+            if o.uploading.is_some() {
+                let online = app.mac(&o.key.mac).is_some_and(|m| m.net == Net::Online);
+                let done = crate::files::percent(&o.files);
+                let note = if online { format!("Uploading {done}% · Cancel") } else { format!("Waiting for your Mac · {done}% · Cancel") };
+                p.fill(x + w - 160.0, y + h + 4.0, 160.0, 3.0, 1.5, c.line2);
+                p.fill(x + w - 160.0, y + h + 4.0, 1.6 * done as f32, 3.0, 1.5, c.primary);
+                p.t(&note, x, y + h + 11.0, w, 12.0, false, c.faint, R);
+                p.hit(x + w - 220.0, y + h, 220.0, 34.0, "Cancel the upload", Action::CancelUpload(o.rid));
+                return h + 32.0;
+            }
             let working = app.pane(&o.key).is_some_and(|(_, _, pane)| pane.busy());
             let note = match o.state {
                 Sent::Sending => "Sending…",
@@ -456,7 +485,8 @@ fn block(app: &Phone, p: &mut P, b: &Block, x: f32, y: f32, w: f32, wide: &mut S
         Block::Events(e) => super::events::draw(app, p, e, x, y, w, wide),
         Block::Text(e) => {
             let pictures = crate::pictures::listed(e);
-            markdown(p, &crate::links::prune(&e.text, |to| pictures.iter().any(|x| x.path == Some(to))), x, y, w, wide)
+            let files = crate::files::listed(e);
+            markdown(p, &crate::links::prune(&e.text, |to| pictures.iter().any(|x| x.path == Some(to)) || files.iter().any(|f| f.written == to)), x, y, w, wide)
         }
         Block::Tools(run) => tools(app, p, run, x, y, w, wide),
         Block::Plan(e) => plan(p, e, x, y, w),
@@ -466,6 +496,39 @@ fn block(app: &Phone, p: &mut P, b: &Block, x: f32, y: f32, w: f32, wide: &mut S
             p.para(text, x, y, w, 13.0, false, col, 6, C)
         }
     }
+}
+
+/// The height of one file's card, and the room after it.
+const CARD_H: f32 = 56.0;
+const CARD_GAP: f32 = 8.0;
+
+/// The files a message lists, one card each: a tap fetches it, if it is not here, and opens it.
+fn file_cards(app: &Phone, p: &mut P, e: &Entry, mine: bool, x: f32, y: f32, w: f32) -> f32 {
+    let c = p.c;
+    let files = crate::files::listed(e);
+    let cw = (w * 0.86).min(320.0);
+    let cx = if mine { x + w - cw } else { x };
+    let key = app.open_chat();
+    for (n, f) in files.iter().enumerate() {
+        let cy = y + n as f32 * (CARD_H + CARD_GAP);
+        p.boxed(cx, cy, cw, CARD_H, 14.0, c.surface, c.line2);
+        p.dot(cx + 10.0, cy + 10.0, 36.0, c.raised);
+        let play = matches!(f.kind, "video" | "audio");
+        p.ic(if play { "play" } else { "file" }, cx + 18.0, cy + 18.0, 20.0, c.cyan);
+        p.t(f.name, cx + 56.0, cy + 9.0, cw - 68.0, 14.0, true, c.fg, L);
+        let going = key.and_then(|k| app.downloading(k, f.id));
+        let sub = match going {
+            Some(d) if d.size > 0 => format!("Downloading {}% · tap to cancel", d.got * 100 / d.size),
+            Some(_) => "Downloading… tap to cancel".to_string(),
+            None => format!("{} · {} · {}", crate::files::kind_word(f.kind), crate::files::size_words(f.size), if play { "tap to play" } else { "tap to open" }),
+        };
+        p.t(&sub, cx + 56.0, cy + 31.0, cw - 68.0, 12.0, false, c.dim, L);
+        if let Some(d) = going.filter(|d| d.size > 0) {
+            p.fill(cx + 56.0, cy + CARD_H - 6.0, (cw - 68.0) * (d.got as f32 / d.size as f32), 2.5, 1.25, c.primary);
+        }
+        p.hit(cx, cy, cw, CARD_H, &format!("Open {}", f.name), Action::OpenFile(e.o, e.i, f.id.to_string()));
+    }
+    (files.len() as f32 * (CARD_H + CARD_GAP) - CARD_GAP).max(0.0)
 }
 
 /// What the person, or another session, said: a bubble on the right. Returns the height.
@@ -1157,7 +1220,7 @@ fn draft_lines(app: &Phone, key: &Key, w: f32) -> usize {
 
 pub fn composer_height(app: &Phone, p: &P, key: &Key, w: f32) -> f32 {
     let _ = p;
-    let photos = if app.photos.is_empty() || app.composer_key().as_ref() != Some(key) { 0.0 } else { THUMB_ROW };
+    let photos = if (app.photos.is_empty() && app.attached.is_empty()) || app.composer_key().as_ref() != Some(key) { 0.0 } else { THUMB_ROW };
     (draft_lines(app, key, w - 24.0) as f32 * LINE_H + 29.0).max(50.0) + photos
 }
 
@@ -1165,7 +1228,7 @@ pub fn composer(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32, hint:
     let c = p.c;
     let off = blocked(app, key);
     let mut y = y;
-    if !app.photos.is_empty() && app.composer_key().as_ref() == Some(key) {
+    if (!app.photos.is_empty() || !app.attached.is_empty()) && app.composer_key().as_ref() == Some(key) {
         let mut px = x + 4.0;
         for (i, d) in app.photos.iter().enumerate() {
             p.boxed(px, y, 58.0, 58.0, 8.0, c.surface, c.line2);
@@ -1181,6 +1244,21 @@ pub fn composer(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32, hint:
             p.ic("x", px + 45.0, y + 1.0, 12.0, c.fg);
             p.hit(px, y - 4.0, 62.0, 62.0, &format!("Remove Photo {}", i + 1), Action::DropPhoto(i));
             px += 68.0;
+        }
+        // files share what is left of the row
+        if !app.attached.is_empty() {
+            let n = app.attached.len() as f32;
+            let fw = ((x + w - px - 10.0 * (n - 1.0)) / n).min(170.0);
+            for (i, f) in app.attached.iter().enumerate() {
+                p.boxed(px, y, fw, 58.0, 8.0, c.surface, c.line2);
+                p.ic("file", px + 8.0, y + 8.0, 18.0, c.cyan);
+                p.t(&f.name, px + 8.0, y + 27.0, fw - 14.0, 12.0, true, c.fg, L);
+                p.t(&crate::files::size_words(f.size), px + 8.0, y + 42.0, fw - 14.0, 11.0, false, c.dim, L);
+                p.dot(px + fw - 18.0, y - 4.0, 22.0, c.raised);
+                p.ic("x", px + fw - 13.0, y + 1.0, 12.0, c.fg);
+                p.hit(px, y - 4.0, fw + 4.0, 62.0, &format!("Remove File {}", i + 1), Action::DropFile(i));
+                px += fw + 10.0;
+            }
         }
         y += THUMB_ROW;
     }
@@ -1198,7 +1276,7 @@ pub fn composer(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32, hint:
     // the field is as tall as the box, so a long press or a cursor drag anywhere beside the text is the field's
     let area = Rect::new(x + 50.0, y, w - 100.0, h);
     p.ui.text_area(&field_id(key), area, draft, hint, AreaStyle { size: 16.0, line_h: LINE_H, pad_x: 4.0, pad_y: (h - lines as f32 * LINE_H) / 2.0, max_lines: lines, color: c.fg, placeholder: c.faint });
-    let on = !draft.trim().is_empty() || !app.photos.is_empty();
+    let on = !draft.trim().is_empty() || !app.photos.is_empty() || !app.attached.is_empty();
     p.dot(x + w - 43.0, y + h - 43.0, 36.0, if on { c.primary } else { c.raised });
     p.ic("up", x + w - 34.5, y + h - 34.5, 19.0, if on { c.on_primary } else { c.faint });
     p.hit(x + w - 47.0, y + h - 47.0, 44.0, 44.0, "Send", Action::Send);

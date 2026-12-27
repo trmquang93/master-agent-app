@@ -25,6 +25,8 @@ pub struct Sample {
     windows: Vec<Window>,
     /// the first answer to schema-migrate is refused, as when the question changed under the finger
     refused: bool,
+    /// the files "sent": their id, name and size
+    uploads: Vec<(String, String, u64)>,
 }
 
 /// What a request did: the reply, whether the window changed, and a pane that moves on later.
@@ -173,7 +175,7 @@ impl Window {
             _ => format!("~/Projects/{}", self.name),
         };
         json!({"id": self.id, "kind": "window", "name": self.name, "path": path, "at": now, "master_pane": 1,
-               "panes": self.panes, "items": self.items, "done": self.done})
+               "panes": self.panes, "items": self.items, "done": self.done, "files": {"max": 100u64 << 20, "relay_max": 50u64 << 20}})
     }
     fn pane(&mut self, n: u64) -> Option<&mut Value> {
         self.panes.iter_mut().find(|p| p["pane"] == n)
@@ -247,7 +249,7 @@ impl Sample {
             json!([]),
         );
         let infra = Window::new("sample-studio", "infra", "infra", vec![pane(1, "Master", "idle", 120 * MIN, "Last known: 2 workers idle"), pane(2, "dns", "idle", 130 * MIN, "Records updated"), pane(3, "backup", "idle", 140 * MIN, "Backup verified")], json!([]), json!([]));
-        Sample { windows: vec![shop, docs, levels, api, infra], refused: false }
+        Sample { windows: vec![shop, docs, levels, api, infra], refused: false, uploads: Vec::new() }
     }
 
     /// The windows of a Mac, as `master` events carry them.
@@ -299,6 +301,19 @@ impl Sample {
                 let changed = w.state(now);
                 done(json!({"model": chosen}), Some(changed), None)
             }
+            // the sample keeps no bytes: a file is there at once
+            "upload" => {
+                let id = req["upload"].as_str().map_or_else(|| format!("{:032x}", self.uploads.len() + 1), String::from);
+                if req["upload"].is_null() {
+                    self.uploads.push((id.clone(), req["name"].as_str().unwrap_or("file").to_string(), req["size"].as_u64().unwrap_or(0)));
+                }
+                let got = req["d"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).map_or(0, |d| d.len() as u64);
+                done(json!({"upload": id, "have": req["at"].as_u64().unwrap_or(0) + got}), None, None)
+            }
+            "file" => {
+                let bytes = b"Demo file: on a real Mac, this is the file itself.";
+                done(json!({"at": 0, "size": bytes.len(), "d": base64::engine::general_purpose::STANDARD.encode(bytes)}), None, None)
+            }
             "send" => {
                 if p["ask"].is_object() {
                     return no("dialog", "a question is open");
@@ -312,8 +327,27 @@ impl Sample {
                 if text.is_empty() && pictures > 0 {
                     text = format!("{pictures} photo{}", if pictures == 1 { "" } else { "s" });
                 }
+                let mut files = vec![];
+                for id in req["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if let Some((id, name, size)) = self.uploads.iter().find(|u| u.0 == id) {
+                        let path = format!("/demo/{name}");
+                        text = if text.is_empty() { path.clone() } else { format!("{text}\n{path}") };
+                        let kind = match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                            "mp4" | "mov" | "m4v" | "webm" => "video",
+                            "mp3" | "m4a" | "wav" => "audio",
+                            "pdf" => "pdf",
+                            "zip" => "zip",
+                            _ => "text",
+                        };
+                        files.push(json!({"id": id, "n": name, "size": size, "k": kind, "p": path}));
+                    }
+                }
                 let text = text.as_str();
-                w.append(n, user(text));
+                let mut said_by_person = user(text);
+                if !files.is_empty() {
+                    said_by_person["files"] = files.into();
+                }
+                w.append(n, said_by_person);
                 // what was sent shows in the chat, as the Mac would send it back
                 for d in req["images"].as_array().into_iter().flatten() {
                     w.append(n, json!({"k": "note", "text": "[image]", "pic": {"t": "image/jpeg", "d": d}}));

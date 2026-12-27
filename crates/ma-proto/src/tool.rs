@@ -389,8 +389,8 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "show_picture",
             roles: BOTH,
-            description: "Show the user image files (screenshot, mockup, chart) whenever they want to see one; they may be on their phone. Returns link lines you must copy into your reply: the phone app then shows the pictures in the chat and the terminal makes each file name clickable. Tool results are not visible to the user.",
-            schema: || obj(vec![("paths", arr("image files (png, jpg, gif, webp), absolute paths")), ("caption", s("one line about them"))], &["paths"]),
+            description: "Show the user image files (screenshot, mockup, chart), a video or another file (audio, PDF, zip, text, office) whenever they want to see or get one; they may be on their phone. Returns link lines you must copy into your reply: the phone app then shows the pictures in the chat, plays videos and opens files, and the terminal makes each file name clickable. Tool results are not visible to the user.",
+            schema: || obj(vec![("paths", arr("files (images, video, audio, PDF, zip, text, office), absolute paths")), ("caption", s("one line about them"))], &["paths"]),
         },
         ToolDef {
             name: "ask_master",

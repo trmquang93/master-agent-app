@@ -29,6 +29,20 @@
             </intent-filter>
         </activity>
         <activity android:name=".PhotosActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- the viewer of videos and files; it handles a turn of the phone itself, so that a video goes on playing -->
+        <activity
+            android:name=".ViewerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <!-- "Share" in the viewer: the other app gets the one file, nothing else of this app -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_files" />
+        </provider>
 
         <!-- the app words its own notifications: the plugin's service is replaced -->
         <service android:name="io.github.trmquang93.push.PushService" tools:node="remove" />

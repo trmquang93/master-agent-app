@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Phone app: send videos and files (PDF, text and code, zip, audio and others) from the **+** button, up to 4 attachments a message. Claude gets them as files on the Mac and is given their paths. A video or file that the master or a worker shows or links appears as a card that plays or opens on the phone. At most 100 MB a file, 50 MB through Remote Access; over that the app says so. Needs a window restart, a hub restart and an app update; with an older Mac the app says it needs an update.
 - Codex: a message from the phone, the browser or the master now goes through with text typed and not sent in its box. The window takes the text out, sends, and types it back (several lines, any language, long and wrapped). Codex sessions started before this update need a restart.
 - Where typed text cannot be kept (a folded paste, an image or a mention, a menu or popup open, a text already stashed), the phone app and the browser say why and offer **Delete it and send**; nothing is deleted without that yes, and a box that changed since asks again. The master does the same with `discard_draft` and the user's words. Needs a window restart, a hub restart and an app update; an older app keeps the refusal.
 

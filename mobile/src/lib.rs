@@ -7,6 +7,9 @@ pub mod model;
 pub mod native;
 pub mod notes;
 pub mod photos;
+pub mod files;
+mod attach;
+pub use attach::OLD_MAC;
 pub mod outbox;
 pub mod secret;
 pub mod links;
@@ -165,6 +168,12 @@ pub enum Action {
     CloseSheet,
     AddPhoto,
     DropPhoto(usize),
+    AddFile,
+    DropFile(usize),
+    /// Give up a message whose files are still on their way: it goes back to the message box.
+    CancelUpload(u64),
+    /// A file a message lists, by its entry and id.
+    OpenFile(u64, u64, String),
     /// Interrupt the turn of the agent that is working: Esc, as on the Mac.
     Stop(Key),
     /// A message that may not have reached the Mac goes back to the message box.
@@ -295,6 +304,10 @@ enum Pending {
     /// (mac, master)
     Usage(String, String),
     Send(Key),
+    /// a piece of the file `file` of the message `rid`
+    Upload { rid: u64, file: usize },
+    /// a piece of the file being fetched
+    File { gen: u64 },
     /// one picture a feed left for later; `open`: a tap on its link waits to show it
     Pic { key: Key, id: String, open: bool },
     /// the picture on the full screen with the source's pixels; `light`: the copy the viewer shows until then
@@ -338,7 +351,7 @@ struct SecretAsk {
 enum Deed {
     Answer { key: Key, ask: String, choice: usize },
     Keys { key: Key, ask: Option<String>, keys: Vec<String> },
-    Send { key: Key, text: String, images: Vec<String>, queue: bool, discard: Option<String> },
+    Send { key: Key, text: String, images: Vec<String>, files: Vec<files::Attached>, queue: bool, discard: Option<String> },
 }
 
 /// How long after the return to the app its check still covers the session opened next.
@@ -464,6 +477,13 @@ pub struct Phone {
     /// the masters whose ring or card was last drawn: their numbers are asked for
     usage_seen: RefCell<Vec<(String, String)>>,
     pub photos: Vec<String>,
+    /// files on the message being written
+    pub attached: Vec<files::Attached>,
+    /// the file being fetched to be shown, and how many were
+    pub download: Option<files::Download>,
+    download_gen: u64,
+    /// where fetched files are kept, for one run
+    files_dir: std::path::PathBuf,
     /// the pictures of the chats the canvas holds, by name, with their size in pixels ((0, 0): one that cannot be drawn)
     pub pictures: std::collections::HashMap<String, (u32, u32)>,
     pub viewer: Option<pictures::Viewer>,
@@ -562,6 +582,8 @@ impl App for Phone {
     fn new(env: &Env) -> Self {
         let store = Store::new(&env.data_dir);
         let fresh = store.fresh();
+        let files_dir = std::path::Path::new(&env.data_dir).join("files");
+        let _ = std::fs::remove_dir_all(&files_dir);
         let state = store.load();
         let macs = state.macs.into_iter().map(|saved| Mac { saved, ..Mac::default() }).collect();
         Phone {
@@ -585,6 +607,10 @@ impl App for Phone {
             usage: HashMap::new(),
             usage_seen: Default::default(),
             photos: Vec::new(),
+            attached: Vec::new(),
+            download: None,
+            download_gen: 0,
+            files_dir,
             pictures: Default::default(),
             viewer: None,
             full: None,
@@ -673,7 +699,9 @@ impl App for Phone {
             self.start(cx);
         }
         self.now = now.max(1);
-        if self.toast.as_ref().is_some_and(|(_, until)| *until <= now) {
+        // what is said behind the lock waits to be read (Android's file picker and viewer count as leaving the app)
+        let covered = self.away || matches!(self.guarded, Some((_, Guarded::Resume)));
+        if !covered && self.toast.as_ref().is_some_and(|(_, until)| *until <= now) {
             self.toast = None;
         }
         let width = self.screen_size.get().0;
@@ -778,7 +806,7 @@ impl App for Phone {
             .with(rustcanvas_plugin_secure::Secure::new())
             .with(rustcanvas_plugin_biometric::Biometric::new())
             .with(rustcanvas_plugin_push::Push::new())
-            .with(photos::Photos)
+            .with(photos::Photos::default())
             .with(notes::Notes::default())
             .with(secret::SecretInput::default())
             .with(remote::Remote::default())
@@ -843,6 +871,10 @@ impl App for Phone {
             A::CloseSheet => "close".into(),
             A::AddPhoto => "photo".into(),
             A::DropPhoto(n) => format!("drop-photo:{n}"),
+            A::AddFile => "add-file".into(),
+            A::DropFile(n) => format!("drop-file:{n}"),
+            A::CancelUpload(n) => format!("cancel-upload:{n}"),
+            A::OpenFile(o, i, id) => format!("open-file:{o}:{i}:{id}"),
             A::Stop(k) => format!("stop:{}", k.id()),
             A::Recall(n) => format!("recall:{n}"),
             A::Models(k) => format!("models:{}", k.id()),
@@ -935,6 +967,14 @@ impl App for Phone {
             "close" => A::CloseSheet,
             "photo" => A::AddPhoto,
             "drop-photo" => A::DropPhoto(arg.parse().ok()?),
+            "add-file" => A::AddFile,
+            "drop-file" => A::DropFile(arg.parse().ok()?),
+            "cancel-upload" => A::CancelUpload(arg.parse().ok()?),
+            "open-file" => {
+                let (o, rest) = arg.split_once(':')?;
+                let (i, id) = rest.split_once(':')?;
+                A::OpenFile(o.parse().ok()?, i.parse().ok()?, id.into())
+            }
             "stop" => A::Stop(Key::parse(arg)?),
             "recall" => A::Recall(arg.parse().ok()?),
             "models" => A::Models(Key::parse(arg)?),
@@ -1448,7 +1488,7 @@ impl Phone {
             Action::OpenLink(to) => {
                 if links::web(&to) {
                     cx.open_url(&to);
-                } else {
+                } else if !self.open_file_link(&to, cx) {
                     self.open_picture_link(&to, cx);
                 }
             }
@@ -1627,8 +1667,23 @@ impl Phone {
             }
             Action::AddPhoto => {
                 self.sheet = None;
-                photos::pick(cx, 4usize.saturating_sub(self.photos.len()));
+                self.pick_photos(cx);
             }
+            Action::AddFile => {
+                self.sheet = None;
+                self.pick_files(cx);
+            }
+            Action::DropFile(n) => {
+                if n < self.attached.len() {
+                    self.attached.remove(n).discard();
+                }
+            }
+            Action::CancelUpload(rid) => {
+                if self.outbox.iter().any(|o| o.rid == rid && o.uploading.is_some()) {
+                    self.unsend(rid);
+                }
+            }
+            Action::OpenFile(o, i, id) => self.open_file((o, i), &id, cx),
             Action::DropPhoto(n) => {
                 if n < self.photos.len() {
                     self.photos.remove(n);
@@ -1802,6 +1857,7 @@ impl Phone {
         // beside the list, coming back to the chat that was there keeps what was attached to it
         if !(self.columns() && self.sel.as_ref() == Some(&key)) {
             self.photos.clear();
+            self.drop_attached();
         }
         cx.dismiss_keyboard();
         if let Some(c) = self.chats.get_mut(&key) {
@@ -1825,11 +1881,14 @@ impl Phone {
     fn send(&mut self, discard: Option<String>, cx: &mut Cx) {
         let Some(key) = self.composer_key() else { return };
         let text = self.drafts.get(&key).map(|d| d.trim().to_string()).unwrap_or_default();
-        if text.is_empty() && self.photos.is_empty() {
+        if text.is_empty() && self.photos.is_empty() && self.attached.is_empty() {
             return;
         }
+        if let Some(why) = self.files_refused(&key, &self.attached) {
+            return self.say(&why, cx);
+        }
         let queue = self.pane(&key).is_some_and(|(_, _, p)| p.busy());
-        self.deed(Deed::Send { key, text, images: self.photos.clone(), queue, discard }, cx);
+        self.deed(Deed::Send { key, text, images: self.photos.clone(), files: self.attached.clone(), queue, discard }, cx);
     }
 
     // ---- unlocking a Mac ------------------------------------------------------------------------------------------------------------
@@ -2133,19 +2192,32 @@ impl Phone {
                 }
                 self.request(&id, req, Pending::Keys, cx);
             }
-            Deed::Send { key, text, images, queue, discard } => {
+            Deed::Send { key, text, images, files, queue, discard } => {
                 let id = key.mac.clone();
-                let mut req = json!({"op": "send", "master": key.master, "pane": key.pane, "text": text, "images": images, "queue": queue});
-                if let Some(token) = discard {
-                    req["discard"] = token.into();
-                }
                 let after = self.chats.get(&key).and_then(|c| c.items.last()).map(|e| (e.o, e.i));
-                self.outbox.push(outbox::Outgoing { key: key.clone(), text, images, rid: self.next_rid, after, state: outbox::Sent::Sending, settled: false });
+                let rid = self.next_rid;
+                let uploading = (!files.is_empty()).then_some(outbox::Upload { piece: None, queue });
+                let req = uploading.is_none().then(|| {
+                    let mut req = json!({"op": "send", "master": key.master, "pane": key.pane, "text": text, "images": images, "queue": queue});
+                    if let Some(token) = &discard {
+                        req["discard"] = token.clone().into();
+                    }
+                    req
+                });
+                self.outbox.push(outbox::Outgoing { key: key.clone(), text, images, files, uploading, again: 0, discard, rid, after, state: outbox::Sent::Sending, settled: false });
                 // it is in the chat from here on: a second tap finds an empty box
                 self.drafts.remove(&key);
                 self.photos.clear();
+                self.attached.clear();
                 cx.scroll_to_end(&ui::scroll_id(&key));
-                self.request(&id, req, Pending::Send(key), cx);
+                match req {
+                    Some(req) => self.request(&id, req, Pending::Send(key), cx),
+                    // the files go first: the message follows the last of them
+                    None => {
+                        self.next_rid += 1;
+                        self.pump_upload(rid, cx);
+                    }
+                }
             }
         }
     }
@@ -2250,7 +2322,15 @@ impl Phone {
         }
         if self.composer_key().as_ref() == Some(&o.key) {
             self.photos.splice(0..0, o.images);
-            self.photos.truncate(4);
+            self.photos.truncate(files::MAX_ATTACHED);
+            self.attached.splice(0..0, o.files);
+            while self.photos.len() + self.attached.len() > files::MAX_ATTACHED {
+                if let Some(f) = self.attached.pop() {
+                    f.discard();
+                }
+            }
+        } else {
+            o.files.iter().for_each(files::Attached::discard);
         }
         true
     }
@@ -2447,12 +2527,8 @@ impl Phone {
             self.request(&mac, said, Pending::Secret, cx);
             return;
         }
-        if let Some(images) = photos::parse(&ev) {
-            self.photos.extend(images);
-            if self.photos.len() > 4 {
-                self.photos.truncate(4);
-                self.say("Up to 4 photos in a message.", cx);
-            }
+        if let Some(what) = photos::parse(&ev) {
+            self.picked(what, cx);
             return;
         }
         if let Some(q) = QrEvent::parse(&ev) {
@@ -2513,6 +2589,11 @@ impl Phone {
                     if let Some((_, what)) = self.guarded.take_if(|(t, _)| *t == token) {
                         self.passed(what);
                         self.show_secret(cx);
+                        // a word the prompt covered is shown its full time from here
+                        if let Some((_, until)) = &mut self.toast {
+                            *until = cx.now + 3500;
+                            cx.animate(3600.0);
+                        }
                     }
                 }
                 BiometricEvent::Refused { token, why } => {
@@ -2625,6 +2706,17 @@ impl Phone {
                     if matches!(lost, Some((_, Pending::Send(_)))) {
                         self.unsend(rid);
                     }
+                    match &lost {
+                        // it goes on when the Mac is back
+                        Some((_, Pending::Upload { rid: message, .. })) => {
+                            let message = *message;
+                            if let Some(u) = self.outbox.iter_mut().find(|o| o.rid == message).and_then(|o| o.uploading.as_mut()) {
+                                u.piece = None;
+                            }
+                        }
+                        Some((_, Pending::File { .. })) => self.download = None,
+                        _ => {}
+                    }
                     if let Some((_, Pending::Usage(m, w))) = &lost {
                         if let Some(u) = self.usage.get_mut(&(m.clone(), w.clone())) {
                             (u.loading, u.error) = (false, Some("The connection dropped.".into()));
@@ -2667,7 +2759,8 @@ impl Phone {
     /// Requests on the way to a Mac are lost with their connection.
     fn lost(&mut self, id: &str) {
         self.pending.retain(|_, (m, _)| m != id);
-        for o in self.outbox.iter_mut().filter(|o| o.key.mac == id && o.state == outbox::Sent::Sending) {
+        self.files_lost(id);
+        for o in self.outbox.iter_mut().filter(|o| o.key.mac == id && o.uploading.is_none() && o.state == outbox::Sent::Sending) {
             o.state = outbox::Sent::Unsure;
         }
         self.answering = self.answering.take().filter(|(k, _)| k.mac != id);
@@ -2856,6 +2949,7 @@ impl Phone {
                 // windows the Mac no longer has
                 mac.saved.masters.retain(|m| m.received > 0);
                 let relay = mac.saved.relay.clone();
+                let resume = mac.saved.id.clone();
                 self.save();
                 if self.settings.notify {
                     if let Some(t) = relay.as_ref().and_then(|r| self.tickets.get(r)).map(|t| t.ticket.clone()) {
@@ -2867,6 +2961,7 @@ impl Phone {
                 if let Some(k) = self.open_chat().filter(|k| k.mac == mac_id).cloned() {
                     self.fetch_chat(k, cx);
                 }
+                self.resume_uploads(&resume, cx);
             }
             "addrs" => {
                 let addrs: Vec<String> = msg["addrs"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
@@ -3086,10 +3181,12 @@ impl Phone {
                 let rid = msg["rid"].as_u64().unwrap_or_default();
                 if ok {
                     // a command makes no prompt in the transcript to wait for
-                    self.outbox.retain(|o| o.rid != rid || !o.text.starts_with('/'));
+                    // the Mac has its files: the copies here are done with
                     if let Some(o) = self.outbox.iter_mut().find(|o| o.rid == rid) {
+                        o.files.iter().for_each(files::Attached::discard);
                         o.state = outbox::Sent::Delivered;
                     }
+                    self.outbox.retain(|o| o.rid != rid || !o.text.starts_with('/'));
                     cx.scroll_to_end(&ui::scroll_id(&key));
                     if let Some(c) = self.chats.get_mut(&key) {
                         c.loading = false;
@@ -3104,6 +3201,7 @@ impl Phone {
                     } else {
                         self.say(note.unwrap_or("Sent."), cx);
                     }
+                } else if code == "no_upload" && self.send_again(rid, cx) {
                 } else if self.unsend(rid) {
                     // the Mac cannot keep what is typed there: the person decides, on the chat they sent from
                     let token = msg["discard"].as_str().filter(|_| code == "draft" && self.composer_key().as_ref() == Some(&key));
@@ -3176,6 +3274,8 @@ impl Phone {
                 self.usage.entry((mac, master)).or_default().take(&msg, now_ms());
                 cx.animate(50.0);
             }
+            Pending::Upload { rid, file } => self.uploaded(rid, file, &msg, cx),
+            Pending::File { gen } => self.fetched(gen, &msg, cx),
             Pending::Ticket | Pending::Other => {}
         }
     }

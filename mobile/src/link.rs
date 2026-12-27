@@ -35,6 +35,8 @@ const PING: Duration = Duration::from_secs(15);
 const SILENCE: Duration = Duration::from_secs(40);
 /// One wait for a message in the talk.
 const TICK: Duration = Duration::from_millis(50);
+/// The least time between two pieces of files on the relay.
+const PIECE_GAP: Duration = Duration::from_millis(25);
 
 /// How the link proves itself.
 #[derive(Clone)]
@@ -478,6 +480,8 @@ fn talk(open: Open, spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut 
     let (mut look, mut doubted): (bool, Option<Instant>) = (false, None);
     // the parts of a big message, until its last one is here
     let mut parts = String::new();
+    // when the last piece of a file went out
+    let mut pieced = Instant::now() - PIECE_GAP;
     loop {
         match pipe.read(TICK) {
             Read::Text(t) => {
@@ -507,6 +511,11 @@ fn talk(open: Open, spec: &mut Spec, rx: &Receiver<Cmd>, out: &Out, watch: &mut 
         loop {
             match rx.try_recv() {
                 Ok(Cmd::Send(v)) => {
+                    // the relay takes 50 messages a second from a socket: the pieces of a file stay under it
+                    if way == Way::Relay && matches!(v["op"].as_str(), Some("upload" | "file")) {
+                        std::thread::sleep(PIECE_GAP.saturating_sub(pieced.elapsed()));
+                        pieced = Instant::now();
+                    }
                     if !send(&mut pipe, &v) {
                         out.post("unsent", json!({"rid": v["rid"]}));
                         return Err(End::Lost);

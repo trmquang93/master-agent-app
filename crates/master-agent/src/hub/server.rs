@@ -1907,7 +1907,7 @@ fn session(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream
 }
 
 /// The fields of a request that a window gets: nothing else of what the device wrote.
-const FORWARDED: [&str; 21] = ["pane", "after", "before", "lines", "text", "images", "queue", "discard", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "full", "refresh", "name", "running", "cancel"];
+const FORWARDED: [&str; 27] = ["pane", "after", "before", "lines", "text", "images", "queue", "discard", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "full", "refresh", "name", "running", "cancel", "upload", "size", "at", "d", "file", "files"];
 
 fn reply(ws: &mut Ws, rid: &Value, mut a: Value) -> bool {
     a["ev"] = "reply".into();
@@ -1927,7 +1927,7 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
     };
     let no = |code: &str, error: &str| json!({"ok": false, "code": code, "error": error});
     let done = json!({"ok": true});
-    let writes = matches!(op, "send" | "keys" | "answer" | "commands" | "models" | "model" | "secret" | "accounts" | "switch");
+    let writes = matches!(op, "send" | "upload" | "keys" | "answer" | "commands" | "models" | "model" | "secret" | "accounts" | "switch");
     match op {
         "ping" => return reply(ws, &rid, json!({"ok": true, "ts": v["ts"]})),
         "devices" => return reply(ws, &rid, json!({"ok": true, "devices": device_list(&st, Some(&me.device))})),
@@ -1966,7 +1966,7 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
             tell_watchers(&st);
             return ok && id != me.device;
         }
-        "feed" | "pic" | "screen" | "usage" | "send" | "keys" | "answer" | "commands" | "models" | "model" | "secret" | "accounts" | "switch" => {}
+        "feed" | "pic" | "file" | "screen" | "usage" | "send" | "upload" | "keys" | "answer" | "commands" | "models" | "model" | "secret" | "accounts" | "switch" => {}
         // hearing of questions is reading: a view-only device may, too
         "push_register" => {
             let ticket = match &v["ticket"] {
@@ -2047,6 +2047,8 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
     req.insert("op".into(), op.into());
     // pictures only for a device that may control: redaction cannot read pixels
     req.insert("pics".into(), (mode == Mode::Control).into());
+    // a big file is not carried through the relay
+    req.insert("relayed".into(), st.phones.get(&me.conn).is_some_and(|p| p.relayed).into());
     st.next += 1;
     let id = st.next;
     st.pending.insert(id, Pending { phone: me.conn, rid: rid.clone(), source: master.into(), at: Instant::now() });

@@ -3,6 +3,7 @@
 use super::link;
 use crate::hub::models;
 use crate::remote::{self, conn::BLIND, conn::CANCEL};
+use base64::Engine as _;
 use ma_core::Manager;
 use ma_master::account_resume::masked;
 use ma_master::worker_redact::redact;
@@ -109,6 +110,23 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
                 Err(e) => no(e.code, e.msg),
             }
         }
+        // one piece of a file a phone sends; `send` names it when it is whole
+        "upload" => match images.upload(req, req["relayed"] == true) {
+            Ok((id, have)) => json!({"ok": true, "upload": id, "have": have}),
+            Err((code, why)) => no(code, why),
+        },
+        // one piece of a file a message names: found in the transcript again, like a picture
+        "file" => {
+            if req["pics"] != true {
+                return no("view_only", "this device may only view");
+            }
+            let (Some(o), Some(i), Some(id), Some(at)) = (req["o"].as_u64(), req["i"].as_u64(), req["file"].as_str(), req["at"].as_u64()) else { return no("bad_request", "which file?") };
+            let Some(found) = transcript().and_then(|p| remote::feed::file(&p, o, i, id, &remote::pics::Pics::new())) else { return no("file", "That file is not there any more.") };
+            match remote::files::piece(&found, at, req["relayed"] == true) {
+                Ok((bytes, size)) => json!({"ok": true, "at": at, "size": size, "d": remote::secret::B64.encode(bytes)}),
+                Err((code, why)) => no(code, why),
+            }
+        }
         "send" => {
             let text = req["text"].as_str().unwrap_or("").to_string();
             if text.len() > remote::images::MAX_TEXT {
@@ -119,7 +137,14 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
             if pane.state()["proc"] == "alive" && !pane.input_box() && !pane.is_switching() {
                 return no("dialog", "the pane shows no input box: look at it on the Mac");
             }
-            let mut r = remote::conn::send_with_images(m, images, pane.id, text, &pictures, req["discard"].as_str());
+            let wanted = req["files"].as_array().cloned().unwrap_or_default();
+            if wanted.len() > remote::files::MAX_FILES {
+                return no("bad_request", format!("at most {} files in one message", remote::files::MAX_FILES));
+            }
+            let Some(files) = wanted.iter().map(|id| id.as_str().and_then(|id| images.uploaded(id))).collect::<Option<Vec<_>>>() else {
+                return no("no_upload", "The Mac no longer has that file: send it again.");
+            };
+            let mut r = remote::conn::send_with_images(m, images, pane.id, text, &pictures, &files, req["discard"].as_str());
             if let Value::Object(o) = &mut r {
                 o.remove("ev");
                 o.remove("pane");

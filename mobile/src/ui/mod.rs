@@ -236,11 +236,14 @@ fn overlays(app: &Phone, p: &mut P) {
     }
     match &app.sheet {
         Some(Sheet::Add) => {
-            let h = 56.0 + 2.0 * 56.0 + insets.bottom;
+            let h = 56.0 + 3.0 * 56.0 + insets.bottom;
             let y = sheet(p, left, width, h);
             p.t("Add", left + 20.0, y + 18.0, 200.0, 17.0, true, c.fg, L);
-            row(p, left, y + 52.0, width, "image", "Attach photos", &crate::native::worded("From this phone, up to 4"), Action::AddPhoto);
-            row(p, left, y + 108.0, width, "slash", "Commands and skills", "Search what this pane can run", Action::Commands);
+            // an older Mac takes photos only, and the rows say so
+            let files = app.composer_key().is_some_and(|k| app.file_limits(&k).is_some());
+            row(p, left, y + 52.0, width, "image", if files { "Photos and videos" } else { "Attach photos" }, &crate::native::worded("From this phone, up to 4"), Action::AddPhoto);
+            row(p, left, y + 108.0, width, "file", "Files", if files { "PDF, text, code, zip, audio and more" } else { "Needs a newer Master Agent on your Mac" }, Action::AddFile);
+            row(p, left, y + 164.0, width, "slash", "Commands and skills", "Search what this pane can run", Action::Commands);
         }
         Some(Sheet::Confirm { title, body, button, action: _ }) => {
             let lines = rustcanvas::text::wrap(body, width - 48.0, 15.0, false).len() as f32;

@@ -25,7 +25,7 @@ Brief each worker with one clear task and goal. Done: `worker_stop`. New work is
 - `focus`: claims and ownership: claim, release, own (`pr`: PR numbers), move, join, prune.
 - `events`: events you missed, from a cursor.
 - `notify_user`: one short line, when you need the user, are blocked, or finished what they wait for.
-- `show_picture`: show the user images.
+- `show_picture`: show the user images, files.
 
 Workers can call only `ask_master` (arrives as an event; answer with `worker_send`), `report` and `show_picture`.
 

@@ -80,7 +80,9 @@ After `welcome`: one `master` per window, then `ready`.
 
 ### master
 
-`{"id","kind":"window"|"daemon","name","path","at":<unix ms on the Mac>,"master_pane":<pane>,"panes":[pane],"focus":<string|null>,"items":[{"id","kind","text","session","worker","since","due"}],"done":[{"name","summary","ended_ms","how","status"}],"account":{"name","waiting"?,"busy"?,"note"?}?}`
+`{"id","kind":"window"|"daemon","name","path","at":<unix ms on the Mac>,"master_pane":<pane>,"panes":[pane],"focus":<string|null>,"items":[{"id","kind","text","session","worker","since","due"}],"done":[{"name","summary","ended_ms","how","status"}],"account":{"name","waiting"?,"busy"?,"note"?}?,"files":{"max","relay_max"}?}`
+
+`files` says the window takes and gives [files](#videos-and-files), with the biggest one in bytes on the Mac's network and through the relay (absent from an older Mac: send photos only, and say the Mac needs an update).
 
 `account` is there only when the window can be opened with another saved command (absent from an older Mac and from a window started with `-- <cmd>`: offer no switch then). `name`: the saved command the master runs (`""` not known).
 
@@ -123,7 +125,9 @@ A Bash permission dialog taller than the pane is still shown whole when claude's
 | `usage` | | `master`, `pane`, `refresh`? | `usage:{"account","limits"}`, `age_ms` ([below](#requests-device--hub)) |
 | `accounts` | ✓ | `master`, `pane` (the master's) | `rows:[{"name","plan","email","state"}]` |
 | `switch` | ✓ | `master`, `pane`, `name`, `running`? (`cut`, `wait`), or `cancel` | `name`, `asked`? / `busy` / `waiting` |
-| `send` | ✓ | `master`, `pane`, `text`, `images` (≤ 4 base64, 5 MB each), `queue` | `result`, `images` |
+| `send` | ✓ | `master`, `pane`, `text`, `images` (≤ 4 base64, 5 MB each), `files` (≤ 4 ids of finished uploads), `queue` | `result`, `images`, `files` |
+| `upload` | ✓ | `master`, `pane`, `name`, `size`, `at`, `d` (base64, ≤ 1 MB of bytes), `upload` (the id, after the first piece) | `upload`, `have` |
+| `file` | | `master`, `pane`, `o`, `i`, `file` (the id), `at`; needs `control` | `at`, `size`, `d` |
 | `answer` | ✓ | `master`, `pane`, `ask` (id), `choice` (0-based index in `options`) | |
 | `keys` | ✓ | `master`, `pane`, `keys` (≤ 8), `ask` while there is one | |
 | `devices` | | | `devices:[{"id","label","mode","connected","created_ms","last_seen_ms","tailscale","you"}]` |
@@ -136,6 +140,9 @@ A Bash permission dialog taller than the pane is still shown whole when claude's
 
 - **Feed.** No `after`: the last turns. Keep `offset`, pass it as `after` for what is new (poll while the chat is open). `reset`: replace. `more`: pass `start` as `before` for older. Items, keyed by (`o`, `i`), by `k`: `user` (`text`, `from`), `assistant` (`text`, `end`), `tool` (`id`, `name`, `cat`, `target`, `input`, `diff`, `todos`, `ask`), `result` (`id`, `text`, `err`, `cut`, `diff`, `pics`), `note` (`text`, `err`, `pic`). Pictures only for `control`.
 - **Pictures.** An `assistant` or `result` item has `pics`, an image `note` has `pic`; every picture is listed, however many. Each is `{"t","w","h","id"}` (an answer's also `p`, the path as written). The newest also have `d`, the JPEG in base64, up to 640 kB of it in one reply; the rest come one by one with `pic`, naming the item (`o`, `i`) and the `id` when one comes into view. The Mac finds it in the transcript again by the rules of the feed: a device never names a file. `code:"image"`: it is not there any more. With `full:true` the reply is for the full screen: the source's own pixels (up to 8192 a side and 16 million), a lossless PNG when that is at most 1 MB, else a JPEG, smaller only if it must be; `t` says which. An older Mac ignores `full` and answers with the small one. Equal `id` is the same picture: show it once. An older app skips what has no `d`. A page is bounded by its words, not by the bytes of the pictures in the transcript.
+- **<a id="videos-and-files"></a>Videos and files.** Anything that is not sent as a picture travels as a file, in pieces (the app uses 256 KiB, one at a time). At most **100 MB** a file, **50 MB** through the relay, 4 attachments (photos and files together) a message; the Mac keeps at most 2 GB of them.
+  - *To the Mac.* `upload` writes one piece at offset `at` and answers `have`, how much of the file is there: a piece that is not the next one writes nothing, so after a lost connection the sender goes on from `have`. The file is saved next to the attached images under `<16 hex>.<name>` (mode 0600, removed after 24 hours). `send` with `files` types their paths into the pane, one a line, after the words. `code`: `too_big`, `file` (empty, or it cannot be saved), `no_upload` (the Mac no longer has it, for example after a window restart: send it again from the start).
+  - *To the phone.* A `user` or `assistant` item has `files`: `[{"id","n","size","k","p"}]`, `k` one of `video`, `audio`, `pdf`, `zip`, `text`, `doc`, `p` as the message writes it. Listed, for `control` only: what the person's phone sent with a message (its path lines are left out of `text`), and what claude's own words link, by the rules of a picture's link; text and code files only from a markdown link. `file` answers the bytes from `at`; ask again with the next offset until `size`. As with `pic`, the Mac finds the file in the transcript again: a device never names a path. A text file that did not come from a phone is redacted whole and must be at most 2 MB.
 - **model.** A pane carries `model: {"id","name","effort"?}` as claude's transcript says it: the last answer's model and effort, or what `/model` or `/effort` wrote down since (the status line is the user's and is not touched). `null` until claude has answered, and absent from an older Mac: show nothing then. `id` is empty right after a command typed at the Mac (only the name is known), and `effort` is absent when the model has none or it is not known: after a resume, and after a command that changed the model without naming one. A resumed claude shows the last answer's model; `/clear` keeps what was there. `models` is what claude lists for that pane's account. `model` changes **that session only**, through claude's `/model` menu (`/model <name>` and `/effort <level>` would save a default for new sessions, so neither is used); it works while the pane is working, and is refused like a send at a dialog or over typed text.
 - **accounts** lists the saved commands of the Mac's home screen with who each is signed in to: `state` is `current`, `other` (can be switched to), `signed_out`, `unsupported` or `no_answer`; `email` is masked (`q•••@example.com`), and no command line leaves the Mac. **switch** opens the master again with the command `name`. With panes mid-turn and no `running`, nothing changes and the reply names them (`busy`): ask the user, then send `cut` or `wait` (`account.waiting` and `account.busy` say the wait goes on; nothing new is sent meanwhile; `cancel:true` gives it up; `account.note` says why a waited-for switch did nothing). `asked:true`: the Mac now asks whether to resume the conversations on that account, as an ordinary `ask` (title `Resume on another account?`, on the master's pane, or on a pane named `account`), answered with `answer`. Both ops are refused to a view-only device.
 - **usage** is the plan limits of the account the window's claude runs under (the same for each of its panes), as claude reports them: `claude -p /usage --output-format stream-json`, field `usage_report` ([Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript)). No model is called, nothing is saved, no token is read, and the user's status line and settings stay as they are. `account`: `{"email","plan","org","folder"}` (`folder`: the `CLAUDE_CONFIG_DIR`, `""` for the default). `limits`: `[{"kind","group","percent","resets_at","model","severity"}]`: `kind` is `session` (the 5-hour window), `weekly_all` or `weekly_scoped` (then `model` names it); an account with no 5-hour limit (a verified Ultra one) has no `session` entry, and the app then shows `weekly_all` in its ring, marked as the week; `percent` is what is used; `resets_at` is unix ms or `null`. `age_ms` says how long ago claude was asked: a read is told again for 60 s (`refresh`: 5 s). Never a made-up number: `ok:false` with `code` `no_claude`, `signed_out`, `no_limits` (an API key or a cloud provider), `old_claude` (before 2.1.273) or `unavailable`, and `account` when it is known. An older hub or window answers `unknown_op`.
@@ -151,6 +158,7 @@ A Bash permission dialog taller than the pane is still shown whole when claude's
 | `dialog`, `busy`, `draft`, `dead`, `no_pane`, `not_submitted` | the pane refused; `not_submitted`: typed, the turn did not start |
 | `gone` | the window closed or did not answer in 60 s |
 | `empty`, `image`, `bad_request`, `unknown_op`, `unsupported` | the request |
+| `too_big`, `file`, `no_upload` | [a file](#videos-and-files) |
 
 ## Secrets
 
@@ -314,6 +322,8 @@ Close codes: 4000 the other side ended, 4001 not allowed any more, 4008 a limit 
 | Phones per room | 8 |
 | Bytes per room per day | 2 GiB (200 MiB for a sandbox pass), approximate |
 | Connects per address | 30 a minute, per Cloudflare location, approximate |
+
+[Videos and files](#videos-and-files) go in pieces that fit both message limits, paced below the message rate, and are at most 50 MB a file through the relay: a bigger one waits for the Mac's network. They count against the room's bytes of the day (the base64 and the sealing add about 80%).
 
 A reply too big for "Mac → phone message" is not sent through the relay: the request is answered `ok: false`, `code: "too_big"` (it works on the Mac's network). An event that big is dropped.
 

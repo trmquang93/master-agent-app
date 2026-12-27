@@ -4,6 +4,7 @@ pub(crate) mod auth;
 pub(crate) mod catalog;
 pub(crate) mod conn;
 pub(crate) mod feed;
+pub(crate) mod files;
 mod http;
 pub(crate) mod images;
 mod lan;

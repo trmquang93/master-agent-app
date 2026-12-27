@@ -76,6 +76,11 @@ fn session(m: &Arc<Manager>, images: &Arc<remote::images::Store>, id: &str, s: U
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                 match v["t"].as_str() {
                     Some("watched") => watched.store(v["on"] == true, Ordering::SeqCst),
+                    // a file's pieces are written in the order they came, so they are taken here, one at a time
+                    Some("req") if v["req"]["op"] == "upload" => {
+                        let res = ops::handle(&m, &images, &v["req"]);
+                        let _ = writeln!(out.lock().unwrap(), "{}", json!({"t": "res", "rid": v["rid"], "res": res}));
+                    }
                     Some("req") => {
                         // a send waits for its proof: never on the thread that reads
                         let (m, images, out) = (m.clone(), images.clone(), out.clone());
@@ -211,6 +216,8 @@ pub fn state(m: &Manager) -> Value {
     panes.sort_by_key(|p| p["pane"].as_u64());
     let board = serde_json::to_value(m.board_items()).unwrap_or_default();
     let mut state = json!({"at": remote::unix_ms(), "master_pane": master, "panes": panes, "focus": board["focus"], "items": board["items"], "done": board["done"]});
+    // a window that takes and gives files says so, with their limits: a device offers it then
+    state["files"] = json!({"max": remote::files::MAX_FILE, "relay_max": remote::files::RELAY_MAX_FILE});
     // only a window that can be opened with another saved command says so: a device offers the switch then
     if let Ok(account) = m.account_action(&json!({"action": "state"})) {
         state["account"] = account;

@@ -1,6 +1,7 @@
 //! A worker's transcript as the phone's chat: its turns (what was asked, what claude answered, the tools it ran and what they
 //! returned), read from the session's JSONL. Everything goes through the one redaction before it is cut, so a cut never hides a
 //! secret; tool inputs are the short summary the window's own transcript view shows, results are cut short, long answers too.
+use super::files;
 use super::pics::Pics;
 use ma_master::worker_redact::redact;
 use ma_master::worker_text::{py_strip, strip_control};
@@ -418,14 +419,20 @@ fn woken_with(record: &Value) -> Option<String> {
     Some(body.rsplit_once('\n').filter(|(_, l)| l.starts_with("(message ev-")).map_or(body, |(b, _)| b).to_string())
 }
 
+/// The words of a user record without the tags claude puts around a paste; None: the tags do not close.
+fn unpasted(text: &str) -> Option<&str> {
+    let t = text.trim();
+    if !t.starts_with("<pasted_content") {
+        return Some(t);
+    }
+    let (open, rest) = t.split_once('\n')?;
+    Some(rest.strip_suffix(&open.replacen('<', "</", 1))?.trim())
+}
+
 /// The window's events it typed into its own pane (no background hook; a new session's first message): claude files them as the user's
 /// typing, a long one as a paste. Only what the window remembers typing, at that time, is taken for its own.
 fn typed_events<'a>(record: &Value, text: &'a str) -> Option<&'a str> {
-    let mut t = text.trim();
-    if t.starts_with("<pasted_content") {
-        let (open, rest) = t.split_once('\n')?;
-        t = rest.strip_suffix(&open.replacen('<', "</", 1))?.trim();
-    }
+    let t = unpasted(text)?;
     let at = ma_master::worker_files::parse_iso(record["timestamp"].as_str()?)?;
     (t.starts_with(ma_master::events::HEADER) && ma_master::events::typed_by_window(t, at)).then_some(t)
 }
@@ -510,8 +517,16 @@ pub fn items_of_with(offset: u64, record: &Value, mut pics: Option<&mut Pics>) -
         for b in blocks.iter().filter(|b| b.is_object()) {
             match b["type"].as_str() {
                 Some("text") => {
-                    let t = clean(b["text"].as_str().unwrap_or(""));
-                    if t.is_empty() || hidden || synthetic {
+                    let mut raw = b["text"].as_str().unwrap_or("").to_string();
+                    // what the person's phone sent with the message is found before redaction (a name can look like a key), and its path
+                    // is not part of what they wrote: the phone shows the file
+                    let sent = if kind == "user" && peer.is_none() && pics.is_some() { files::sent(&raw) } else { Vec::new() };
+                    if !sent.is_empty() {
+                        // (the paths make the message more than one line, which claude files as a paste)
+                        raw = unpasted(&raw).unwrap_or(&raw).lines().filter(|l| !sent.iter().any(|f| f.written == l.trim())).collect::<Vec<_>>().join("\n").trim_end().to_string();
+                    }
+                    let t = clean(&raw);
+                    if (t.is_empty() && sent.is_empty()) || hidden || synthetic {
                         continue;
                     }
                     if kind == "user" && peer.is_none() {
@@ -559,6 +574,14 @@ pub fn items_of_with(offset: u64, record: &Value, mut pics: Option<&mut Pics>) -
                                 v["pics"] = found.into();
                             }
                         }
+                    }
+                    // and the other files a message names: claude's links, and what the person's phone sent with it
+                    let found = match pics.as_deref() {
+                        Some(c) if kind == "assistant" && peer.is_none() => files::named(v["text"].as_str().unwrap_or(""), c.home(), record["cwd"].as_str()),
+                        _ => sent,
+                    };
+                    if !found.is_empty() {
+                        v["files"] = found.iter().map(files::Found::value).collect();
                     }
                     out.push(v);
                 }
@@ -623,29 +646,56 @@ pub fn items_of_with(offset: u64, record: &Value, mut pics: Option<&mut Pics>) -
     out
 }
 
-/// The one picture `id` of the item (`o`, `i`), made from that record of the transcript again by the rules of the feed: a phone names no file.
-pub fn picture(path: &Path, o: u64, i: u64, id: &str, mut pics: Pics) -> Option<Value> {
+/// The words of a user's record as claude kept them, before anything of them is redacted or cut.
+fn typed_text(record: &Value) -> String {
+    match &record["message"]["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => record["attachment"]["prompt"].as_str().unwrap_or("").to_string(),
+    }
+}
+
+/// The record of the transcript that ends at `o`.
+fn record_at(path: &Path, o: u64) -> Option<Value> {
     if o > std::fs::metadata(path).ok()?.len() {
         return None;
     }
     let mut span = TAIL_BYTES;
     loop {
         let from = o.saturating_sub(span);
-        let (records, _) = lines_in(path, from, o)?;
-        if let Some((_, _, r)) = records.last().filter(|(_, end, _)| *end == o) {
-            let mut item = items_of_with(o, r, Some(&mut pics)).into_iter().nth(usize::try_from(i).ok()?)?;
-            let one = item["pic"].take();
-            let found = match item["pics"].take() {
-                Value::Array(a) => a,
-                _ => vec![one],
-            };
-            return found.into_iter().find(|p| p["id"] == id && p["d"].is_string());
+        let (mut records, _) = lines_in(path, from, o)?;
+        if records.last().is_some_and(|(_, end, _)| *end == o) {
+            return records.pop().map(|(_, _, r)| r);
         }
         if from == 0 {
             return None;
         }
         span = span.saturating_mul(4);
     }
+}
+
+/// The file `id` of the item (`o`, `i`), found by the rules the feed listed it with: a phone names no path.
+pub fn file(path: &Path, o: u64, i: u64, id: &str, pics: &Pics) -> Option<files::Found> {
+    let record = record_at(path, o)?;
+    let item = items_of(o, &record).into_iter().nth(usize::try_from(i).ok()?)?;
+    let kind = item["k"].as_str()?;
+    if !matches!(kind, "user" | "assistant") || !item["from"].is_null() {
+        return None;
+    }
+    let named = if kind == "assistant" { files::named(item["text"].as_str().unwrap_or(""), pics.home(), record["cwd"].as_str()) } else { files::sent(&typed_text(&record)) };
+    named.into_iter().find(|f| f.id == id)
+}
+
+/// The one picture `id` of the item (`o`, `i`), made from that record of the transcript again by the rules of the feed: a phone names no file.
+pub fn picture(path: &Path, o: u64, i: u64, id: &str, mut pics: Pics) -> Option<Value> {
+    let record = record_at(path, o)?;
+    let mut item = items_of_with(o, &record, Some(&mut pics)).into_iter().nth(usize::try_from(i).ok()?)?;
+    let one = item["pic"].take();
+    let found = match item["pics"].take() {
+        Value::Array(a) => a,
+        _ => vec![one],
+    };
+    found.into_iter().find(|p| p["id"] == id && p["d"].is_string())
 }
 
 /// The characters a diff on an item adds to a feed (counted in the same budget as text).
@@ -1360,6 +1410,26 @@ mod tests {
         let other = notes[1]["pic"]["id"].as_str().unwrap();
         assert!(ask(o, i, other).is_none() && ask(o - 3, i, id).is_none() && ask(1 << 40, i, id).is_none() && ask(o, 0, id).is_none() && ask(o, 99, id).is_none());
         assert!(ask(o, i, "/etc/hosts").is_none());
+    }
+
+    #[test]
+    fn a_phone_s_file_is_listed_though_its_path_reads_like_a_key_to_redaction() {
+        use base64::Engine as _;
+        let t = tempfile::tempdir().unwrap();
+        let store = crate::remote::images::Store::new(t.path().join(files::FOLDER));
+        // a name an iPhone gives, long and of mixed letters and digits: redaction takes it out of text
+        let piece = json!({"name": "ScreenRecording_12-27-2026_22-30-15_1.mov", "size": 3, "at": 0, "d": crate::remote::secret::B64.encode(b"mov")});
+        let (up, _) = store.upload(&piece, false).unwrap();
+        let path = std::fs::canonicalize(store.uploaded(&up).unwrap()).unwrap();
+        // as claude 2.1.358 files a message of more than one line
+        let said = format!("\n\n<pasted_content id=\"49f6\">\nlook at this\n\n{}\n</pasted_content id=\"49f6\">\n", path.display());
+        let p = write_file("phone-file", &[json!({"type": "user", "cwd": "/", "message": {"content": said}}).to_string()]);
+        let feed = read_with(&p, None, Some(Pics::with(t.path(), 1 << 20))).unwrap();
+        let item = &feed.items[0];
+        assert_eq!((item["text"].as_str(), item["files"][0]["k"].as_str()), (Some("look at this"), Some("video")), "{item}");
+        assert_eq!(item["files"][0]["n"], "ScreenRecording_12-27-2026_22-30-15_1.mov");
+        let got = file(&p, item["o"].as_u64().unwrap(), 0, item["files"][0]["id"].as_str().unwrap(), &Pics::with(t.path(), 1 << 20));
+        assert_eq!(got.map(|f| f.path), Some(path), "and it can be fetched back");
     }
 
 }

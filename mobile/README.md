@@ -44,6 +44,6 @@ MA_HUB_BIN=../target/debug/master-agent cargo test     # and against a real hub 
 | Path | |
 |---|---|
 | `src/` | screens, the hub protocol ([protocol.md](../docs/hub/protocol.md)), notifications |
-| `ios/App` | host, CryptoKit, photo picker and paste |
+| `ios/App` | host, CryptoKit, photo and file pickers, file viewer, paste |
 | `ios/NotificationService` | opens the sealed notification on the phone |
 | `assets/fonts` | Inter and JetBrains Mono, with their licences |

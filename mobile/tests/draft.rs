@@ -106,6 +106,22 @@ fn run(name: &str, android: bool) {
     app.until("the Mac has answered", |a| a.rt.app.outbox.iter().all(|o| format!("{:?}", o.state) != "Sending"));
     assert!(!app.rt.app.drafts.contains_key(&key));
     shot(&mut app, &format!("{name}-4-sent"));
+
+    // a message with a file meets the same warning after its upload; the yes goes with the message, not with the pieces
+    // (the stash of before is back in the box: put away once more, with a newer line over it)
+    typed(&mac, &bin, key.pane, "\x13");
+    typed(&mac, &bin, key.pane, "a third line");
+    app.until("a line again", |_| draft(&mac, &bin, key.pane));
+    app.tap("add");
+    app.tap("add-file");
+    app.until("the file is attached", |a| a.rt.app.attached.len() == 1);
+    send(&mut app, &key, "one more thing");
+    app.until("the warning for the file", |a| warned(a, "another text is already stashed there"));
+    assert_eq!(app.rt.app.attached.len(), 1, "the file is back with the words");
+    app.tap("confirm");
+    app.until("the file's message is in claude", |_| said(&mac).len() == 5);
+    let last = said(&mac).remove(4);
+    assert!(last.starts_with("one more thing") && last.contains("clip.mp4"), "{last}");
 }
 
 #[test]

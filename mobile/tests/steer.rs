@@ -54,7 +54,7 @@ fn what_the_mac_did_not_take_goes_back_to_the_box() {
 fn a_message_on_its_way_stays_in_the_chat_and_an_unsure_one_can_be_taken_back() {
     let (mut app, key) = shop("steer-unsure", 4);
     let after = app.rt.app.chats[&key].items.last().map(|e| (e.o, e.i));
-    let out = |rid, state, text: &str| Outgoing { key: key.clone(), text: text.into(), images: vec![], rid, after, state, settled: false };
+    let out = |rid, state, text: &str| Outgoing { key: key.clone(), text: text.into(), images: vec![], files: vec![], uploading: None, again: 0, discard: None, rid, after, state, settled: false };
     app.rt.app.outbox = vec![out(7, Sent::Delivered, "take the second option"), out(8, Sent::Unsure, "and write it down")];
     app.settle();
     let seen = app.see();
