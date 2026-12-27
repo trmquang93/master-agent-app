@@ -355,10 +355,11 @@ fn the_claude_shim_adds_the_flags_once_and_keeps_the_users_own() {
     assert_eq!(again, a, "adding twice changes nothing");
     // a claude that this claude starts in its Bash gets no hooks of the master: it would take the master's events
     let env = dir.join("print-env");
-    std::fs::write(&env, "#!/bin/sh\necho \"[$MASTER_AGENT_SETTINGS]\"\n").unwrap();
+    // (the master's hooks are told which claude that is: claude does not tell them)
+    std::fs::write(&env, "#!/bin/sh\necho \"[$MASTER_AGENT_SETTINGS][$MASTER_AGENT_CLAUDE]\"\n").unwrap();
     std::fs::set_permissions(&env, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let o = Command::new(BIN).arg("claude-shim").arg(&env).env("MASTER_AGENT_SETTINGS", hooks).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "[]\n");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), format!("[][{}]\n", env.display()));
     // subcommands and --version pass through untouched
     assert_eq!(run(&["--version"]), ["--version"]);
     assert_eq!(run(&["mcp", "list"]), ["mcp", "list"]);
@@ -369,7 +370,10 @@ fn spawn_master_with_dash_dash_claude_adds_the_flags() {
     let dir = PathBuf::from("/tmp/ma-mcp-fx-spawn-master");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    arg_dumper(&dir);
+    let claude = arg_dumper(&dir);
+    // and which claude the window started, for the master's hooks
+    let dumps = std::fs::read_to_string(&claude).unwrap() + "echo \"$MASTER_AGENT_CLAUDE\" > \"$ARGS_OUT.claude\"\n";
+    std::fs::write(&claude, dumps).unwrap();
     let out = dir.join("args.txt");
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     let d = Daemon::start("spawn-master", &["claude", "--model", "haiku"], &[("PATH", &path), ("ARGS_OUT", out.to_str().unwrap())]);
@@ -379,6 +383,8 @@ fn spawn_master_with_dash_dash_claude_adds_the_flags() {
     assert_eq!(a.iter().filter(|x| *x == "--settings").count(), 1, "{a:?}");
     assert_eq!(&a[a.len() - 2..], ["--model", "haiku"]);
     assert!(a.iter().any(|x| x.contains("mcp__master__*") && x.contains("hook Stop")), "{a:?}");
+    let named = dir.join("args.txt.claude");
+    wait_for("the claude the hooks are told", 10, || std::fs::read_to_string(&named).ok().filter(|t| t == "claude\n"));
     drop(d);
 }
 

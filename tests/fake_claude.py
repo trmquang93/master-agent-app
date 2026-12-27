@@ -57,8 +57,8 @@ import time
 import tty
 import uuid
 
-# hooks are told which claude runs them; never the real one the tests themselves may run under
-os.environ["CLAUDE_CODE_EXECPATH"] = os.path.abspath(__file__)
+# as the real claude (2.1.358), which does not tell its hooks which executable runs them; and never the real one the tests may run under
+os.environ.pop("CLAUDE_CODE_EXECPATH", None)
 if sys.argv[1:] == ["--version"]:
     print(os.environ.get("FAKE_VERSION", "2.1.358") + " (Claude Code)")
     sys.exit(0)
