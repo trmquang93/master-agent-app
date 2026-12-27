@@ -122,6 +122,9 @@ pub enum Request {
     Update { action: String },
     /// Home screen: resume the last saved work of this window's folder (master session, workers, cut turns). The answer says what: {"sid","line","workers"}.
     ResumeLast {},
+    /// The account box: `{"action":"list"}` (the saved commands and who each is signed in to), `{"action":"switch","name":..}` (the master is
+    /// opened again with that command).
+    Account { args: Value },
     /// Who am I: the role by process ancestry of the caller (no token needed): {"role","pane"}, or unauthorized when the caller
     /// descends from no pane (a connection that said hello with the token is then the master).
     Whoami {},

@@ -36,6 +36,10 @@ pub trait WorkerNotes: Send + Sync {
     fn rules(&self, _ctx: &CallCtx) -> Vec<String> {
         vec![]
     }
+    /// The window closed a worker (`cli_<sid>` or bare id) by itself: out of its focus, claims released, no master needed.
+    fn drop_worker(&self, _ids: &[&str]) {}
+    /// The master's session `sid` is left for good: its focus is free to attach.
+    fn release_master(&self, _sid: &str) {}
 }
 
 /// In-memory notes: one master (any pane), its focus, the other focuses' workers and claims. For tests and until ma-notes lands.

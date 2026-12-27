@@ -2739,7 +2739,8 @@ fn ui_restart_re_execs_in_place_and_resumes_the_master_session() {
 fn ui_restart_from_a_home_screen_choice_runs_the_same_saved_command_with_resume() {
     let fx = Fx::new("rhome");
     // the stub shell records what it was asked to run, then runs it like a shell would; "claude" is the fake one (the window's shim puts its hooks on it)
-    stub(fx.dir.join("myshell"), format!("#!/bin/sh\necho \"$* | $PWD\" >> {d}/runs.txt\n[ \"$1\" = -ic ] && exec /bin/sh -c \"$2\"\n", d = fx.dir.display()));
+    // (the account question a restart asks through the same shell is not a run of the command)
+    stub(fx.dir.join("myshell"), format!("#!/bin/sh\ncase \"$*\" in *\"auth status\") ;; *) echo \"$* | $PWD\" >> {d}/runs.txt ;; esac\n[ \"$1\" = -ic ] && exec /bin/sh -c \"$2\"\n", d = fx.dir.display()));
     stub(fx.dir.join("bin/claude"), format!("#!/bin/sh\nexec python3 -I {} \"$@\"\n", fake_path().display()));
     let path = format!("{}/bin:{}", fx.dir.display(), std::env::var("PATH").unwrap());
     let (shell, cfg) = (fx.dir.join("myshell").display().to_string(), fx.cfg().display().to_string());

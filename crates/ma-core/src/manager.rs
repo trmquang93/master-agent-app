@@ -68,6 +68,9 @@ pub type LayoutFn = Box<dyn Fn(&str, Option<u32>) -> Result<Value, String> + Sen
 /// What the window does when the home screen chooses "Resume the last work": the answer says what was resumed.
 pub type ResumeFn = Box<dyn Fn() -> Result<Value, String> + Send + Sync>;
 
+/// The account box: `{"action":"list"}` or `{"action":"switch","name":..}`.
+pub type AccountFn = std::sync::Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+
 pub struct Manager {
     pub cfg: Arc<Config>,
     panes: Mutex<BTreeMap<u32, Arc<Pane>>>,
@@ -91,6 +94,8 @@ pub struct Manager {
     pub ask_master: AtomicBool,
     /// daemon: the CLAUDE_CONFIG_DIR of the master's claude ('' = default), read from the process of its last tool call: a worker runs under it
     pub master_account: Mutex<Option<String>>,
+    /// The master's Claude account and session as its hooks last said them; None: no hook told one (yet).
+    pub master_seen: Mutex<Option<crate::account::Seen>>,
     /// daemon: a client asked to end the daemon
     pub shutdown: AtomicBool,
     /// daemon: the shutdown is a restart (the manifest is written before the panes end)
@@ -111,6 +116,8 @@ pub struct Manager {
     pub update_hook: Mutex<Option<UpdateFn>>,
     /// The process that owns the tool layer installs this; the home screen's "Resume the last work" reaches it through the control socket.
     pub resume_hook: Mutex<Option<ResumeFn>>,
+    /// The process that owns the tool layer installs this: the account box's list and switch.
+    pub account_hook: Mutex<Option<AccountFn>>,
     /// Run once, before the panes are ended on purpose (quit, restart): the last chance to write down what is running.
     pub quit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// UI side: this manager mirrors a daemon
@@ -170,6 +177,7 @@ impl Manager {
             master: AtomicU32::new(0),
             ask_master: AtomicBool::new(false),
             master_account: Mutex::new(None),
+            master_seen: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             restart: AtomicBool::new(false),
             is_daemon: AtomicBool::new(false),
@@ -180,6 +188,7 @@ impl Manager {
             items: Mutex::new((0, BoardItems::default())),
             update_hook: Mutex::new(None),
             resume_hook: Mutex::new(None),
+            account_hook: Mutex::new(None),
             quit_hook: Mutex::new(None),
             remote,
             reqs: Mutex::new((false, 0)),
@@ -314,6 +323,7 @@ impl Manager {
             master: self.master.load(Ordering::SeqCst),
             ask_master: self.ask_master.load(Ordering::SeqCst),
             master_account: self.master_account.lock().unwrap().clone(),
+            master_seen: self.master_seen.lock().unwrap().clone(),
             restore_report: self.restore_report(),
             panes: snaps,
         };
@@ -353,6 +363,7 @@ impl Manager {
         self.master.store(snap.master, Ordering::SeqCst);
         self.ask_master.store(snap.ask_master, Ordering::SeqCst);
         *self.master_account.lock().unwrap() = snap.master_account;
+        *self.master_seen.lock().unwrap() = snap.master_seen;
         if let Some(r) = snap.restore_report {
             self.set_restore_report(r);
         }
@@ -605,6 +616,22 @@ impl Manager {
         }
     }
 
+    pub fn master_who(&self) -> Option<crate::account::Who> {
+        self.master_seen.lock().unwrap().as_ref().map(|s| s.who.clone())
+    }
+
+    /// The account box asks the window (see master-agent's account.rs). Not under the hook's lock: a switch takes seconds.
+    pub fn account_action(&self, args: &Value) -> Result<Value, String> {
+        if let Some(r) = &self.remote {
+            return r.account(args);
+        }
+        let f = self.account_hook.lock().unwrap().clone();
+        match f {
+            Some(f) => f(args),
+            None => Err("this window cannot switch accounts".into()),
+        }
+    }
+
     /// The panes are about to be ended on purpose (quit, restart): runs the quit hook.
     pub fn quitting(&self) {
         if let Some(f) = self.quit_hook.lock().unwrap().as_ref() {
@@ -764,8 +791,7 @@ impl Manager {
     /// [`Manager::hook_settings`] for the master's claude: with `wake_events`, a background hook (`asyncRewake`) that waits for the window's
     /// events and wakes claude with them. It is armed wherever claude may have used up the last one; one too many leaves at once.
     pub fn master_hook_settings(&self) -> String {
-        let mut s: Value = serde_json::from_str(&self.hook_settings()).unwrap();
-        if self.cfg.wake_events {
+        let mut s: Value = serde_json::from_str(&self.hook_settings()).unwrap();        if self.cfg.wake_events {
             let exe = self.cfg.exe.display().to_string().replace('\'', r"'\''");
             // rewakeSummary: the line claude's terminal shows for the message ("Stop hook feedback" without it); undocumented, checked with 2.1.356
             // exec: the waiter's parent is claude itself, so it sees claude end. A week: the waiter of an idle master must not run out over night

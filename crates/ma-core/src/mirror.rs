@@ -20,9 +20,28 @@ fn b64(b: &[u8]) -> String {
 /// Requests go out on their own connection, written by one thread, answers read and dropped by another.
 struct Conn {
     tx: Sender<Value>,
+    /// for the one request whose answer is wanted (the account box): a connection of its own
+    sock: std::path::PathBuf,
+    token: String,
 }
 
 impl Remote for Conn {
+    fn account(&self, args: &Value) -> Result<Value, String> {
+        let mut s = UnixStream::connect(&self.sock).map_err(|e| format!("cannot reach the daemon: {e}"))?;
+        // (every saved command is asked; a switch closes workers first)
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(60)));
+        let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+        hello(&mut s, &mut r, &self.token)?;
+        writeln!(s, "{}", json!({"id": 0, "op": "account", "args": args})).map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        r.read_line(&mut line).map_err(|e| format!("the daemon did not answer: {e}"))?;
+        let mut v: Value = serde_json::from_str(&line).map_err(|e| format!("the daemon did not answer: {e}"))?;
+        if v["ok"] != true {
+            return Err(v["error"].as_str().unwrap_or("the daemon refused (an older daemon? restart everything: prefix R, then e)").to_string());
+        }
+        v.as_object_mut().map(|o| o.remove("ok"));
+        Ok(v)
+    }
     fn input(&self, pane: u32, bytes: &[u8]) {
         let _ = self.tx.send(json!({"id": 0, "op": "input", "pane": pane, "data": b64(bytes)}));
     }
@@ -129,7 +148,7 @@ pub fn attach(sock: &Path, token: &str, cfg: Config) -> Result<Attached, String>
     if !cfg.colors.read().unwrap().is_empty() {
         let _ = tx.send(json!({"id": 0, "op": "colors", "colors": serde_json::to_value(&*cfg.colors.read().unwrap()).unwrap_or_default()}));
     }
-    let remote: Arc<dyn Remote> = Arc::new(Conn { tx });
+    let remote: Arc<dyn Remote> = Arc::new(Conn { tx, sock: sock.to_path_buf(), token: token.to_string() });
     let m = Manager::new_mirror(cfg, remote.clone());
     // 2. the stream connection: its first reply carries the snapshots
     let mut ss = UnixStream::connect(sock).map_err(|e| e.to_string())?;

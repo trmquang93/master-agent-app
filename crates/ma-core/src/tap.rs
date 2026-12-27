@@ -59,4 +59,6 @@ pub trait Remote: Send + Sync {
     /// ask the daemon's updater for something (check, auto_on, auto_off, dismiss)
     fn update(&self, action: &str);
     fn layout_reply(&self, rid: u64, r: Result<serde_json::Value, String>);
+    /// the account box (`Manager::account_action`): waits for the daemon's answer, so not for the UI thread
+    fn account(&self, args: &serde_json::Value) -> Result<serde_json::Value, String>;
 }

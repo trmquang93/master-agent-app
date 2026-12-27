@@ -121,6 +121,27 @@ fn a_list_that_is_not_one_to_n_or_has_no_single_cursor_is_not_guessed() {
     assert!(detect::dialog_options(&rows, Ui::Permission).is_empty());
 }
 
+/// claude 2.1.358 asking before it goes on with a session another account started (captured, the email replaced). Read as idle it would be
+/// typed into, and Enter on the highlighted choice ends claude.
+#[test]
+fn the_other_account_question_is_a_dialog_with_its_three_choices() {
+    let rows = load("owner_dialog").rows();
+    assert!(!detect::prompt_shown(&rows) && !detect::input_box_shown(&rows), "no input box to type into");
+    assert_eq!(detect::dialog_kind(&rows), Some(Ui::Dialog));
+    let o = options_of("owner_dialog");
+    assert_eq!(o.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Exit Claude Code", "Change login", "Copy to user@example.com and continue"]);
+    assert_eq!(o.iter().map(|x| x.2).collect::<Vec<_>>(), [true, false, false]);
+    let ask = detect::ask(&rows, &S1::default()).expect("a question");
+    assert!(ask.whole, "a device can be shown all of it: {ask:?}");
+    // the notices of the same words, with the input box under them, are no dialog
+    for notice in ["This session belongs to another account. Send a message to see your options.", "This session belongs to another account, so nothing was sent. Send a message to choose which account to use."] {
+        let mut rows = vec![format!("  {notice}")];
+        rows.extend(load("idle").rows());
+        assert_eq!(detect::dialog_kind(&rows), None, "{notice}");
+        assert!(detect::prompt_shown(&rows), "{notice}");
+    }
+}
+
 #[test]
 fn a_screen_with_no_dialog_has_no_choices() {
     for n in names() {
@@ -144,7 +165,8 @@ fn verdict(name: &str, s1: &S1, quiet_ms: u64) -> (Ui, bool, bool) {
 #[test]
 fn fixtures_ui_state_and_draft() {
     let none = S1::default();
-    let table: [(&str, Ui, bool); 19] = [
+    let table: [(&str, Ui, bool); 20] = [
+        ("owner_dialog", Ui::Dialog, false),
         ("trust", Ui::Trust, false),
         ("trust_2_1_352_no", Ui::Trust, false),
         ("trust_2_1_352_yes", Ui::Trust, false),

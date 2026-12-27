@@ -65,6 +65,8 @@ pub struct Resumed {
     pub sid: Option<String>,
     pub line: Option<String>,
     pub workers: Vec<String>,
+    /// another account than the work ran on: the line runs afresh
+    pub switched: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -681,6 +683,7 @@ pub fn run(store: Store, offer: Option<Offer>, resume: &mut dyn FnMut() -> Resul
                 home.sel = home.store.preselect();
                 match resume() {
                     Ok(Resumed { sid: Some(sid), line: Some(line), .. }) => break Choice::Resume { line, sid },
+                    Ok(Resumed { line: Some(line), switched: true, .. }) => break Choice::Run(line),
                     Ok(r) => home.msg = Some((format!("resumed workers: {} · master: one-off, not kept", r.workers.join(", ")), true)),
                     Err(e) => home.msg = Some((format!("cannot resume: {e}"), true)),
                 }

@@ -1,5 +1,6 @@
 //! Cloud workers end to end, without the cloud: the real worker and events layers, the real `master-agent cloud-view` pane, a
 //! fake claude for `--cloud`, and this test in the place of the reader mod (it writes the log files).
+use ma_core::account::{Seen, Who};
 use ma_core::{server, Config, Manager};
 use ma_master::cloud::{watch_dir, FOOTER, STOP_TEXT};
 use ma_master::{EventsLayer, FakeNotes, WorkerCfg, WorkerLayer};
@@ -285,4 +286,25 @@ fn what_a_cloud_worker_is_not_started_from() {
     assert!(start(json!({})).contains("trust"));
     assert!(Command::new("git").arg("-C").arg(&h.work).args(["remote", "set-url", "origin", "https://gitlab.com/o/r"]).status().unwrap().success());
     assert!(start(json!({})).contains("github.com"));
+}
+
+/// Pass: a cloud session belongs to the account that made it: on another one it is closed with a reference file that names its link, and
+/// no resume watches it again.
+#[test]
+fn a_cloud_worker_of_another_account_is_replaced() {
+    let h = H::new();
+    let (ann, bob) = (Who::new("o1", "ann@example.com"), Who::new("o2", "bob@example.com"));
+    *h.m.master_seen.lock().unwrap() = Some(Seen { who: ann.clone(), ..Seen::default() });
+    h.start();
+    assert!(h.layer.account_switch(&ann, None, &[]).unwrap().is_empty(), "the same account: nothing");
+    *h.m.master_seen.lock().unwrap() = Some(Seen { who: bob.clone(), ..Seen::default() });
+    let lines = h.layer.account_switch(&bob, None, &[]).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!((lines[0].0.as_str(), lines[0].1[0].as_str()), ("ACCOUNT_WORKER", "cl"));
+    let path = lines[0].1.iter().find_map(|f| f.strip_prefix("ref=")).unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains(&format!("https://claude.ai/code/{SID}")) && text.contains("Say PONG"), "{text}");
+    until("its pane is closed", || h.pane().is_none_or(|p| p["proc"] != "alive"));
+    let (bad, said) = h.call("worker_start", json!({"name": "cl", "cwd": h.work, "brief": "", "resume": true}));
+    assert!(bad && said.contains("another Claude account"), "{said}");
 }

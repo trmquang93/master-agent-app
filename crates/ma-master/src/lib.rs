@@ -1,4 +1,5 @@
 //! The master-side tool layer. Lane C: the worker tools (worker_start/send/read/stop/view, focus) on the ma-core Manager.
+pub mod account;
 pub mod master_agents;
 pub mod pr_seen;
 pub mod master_notes;

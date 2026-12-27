@@ -36,7 +36,7 @@ Master Agent only manages sessions. How you plan, approve and verify work stays 
 
 | Area | What it does |
 | --- | --- |
-| **Team** | the master starts, briefs, reads, messages and stops workers; workers `report` back and `ask_master`; each has its own folder and model, and runs under the master's account (`CLAUDE_CONFIG_DIR`) |
+| **Team** | the master starts, briefs, reads, messages and stops workers; workers `report` back and `ask_master`; each has its own folder and model, and runs under the master's account (`CLAUDE_CONFIG_DIR`); after a change of [account](#another-account) the master starts new workers |
 | **Events** | a worker that finishes, asks or dies wakes the master without touching the draft in its input box |
 | **Views** | [dashboard](#the-dashboard) or [grid](#or-the-grid), quick look, fullscreen, master pane on any side, tab bar in narrow windows |
 | **Terminal** | mouse, clickable links, copy mode with search, clean transcript, Shift+Enter, clipboard over SSH |
@@ -179,6 +179,7 @@ The prefix is `Ctrl-]` (change it with `--prefix` or `MASTER_AGENT_PREFIX`), the
 | `m` | phone or browser: pairing code, paired devices |
 | `u` | update: check now, restart to apply, auto-update on / off |
 | `d` | detach (attach mode) |
+| `a` | account: the saved commands with who each is signed in to; Enter opens the master again with another one (nothing is resumed, see below) |
 | `R`, then `y` | restart the app, asks first. `y`: the new binary runs in this terminal and the panes keep running (turns, unsent text, tool processes; standalone hands them to a daemon, so closing the terminal then leaves them running); `e`: restart everything, the master and workers resume their sessions |
 | `q`, then `y` | quit: ends the master and every worker (sessions stay on disk) |
 | `?` | help |
@@ -204,6 +205,10 @@ flowchart TB
 3. The MCP server (`master-agent mcp`) turns the master's tool calls into daemon requests: start a worker pane, type into it, read its screen or transcript (secrets redacted), stop it.
 4. Claude Code hooks (`master-agent hook <event>`) tell the daemon when a worker stops, asks or ends; that arrives at the master as a message starting with `[master-agent events`, which is data, never the user. The message wakes the master through a background hook, so a draft in its input box stays and a busy master reads it between two tool calls (the terminal shows `master-agent events`); if Claude Code does not confirm it, it is typed into the pane. `wake_events = false` in `ui.toml` always types it. A worker that waits at a dialog does not wait for the end of the master's turn: what it asks is added to the turn as context after the running tool call.
 5. Notes (focus, claims, open items, memory) are plain files under `.claude/session-bridge-notes` in the project, so a restart or a new master picks up where the last one stopped. The notes hold the master's rules too: every master session, also after a compaction, starts with the rules it was given (never from the conversation summary), and rotation never archives one. `notes.md` keeps a size budget: over it the master must rewrite it shorter before adding more, and a rewrite may not drop a rule without the user's agreement.
+
+### Another account
+
+A session belongs to the Claude account that started it. When the master opens on another account than the work ran on (`/login`, another saved command, `Ctrl-] a`, a restart, "Resume the last work"), nothing is resumed: the old workers are closed, the master gets one `ACCOUNT` message with a reference file for each (`<notes>/refs/`) and starts new workers for what is unfinished. On the same account everything is resumed as before. The window asks `claude auth status` and keeps only hashes of the answer; it reads no credential.
 
 ## Notifications
 
@@ -251,7 +256,7 @@ No. It writes nothing to `~/.claude`. Its own files: `~/.config/master-agent/` (
 <details>
 <summary><b>Which account do workers use?</b></summary>
 
-The one of the master's `claude` (`CLAUDE_CONFIG_DIR`), also when it is set only by an alias.
+The one of the master's `claude` (`CLAUDE_CONFIG_DIR`), also when it is set only by an alias. When the master moves to another account (`Ctrl-] a`, `/login`, another saved command), the old workers are closed, none is resumed, and the master starts new ones for what is unfinished: see [Another account](#another-account).
 
 </details>
 

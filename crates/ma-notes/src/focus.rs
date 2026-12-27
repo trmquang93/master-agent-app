@@ -973,6 +973,41 @@ impl Notes {
         Ok(out)
     }
 
+    /// The window closed this worker because its account is not the master's any more: it leaves whatever focus holds it, with its claims.
+    /// `ids`: the forms of its id. No master is needed (the new one has attached nothing yet).
+    pub fn drop_worker(&self, ids: &[&str]) -> Result<Lines> {
+        let _g = self.focus_lock()?;
+        let now = self.clock.now_iso();
+        let mut out = vec![];
+        for (fid, mut rec) in self.load_all()? {
+            let held: Vec<Value> = list(&rec, "workers").iter().filter(|w| ids.contains(&gs(w, "id"))).cloned().collect();
+            if held.is_empty() {
+                continue;
+            }
+            for w in held {
+                let id = gs(&w, "id").to_string();
+                retire(&mut rec, &now, w);
+                out.push(tl!("REMOVED", id, fid));
+            }
+            self.save_record(&rec)?;
+        }
+        Ok(out)
+    }
+
+    /// The window left the conversation of the CLI session `host` for good (another account): its focus is free to attach.
+    pub fn release_host(&self, host: &str) -> Result<Lines> {
+        let _g = self.focus_lock()?;
+        let mut out = vec![];
+        for (fid, mut rec) in self.load_all()? {
+            if session_host(&rec) == Some(host) {
+                release(&mut rec);
+                self.save_record(&rec)?;
+                out.push(tl!("RELEASED", host, fid));
+            }
+        }
+        Ok(out)
+    }
+
     /// Refresh; `TAKEN_OVER` when another session has the focus.
     pub fn heartbeat(&self, me: &Me) -> Result<Lines> {
         let _g = self.focus_lock()?;

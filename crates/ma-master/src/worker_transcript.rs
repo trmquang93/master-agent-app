@@ -158,6 +158,19 @@ fn starts_turn(r: &Value) -> bool {
     }
 }
 
+/// The words of a user record that starts a turn.
+pub fn user_text(r: &Value) -> Option<String> {
+    if !starts_turn(r) {
+        return None;
+    }
+    let text = match &r["message"]["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(bs) => bs.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => return None,
+    };
+    Some(py_strip(&text).to_string()).filter(|t| !t.is_empty())
+}
+
 /// The turn the transcript stops in the middle of: a key for its prompt (the record's uuid, else its line number). None: the last turn
 /// ended (end_turn, or Esc) or nothing was asked yet. A restart that cuts a turn leaves exactly this behind.
 pub fn cut_turn(path: Option<&Path>) -> Option<String> {

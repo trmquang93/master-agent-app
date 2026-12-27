@@ -1,4 +1,11 @@
 {
+ "owner_dialog": {
+  "busy_shown": false,
+  "dialog_shown": true,
+  "dialog_title": "This session belongs to another account",
+  "prompt_shown": false,
+  "trust_shown": false
+ },
  "busy": {
   "busy_shown": true,
   "dialog_shown": false,

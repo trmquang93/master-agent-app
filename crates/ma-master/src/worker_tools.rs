@@ -6,7 +6,7 @@ use crate::worker::{Inner, Out};
 use crate::worker_files::*;
 use crate::worker_redact::redact;
 use crate::worker_text::{clean_text, guard_text, one_line, py_strip};
-use crate::worker_transcript::{ends_on_report, last_finished_turn, new_records, render, report_lines, turn_end};
+use crate::worker_transcript::{cut_turn, ends_on_report, last_finished_turn, new_records, render, report_lines, turn_end};
 use ma_core::pane::ApiErr;
 use ma_proto::tool::CallCtx;
 use ma_proto::{code, SpawnReq};
@@ -392,7 +392,7 @@ impl Inner {
         Ok(pane.id)
     }
 
-    fn kill_pane(&self, meta: &Value) {
+    pub(crate) fn kill_pane(&self, meta: &Value) {
         if let Some(p) = meta["pane"].as_u64() {
             let _ = self.m.kill(p as u32, true, true);
         }
@@ -743,6 +743,9 @@ impl Inner {
             "read_off": 0, "wait_off": 0, "sock": self.m.cfg.sock.as_ref().map(|s| s.display().to_string()).unwrap_or_default(),
             "account": account,
         });
+        if let Some(who) = self.m.master_who() {
+            meta["who"] = who.json();
+        }
         if flag(a, "job") {
             meta["job"] = json!(true);
             if flag(a, "keep") {
@@ -793,6 +796,14 @@ impl Inner {
             Some(b) if !b.trim().is_empty() => self.brief(b)?,
             _ => String::new(),
         };
+        // the one gate of every resume (a tool, a restart, the saved work): another account's session is not gone on with
+        if self.m.master_who().is_some_and(|who| self.foreign(&meta, &who)) {
+            let path = self.worker_ref(name, &meta, if cut_turn(self.transcript(&meta).as_deref()).is_some() { "cut" } else { "done" })?;
+            return Err(BErr(format!(
+                "worker {name} ran on another Claude account: it is not resumed. Start a new worker (worker_start without resume) whose brief says to read {} first",
+                path.display()
+            )));
+        }
         if is_cloud(&meta) {
             return self.resume_cloud(ctx, o, name, d, &meta, focus, &brief, restoring);
         }
@@ -907,7 +918,7 @@ impl Inner {
         }
     }
 
-    fn nudge(&self) {
+    pub(crate) fn nudge(&self) {
         if let Some(n) = &self.nudge {
             n();
         }

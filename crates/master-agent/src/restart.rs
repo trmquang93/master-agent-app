@@ -2,6 +2,7 @@
 //! manifest, and runs the same binary again in the same process (exec: pid and terminal stay). The new start resumes the master's claude
 //! session (--resume), runs the home screen's saved command again, and resumes the workers the old window took along. See docs/restart.
 use anyhow::Result;
+use ma_core::account::Who;
 use ma_core::Manager;
 use ma_master::{EventsLayer, WorkerLayer, WorkerSnap};
 use serde_json::{json, Value};
@@ -44,6 +45,9 @@ pub struct Manifest {
     pub sid: Option<String>,
     /// the command line the home screen chose (home mode only)
     pub line: Option<String>,
+    /// the account the master's session ran on (hashes), and its transcript
+    pub who: Option<Who>,
+    pub transcript: Option<String>,
     /// the master was in the middle of a turn
     pub master_cut: bool,
     /// the master's input box held text (lost)
@@ -115,7 +119,7 @@ pub fn manifest_value(m: &Manifest) -> Value {
         json!({"name": w.name, "cwd": w.cwd, "sid": w.sid, "pane": w.pane, "state": w.state, "busy": w.cut.is_some(), "cut": w.cut,
                "dialog": w.dialog, "held": w.held, "draft": w.draft, "account": w.account, "claim": w.claim, "backend": w.backend, "focus": w.focus})
     };
-    json!({"v": 1, "at": m.at, "master": {"sid": m.sid, "line": m.line, "busy": m.master_cut, "draft": m.master_draft},
+    json!({"v": 1, "at": m.at, "master": {"sid": m.sid, "line": m.line, "busy": m.master_cut, "draft": m.master_draft, "who": m.who.as_ref().map(Who::json), "transcript": m.transcript},
            "folder": m.folder, "owner": m.owner.as_ref().map(|o| json!({"pid": o.pid, "sock": o.sock})),
            "workers": m.workers.iter().map(w).collect::<Vec<_>>()})
 }
@@ -179,7 +183,7 @@ pub fn parse_manifest(text: &str, now: u64, ttl: Option<u64>) -> Option<Manifest
         workers.sort_by_key(|w| w.pane);
     }
     let owner = v["owner"]["pid"].as_u64().map(|pid| Owner { pid: pid as u32, sock: v["owner"]["sock"].as_str().unwrap_or("").to_string() });
-    Some(Manifest { at, sid: s(&v["master"]["sid"]), line: s(&v["master"]["line"]), master_cut: b(&v["master"]["busy"]), master_draft: b(&v["master"]["draft"]), workers, folder: s(&v["folder"]), owner })
+    Some(Manifest { at, sid: s(&v["master"]["sid"]), line: s(&v["master"]["line"]), who: Who::from_json(&v["master"]["who"]), transcript: s(&v["master"]["transcript"]), master_cut: b(&v["master"]["busy"]), master_draft: b(&v["master"]["draft"]), workers, folder: s(&v["folder"]), owner })
 }
 
 /// The manifest `--restore [path]` names: the path itself, else the newest restart-<pid>.json of the socket folder.
@@ -336,7 +340,16 @@ pub fn snapshot(m: &Manager, workers: Vec<WorkerSnap>, shim: Option<&Path>) -> M
     let running = if shim.is_some() { line.is_some() } else { st["proc"] == "alive" };
     let sid = st["session_id"].as_str().filter(|s| !s.is_empty() && running).map(String::from);
     let cut = sid.is_some() && st["ui"] == "busy" && ma_master::worker_transcript::cut_turn(st["transcript"].as_str().map(Path::new)).is_some();
-    Manifest { at: now(), master_cut: cut, master_draft: sid.is_some() && st["draft"] == json!(true), line: line.filter(|_| sid.is_some()), sid, workers, ..Default::default() }
+    let mut mf = Manifest { at: now(), master_cut: cut, master_draft: sid.is_some() && st["draft"] == json!(true), line: line.filter(|_| sid.is_some()), sid, workers, ..Default::default() };
+    stamp(m, &mut mf);
+    mf
+}
+
+/// Which account `mf.sid` ran on, as its hooks said it.
+pub fn stamp(m: &Manager, mf: &mut Manifest) {
+    let seen = m.master_seen.lock().unwrap().clone().filter(|s| mf.sid.as_deref() == Some(s.sid.as_str()));
+    mf.who = seen.as_ref().map(|s| s.who.clone());
+    mf.transcript = seen.map(|s| s.transcript).filter(|t| !t.is_empty());
 }
 
 /// The master pane's command for this start. Home mode (no `-- <cmd>`): the saved line goes to the pane's prompt script in ENV_RESUME_LINE
@@ -344,8 +357,9 @@ pub fn snapshot(m: &Manager, workers: Vec<WorkerSnap>, shim: Option<&Path>) -> M
 pub fn master_argv(claude: &[String], mf: Option<&Manifest>) -> Vec<String> {
     let Some(mf) = mf else { return claude.to_vec() };
     if claude.is_empty() {
-        if let (Some(line), Some(sid)) = (&mf.line, &mf.sid) {
-            std::env::set_var(ENV_RESUME_LINE, format!("{line} --resume {sid}"));
+        // (a line without a session: the gate took it out, another account: the command runs afresh)
+        if let Some(line) = &mf.line {
+            std::env::set_var(ENV_RESUME_LINE, mf.sid.as_ref().map_or_else(|| line.clone(), |sid| format!("{line} --resume {sid}")));
         }
         return vec![];
     }
@@ -389,7 +403,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let p = dir.join("restart-1.json");
         let snap = WorkerSnap { name: "ana".into(), cwd: "/w/a".into(), sid: "W1".into(), pane: 2, state: "alive".into(), cut: Some("u-9".into()), dialog: None, held: true, draft: false, account: Some("/a/.claude-sub".into()), claim: vec!["src/a".into()], backend: "tui".into(), focus: "f1".into() };
-        let m = Manifest { at: 1000, sid: Some("S".into()), line: Some("claude --model x".into()), master_cut: true, master_draft: false, workers: vec![snap], folder: Some("/p".into()), owner: Some(Owner { pid: 7, sock: "/s.sock".into() }) };
+        let m = Manifest { at: 1000, who: Some(Who::new("o", "a@x.io")), transcript: Some("/t.jsonl".into()), sid: Some("S".into()), line: Some("claude --model x".into()), master_cut: true, master_draft: false, workers: vec![snap], folder: Some("/p".into()), owner: Some(Owner { pid: 7, sock: "/s.sock".into() }) };
         write_manifest(&p, &m).unwrap();
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);

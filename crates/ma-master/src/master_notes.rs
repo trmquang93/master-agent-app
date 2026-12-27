@@ -181,6 +181,18 @@ impl WorkerNotes for NotesAdapter {
         n.rules_for(focus.as_deref()).unwrap_or_default()
     }
 
+    fn drop_worker(&self, ids: &[&str]) {
+        if let Some(n) = self.notes_existing() {
+            let _ = n.drop_worker(ids);
+        }
+    }
+
+    fn release_master(&self, sid: &str) {
+        if let Some(n) = self.notes_existing() {
+            let _ = n.release_host(&format!("cli_{sid}"));
+        }
+    }
+
     fn append_inbox(&self, focus: &str, record: &Value) {
         let Ok(n) = self.notes() else { return };
         if !ma_notes::focus::valid_focus_id(focus) {
