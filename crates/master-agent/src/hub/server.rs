@@ -1907,7 +1907,7 @@ fn session(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream
 }
 
 /// The fields of a request that a window gets: nothing else of what the device wrote.
-const FORWARDED: [&str; 20] = ["pane", "after", "before", "lines", "text", "images", "queue", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "full", "refresh", "name", "running", "cancel"];
+const FORWARDED: [&str; 21] = ["pane", "after", "before", "lines", "text", "images", "queue", "discard", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "full", "refresh", "name", "running", "cancel"];
 
 fn reply(ws: &mut Ws, rid: &Value, mut a: Value) -> bool {
     a["ev"] = "reply".into();

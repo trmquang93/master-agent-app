@@ -746,7 +746,7 @@ impl Manager {
         if buffered {
             pane.st.lock().unwrap().hold = None;
         }
-        let r = json!({"delivered": true, "ack": ack});
+        let r = delivered(&pane, ack);
         if let Some(g) = guard.as_deref_mut() {
             *g = Some(r.clone());
         }
@@ -756,12 +756,24 @@ impl Manager {
     /// A person's message from another device: a working pane takes it at once (claude reads it at its next step), an idle one even
     /// around whatever its input box holds (see [`Pane::send_around_draft`]).
     pub fn send_around_draft(&self, id: u32, text: &str) -> Result<Value, ApiErr> {
+        let pane = self.open_for_sends(id)?;
+        let ack = pane.send_around_draft(text, true)?;
+        Ok(delivered(&pane, ack))
+    }
+
+    /// The same for a sender who was told that the typed text cannot be kept and chose to lose it (see [`Pane::send_discarding`]).
+    pub fn send_discarding(&self, id: u32, text: &str, queue: bool, token: &str) -> Result<Value, ApiErr> {
+        let pane = self.open_for_sends(id)?;
+        let ack = pane.send_discarding(text, queue, token)?;
+        Ok(delivered(&pane, ack))
+    }
+
+    fn open_for_sends(&self, id: u32) -> Result<Arc<Pane>, ApiErr> {
         let pane = self.pane(id)?;
         if self.draining.load(Ordering::SeqCst) {
             return Err(ApiErr::new(code::BUSY, "the window is restarting after the current turns: nothing new is sent"));
         }
-        let ack = pane.send_around_draft(text, true)?;
-        Ok(json!({"delivered": true, "ack": ack}))
+        Ok(pane)
     }
 
     /// Change the model and effort of one pane's session, for that session only (see [`Pane::switch_model`]). `row`: the model's name in
@@ -808,4 +820,13 @@ impl Manager {
         }
         s.to_string()
     }
+}
+
+/// The answer to a send that went through; `note`: what its sender should know besides.
+fn delivered(pane: &Pane, ack: &str) -> Value {
+    let mut r = json!({"delivered": true, "ack": ack});
+    if let Some(n) = pane.take_note() {
+        r["note"] = n.into();
+    }
+    r
 }

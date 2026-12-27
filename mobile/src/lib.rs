@@ -152,6 +152,9 @@ pub enum Action {
     /// A plain key at a question whose choices could not be read, or in the key row, with the question on screen when it was drawn.
     Key(String, Option<String>),
     Send,
+    /// After the warning that the Mac cannot keep what is typed there: send all the same, and the Mac deletes it. The token names the
+    /// state of the Mac's box that was warned about.
+    DiscardAndSend(Key, String),
     /// The "/" key: the list of commands over the message box.
     Commands,
     /// The "+" button: what can be added to a message.
@@ -335,7 +338,7 @@ struct SecretAsk {
 enum Deed {
     Answer { key: Key, ask: String, choice: usize },
     Keys { key: Key, ask: Option<String>, keys: Vec<String> },
-    Send { key: Key, text: String, images: Vec<String>, queue: bool },
+    Send { key: Key, text: String, images: Vec<String>, queue: bool, discard: Option<String> },
 }
 
 /// How long after the return to the app its check still covers the session opened next.
@@ -860,6 +863,7 @@ impl App for Phone {
             A::Forget(m) => format!("forget:{m}"),
             A::ViewOnly(m) => format!("view-only:{m}"),
             A::Confirm => "confirm".into(),
+            A::DiscardAndSend(k, t) => format!("discard-send:{t}@{}/{}/{}", k.mac, k.master, k.pane),
             A::Toggle(s) => format!("toggle:{s:?}").to_lowercase(),
             A::Look => "look".into(),
             A::OpenPaired(m) => format!("open-paired:{m}"),
@@ -951,6 +955,10 @@ impl App for Phone {
             "forget" => A::Forget(arg_s()),
             "view-only" => A::ViewOnly(arg_s()),
             "confirm" => A::Confirm,
+            "discard-send" => {
+                let (token, key) = arg.split_once('@')?;
+                A::DiscardAndSend(Key::parse(key)?, token.into())
+            }
             "toggle" => A::Toggle(match arg {
                 "faceid" => Switch::FaceId,
                 "notify" => Switch::Notify,
@@ -1515,7 +1523,12 @@ impl Phone {
                 let Some(key) = self.open_chat().cloned() else { return };
                 self.deed(Deed::Keys { key, ask, keys: vec![k] }, cx);
             }
-            Action::Send => self.send(cx),
+            Action::Send => self.send(None, cx),
+            Action::DiscardAndSend(key, token) => {
+                if self.composer_key().as_ref() == Some(&key) {
+                    self.send(Some(token), cx);
+                }
+            }
             Action::Recall(rid) => {
                 self.unsend(rid);
             }
@@ -1683,6 +1696,7 @@ impl Phone {
                 if let Some(Sheet::Confirm { action, .. }) = self.sheet.take() {
                     match action {
                         Action::Forget(mac) => self.forget(&mac, cx),
+                        a @ Action::DiscardAndSend(..) => self.act(a, cx),
                         Action::ViewOnly(mac) => {
                             self.request(&mac, json!({"op": "view_only"}), Pending::Other, cx);
                             if let Some(m) = self.mac_mut(&mac) {
@@ -1807,14 +1821,15 @@ impl Phone {
         self.fetch_chat(key, cx);
     }
 
-    fn send(&mut self, cx: &mut Cx) {
+    /// `discard`: see [`Action::DiscardAndSend`].
+    fn send(&mut self, discard: Option<String>, cx: &mut Cx) {
         let Some(key) = self.composer_key() else { return };
         let text = self.drafts.get(&key).map(|d| d.trim().to_string()).unwrap_or_default();
         if text.is_empty() && self.photos.is_empty() {
             return;
         }
         let queue = self.pane(&key).is_some_and(|(_, _, p)| p.busy());
-        self.deed(Deed::Send { key, text, images: self.photos.clone(), queue }, cx);
+        self.deed(Deed::Send { key, text, images: self.photos.clone(), queue, discard }, cx);
     }
 
     // ---- unlocking a Mac ------------------------------------------------------------------------------------------------------------
@@ -2118,9 +2133,12 @@ impl Phone {
                 }
                 self.request(&id, req, Pending::Keys, cx);
             }
-            Deed::Send { key, text, images, queue } => {
+            Deed::Send { key, text, images, queue, discard } => {
                 let id = key.mac.clone();
-                let req = json!({"op": "send", "master": key.master, "pane": key.pane, "text": text, "images": images, "queue": queue});
+                let mut req = json!({"op": "send", "master": key.master, "pane": key.pane, "text": text, "images": images, "queue": queue});
+                if let Some(token) = discard {
+                    req["discard"] = token.into();
+                }
                 let after = self.chats.get(&key).and_then(|c| c.items.last()).map(|e| (e.o, e.i));
                 self.outbox.push(outbox::Outgoing { key: key.clone(), text, images, rid: self.next_rid, after, state: outbox::Sent::Sending, settled: false });
                 // it is in the chat from here on: a second tap finds an empty box
@@ -3076,14 +3094,31 @@ impl Phone {
                     if let Some(c) = self.chats.get_mut(&key) {
                         c.loading = false;
                     }
+                    // (something the Mac has to say besides: where it kept text it could not put back)
+                    let note = msg["result"]["note"].as_str();
                     if self.open_chat() == Some(&key) {
                         self.fetch_chat(key, cx);
+                        if let Some(note) = note {
+                            self.say(note, cx);
+                        }
                     } else {
-                        self.say("Sent.", cx);
+                        self.say(note.unwrap_or("Sent."), cx);
                     }
                 } else if self.unsend(rid) {
-                    let text = refusal(code, &msg);
-                    self.say(&text, cx);
+                    // the Mac cannot keep what is typed there: the person decides, on the chat they sent from
+                    let token = msg["discard"].as_str().filter(|_| code == "draft" && self.composer_key().as_ref() == Some(&key));
+                    if let Some(token) = token {
+                        cx.dismiss_keyboard();
+                        self.sheet = Some(Sheet::Confirm {
+                            title: "Delete the text on the Mac?".into(),
+                            body: format!("{} Sending deletes what is typed there. It cannot be brought back.", msg["error"].as_str().unwrap_or("")),
+                            button: "Delete it and send".into(),
+                            action: Action::DiscardAndSend(key, token.to_string()),
+                        });
+                    } else {
+                        let text = refusal(code, &msg);
+                        self.say(&text, cx);
+                    }
                 }
             }
             Pending::Answer(key) => {

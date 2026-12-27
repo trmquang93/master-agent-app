@@ -247,17 +247,21 @@
     gone: 'That window is gone.', not_submitted: 'Typed on the Mac, but the turn did not start.', image: 'That picture could not be sent.', empty: 'Nothing to send.',
   })[code] || error || 'The Mac refused.';
 
-  async function send(win, pane) {
+  // discard: the Mac's token for typed text it cannot keep, sent back once the person has agreed to lose it
+  async function send(win, pane, discard) {
     const key = chatKey(win, pane), w = S.masters.get(win), p = paneOf(w, pane), text = (S.drafts.get(key) || '').trim();
     if (!p || S.sending || (!text && !S.photos.length) || blocked(p)) return;
     S.sending = true; render();
-    const r = await request({ op: 'send', master: win, pane, text, images: S.photos.map((x) => x.data), queue: busy(p) }, true);
+    const r = await request({ op: 'send', master: win, pane, text, images: S.photos.map((x) => x.data), queue: busy(p), ...(discard ? { discard } : {}) }, true);
     S.sending = false;
     if (r.ok) {
       S.drafts.delete(key); S.photos = []; S.follow.set('chat:' + key, true);
       const at = shownChat();
-      if (!at || chatKey(at.win, at.pane) !== key) toast('Sent.');
+      if (r.result && r.result.note) toast(r.result.note);
+      else if (!at || chatKey(at.win, at.pane) !== key) toast('Sent.');
       fetchChat();
+    } else if (r.code === 'draft' && r.discard) {
+      S.confirm = { title: 'Delete the text on the Mac?', text: r.error + ' Sending deletes what is typed there. It cannot be brought back.', yes: 'Delete it and send', go: () => send(win, pane, r.discard) };
     } else if (r.code !== 'offline') toast(refusal(r.code, r.error));
     render();
   }

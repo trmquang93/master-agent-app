@@ -119,7 +119,7 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
             if pane.state()["proc"] == "alive" && !pane.input_box() && !pane.is_switching() {
                 return no("dialog", "the pane shows no input box: look at it on the Mac");
             }
-            let mut r = remote::conn::send_with_images(m, images, pane.id, text, &pictures);
+            let mut r = remote::conn::send_with_images(m, images, pane.id, text, &pictures, req["discard"].as_str());
             if let Value::Object(o) = &mut r {
                 o.remove("ev");
                 o.remove("pane");

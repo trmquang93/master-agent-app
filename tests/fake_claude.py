@@ -468,12 +468,15 @@ def draw():
     n = len(shown)
     top = rows - (n + 5)
     busy = time.time() < state["busy_until"]
-    if busy:
-        put(top - 1, "✶ Working… (3s · esc to interrupt)")
+    if busy:  # (a row of its own above the notes' one, as the real claude)
+        put(top - 2, "✶ Working… (3s · esc to interrupt)")
     elif state["note"]:
         put(top - 1, state["note"], "\x1b[2m")
     if stash:
         put(top - 1, "draft stashed".rjust(cols - 2))
+    hides = os.environ.get("FAKE_MENU")  # "stays": no space closes it
+    if hides and draft.startswith(b"/") and (hides == "stays" or not draft.endswith(b" ")):  # a menu takes the line of the notes
+        put(top - 1, "  ❯ /model      Switch model", "")
     put(top, "─" * cols)
     for i, l in enumerate(shown):
         if i == 0 and not draft:
@@ -613,9 +616,11 @@ def on_bytes(data, final=False):
             state["pasting"], pending = True, pending[6:]
         elif pending.startswith(b"\x1b[201~"):
             state["pasting"], pending = False, pending[6:]
-        elif not final and any(m.startswith(pending) for m in (b"\x1b[200~", b"\x1b[201~", b"\x1b[B", b"\x1b[A", b"\x1b[C", b"\x1b[D")) and len(pending) < 6:
+        elif not final and any(m.startswith(pending) for m in (b"\x1b[200~", b"\x1b[201~", b"\x1b[B", b"\x1b[A", b"\x1b[C", b"\x1b[D", b"\x1b[3~")) and len(pending) < 6:
             state["pending_in"] = pending
             break
+        elif pending.startswith(b"\x1b[3~") and not state.get("pasting"):  # Delete, with the cursor at the end: nothing to delete
+            pending = pending[4:]
         elif pending.startswith(b"\x1b\r") and not state.get("pasting") and state["mode"] != "trust":  # Shift/Alt+Enter: a newline in the draft
             draft += b"\r"
             pending = pending[2:]
@@ -691,6 +696,9 @@ def on_bytes(data, final=False):
                 if not os.environ.get("FAKE_NO_STASH"):
                     time.sleep(float(os.environ.get("FAKE_STASH_S", "0")))  # a claude slow to redraw
                     draft, stash = stash if not draft else b"", draft or b""
+            elif ch == b"\x7f" and not pasting:
+                if not os.environ.get("FAKE_NO_DELETE"):
+                    draft = draft.decode("utf-8", "replace")[:-1].encode()
             elif ch == b"\x15" and not pasting:
                 draft = b""
             elif pasting and ch == b"\r":

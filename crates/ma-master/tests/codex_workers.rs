@@ -96,21 +96,165 @@ fn more_than_the_users_default_needs_their_words_and_the_default_is_theirs_to_se
     assert!(h.refused("worker_start", json!({"name": "db", "cwd": h.repo, "brief": "b", "agent": "codex"})).contains("codex_permissions"));
 }
 
-/// Codex has no prompt stash: a phone message to a worker whose box holds typed text is refused with the reason (`draft`), and the
-/// text is left as it is.
-#[test]
-fn a_message_from_the_phone_never_joins_the_text_in_a_codex_box() {
-    let h = harness(&[]);
+/// A worker whose box holds `draft`, typed at the Mac.
+fn drafted(env: &[(&str, &str)], draft: &str) -> (H, u32) {
+    let h = harness(env);
     start(&h, "api", "b", json!({}));
     h.settle("api");
     let id = h.pane("api");
-    h.m.pane(id).unwrap().user_input(b"half a thou");
+    typed_at_the_mac(&h, id, draft);
     h.until("the draft is seen", || h.state("api")["draft"] == true);
+    (h, id)
+}
+
+fn typed_at_the_mac(h: &H, id: u32, text: &str) {
+    h.m.pane(id).unwrap().user_input(format!("\x1b[200~{}\x1b[201~", text.replace('\n', "\r")).as_bytes());
+}
+
+/// The turn is over (with text in the box again, [`H::settle`] would wait for ever).
+fn over(h: &H) {
+    h.until("the turn is over", || {
+        let s = h.state("api");
+        s["ui"] == "idle" && s["since_ms"].as_u64().unwrap_or(0) > 600
+    });
+}
+
+/// The person's own Enter: what the box held is what the agent gets.
+fn submits(h: &H, id: u32, draft: &str) {
+    let n = h.typed().len();
+    h.m.pane(id).unwrap().user_input(b"\r");
+    h.until("the person's own submit", || h.typed().len() > n);
+    assert_eq!(h.typed().last().map(String::as_str), Some(draft));
+}
+
+fn saved_drafts(h: &H) -> Vec<String> {
+    let dir = h.root().join(".config/master-agent/state/drafts");
+    std::fs::read_dir(dir).into_iter().flatten().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).collect()
+}
+
+const DRAFT: &str = "  dòng một: tiếng Việt 🚀\n\nthụt vào 'nháy' \"kép\" $HOME  \n";
+
+/// Codex has no prompt stash: the window takes the typed text out, sends, and types it back. The message goes alone, and the text is in
+/// the box as it was, spaces and blank lines at both ends included.
+#[test]
+fn a_message_from_the_phone_goes_around_the_text_in_a_codex_box() {
+    let (h, id) = drafted(&[], DRAFT);
+    let before = h.typed().len();
+    h.m.send_around_draft(id, "from the phone").unwrap();
+    h.until("sent", || h.typed().len() > before);
+    assert_eq!(h.typed()[before..], ["from the phone"]);
+    over(&h);
+    assert_eq!(h.state("api")["draft"], true);
+    assert!(saved_drafts(&h).is_empty(), "no copy stays once it is seen back");
+    // twice in a row, the second while it works
+    h.m.send_around_draft(id, "one").unwrap();
+    h.m.send_around_draft(id, "two").unwrap();
+    h.until("both", || h.typed().len() == before + 3);
+    over(&h);
+    submits(&h, id, DRAFT);
+}
+
+#[test]
+fn worker_send_goes_around_a_codex_draft_too() {
+    let (h, id) = drafted(&[], "half a thought");
+    assert!(h.ok("worker_send", json!({"name": "api", "text": "from the master"})).contains(&"SENT\tapi".to_string()));
+    h.until("sent", || h.typed().last().is_some_and(|t| t == "from the master"));
+    over(&h);
+    submits(&h, id, "half a thought");
+}
+
+/// Text that cannot be typed back (here a folded paste): refused as it stands, and deleted only when the sender, warned, says so, with the
+/// token of the box it was warned about.
+#[test]
+fn a_codex_draft_that_cannot_be_kept_is_deleted_only_on_the_senders_word() {
+    let (h, id) = drafted(&[], &"x".repeat(1200));
     let before = h.typed();
-    assert_eq!(h.m.send_around_draft(id, "from the phone").unwrap_err().code, "draft");
+    let e = h.m.send_around_draft(id, "from the phone").unwrap_err();
+    assert_eq!((e.code, e.msg.contains("folded paste")), ("draft", true), "{}", e.msg);
+    let token = e.discard.expect("a choice is offered");
     assert_eq!(h.typed(), before);
-    h.m.pane(id).unwrap().user_input(b"ght\r");
-    h.until("the person's own submit", || h.typed().last().is_some_and(|t| t == "half a thought"));
+
+    // the box changed since the warning
+    h.m.pane(id).unwrap().user_input(b"y");
+    let e = h.m.send_discarding(id, "from the phone", true, &token).unwrap_err();
+    assert_eq!((e.code, e.msg.contains("changed since")), ("draft", true), "{}", e.msg);
+    assert_eq!((h.typed(), h.state("api")["draft"] == true), (before.clone(), true), "a stale confirm deletes nothing");
+
+    h.m.send_discarding(id, "from the phone", true, &e.discard.unwrap()).unwrap();
+    h.until("sent", || h.typed().len() > before.len());
+    assert_eq!(h.typed()[before.len()..], ["from the phone"], "the message alone");
+    h.settle("api");
+    assert_eq!(h.state("api")["draft"], false, "the text is gone");
+}
+
+#[test]
+fn the_master_deletes_a_draft_only_with_the_users_words() {
+    let (h, _) = drafted(&[("FAKE_NO_EDITOR", "1")], "half a thought");
+    let before = h.typed();
+    let why = h.refused("worker_send", json!({"name": "api", "text": "go"}));
+    assert!(why.contains("a menu or a popup") && why.contains("discard_draft=") && why.contains("Ask the user"), "{why}");
+    let token = why.split("discard_draft=").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+    assert!(h.refused("worker_send", json!({"name": "api", "text": "go", "discard_draft": token})).contains("discard_draft needs user_quote"));
+    assert!(h.refused("worker_send", json!({"name": "api", "text": "go", "discard_draft": "0000", "user_quote": "GO"})).contains("changed since"));
+    assert_eq!(h.typed(), before);
+    assert!(h.ok("worker_send", json!({"name": "api", "text": "go", "discard_draft": token, "user_quote": "GO: delete it"})).contains(&"SENT\tapi".to_string()));
+    h.until("sent", || h.typed().len() > before.len());
+    assert_eq!(h.typed()[before.len()..], ["go"]);
+}
+
+/// The agent asks something right after the message: the box is gone, so the text cannot go back. It is on disk and the sender is told.
+#[test]
+fn a_draft_that_cannot_go_back_is_kept_on_disk_and_said() {
+    let (h, id) = drafted_approve();
+    let r = h.m.send_around_draft(id, "run it").unwrap();
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("could not be put back") && n.contains("/drafts/")), "{r}");
+    assert_eq!(saved_drafts(&h), ["half a thought"]);
+}
+
+/// (the first turn of this one is answered before the draft is typed)
+fn drafted_approve() -> (H, u32) {
+    let h = harness(&[("FAKE_MODE", "approve")]);
+    start(&h, "api", "b", json!({}));
+    let id = h.pane("api");
+    h.until("asking", || asking(&h));
+    h.m.pane(id).unwrap().user_input(b"y");
+    h.settle("api");
+    typed_at_the_mac(&h, id, "half a thought");
+    h.until("the draft is seen", || h.state("api")["draft"] == true);
+    (h, id)
+}
+
+/// The Enter is not taken: the message must not stay where the person's text was.
+#[test]
+fn a_message_that_is_not_submitted_gives_the_box_back() {
+    let (h, id) = drafted(&[], "half a thought");
+    let pane = h.m.pane(id).unwrap();
+    let env = pane.env();
+    let mut deaf = env.clone();
+    deaf.insert("FAKE_DEAF_ENTER".into(), "1".into());
+    let argv = pane.info()["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    h.m.respawn(id, argv, Some(deaf), None).unwrap();
+    h.until("its box", || h.state("api")["ui"] == "idle" && h.m.pane(id).unwrap().input_box());
+    typed_at_the_mac(&h, id, "half a thought");
+    h.until("the draft is seen", || h.state("api")["draft"] == true);
+    let e = h.m.send_around_draft(id, "from the phone").unwrap_err();
+    assert_eq!((e.code, e.msg.contains("nothing was sent")), ("busy", true), "{}", e.msg);
+    let shown = h.m.pane(id).unwrap().screen_text(40, false).join("\n");
+    assert!(shown.contains("half a thought") && !shown.contains("from the phone"), "{shown}");
+}
+
+/// The window takes Codex's editor for itself only when it asked: the person's Ctrl+G still runs their own.
+#[test]
+fn the_persons_own_ctrl_g_runs_their_editor() {
+    let marks = tempfile::tempdir().unwrap();
+    let editor = marks.path().join("my editor.sh");
+    let seen = marks.path().join("seen");
+    std::fs::write(&editor, format!("#!/bin/sh\ncp \"$1\" '{}'\n", seen.display())).unwrap();
+    std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let mine = format!("'{}'", editor.display());
+    let (h, id) = drafted(&[("EDITOR", &mine)], "half a thought");
+    h.m.pane(id).unwrap().user_input(b"\x07");
+    h.until("their editor ran", || std::fs::read_to_string(&seen).is_ok_and(|t| t == "half a thought"));
 }
 
 /// Claude accounts are Claude's: a switch leaves a Codex worker running, and a resume never changes a worker's agent.

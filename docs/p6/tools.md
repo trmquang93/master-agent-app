@@ -69,7 +69,7 @@ Callable by: master.
 
 ## worker_send
 
-Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft. Only for the worker's own task: new work is a new worker_start, never a send to an old worker.
+Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft (a Codex draft is set aside and typed back; one that cannot be is refused with the reason). Only for the worker's own task: new work is a new worker_start, never a send to an old worker.
 
 Callable by: master.
 
@@ -78,11 +78,12 @@ Callable by: master.
 | `any_focus` | boolean | no | another focus's worker (needs user_quote) |
 | `ask` | string | no | force into a dialog: the ASK id of the question as worker_read showed it |
 | `buffered` | boolean | no | type the brief held for a trust dialog instead of text |
+| `discard_draft` | string | no | the token of a refusal over typed text that cannot be kept: deletes that text and sends (needs user_quote) |
 | `force` | boolean | no | send into a dialog or a held screen (needs user_quote, and `ask` for a dialog) |
 | `name` | string | yes | worker name |
 | `queue` | boolean | no | send even when busy: it is read after the current turn |
 | `text` | string | yes | the message |
-| `user_quote` | string | no | the user's own words that allow force or any_focus |
+| `user_quote` | string | no | the user's own words that allow force, any_focus or discard_draft |
 
 ## worker_keys
 

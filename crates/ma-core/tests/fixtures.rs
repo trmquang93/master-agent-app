@@ -277,6 +277,32 @@ fn a_stash_is_seen_by_its_note_above_the_box() {
     assert!(!detect::stash_shown(&input_box("", "typed")));
 }
 
+/// A message sent to a box that only looks empty would be typed after the text in it and submitted with it.
+#[test]
+fn a_draft_that_starts_with_blank_lines_is_a_draft() {
+    let mut s = Vt100Screen::new(20, 100, 0);
+    let rule = "─".repeat(100);
+    s.process(format!("\x1b[2J\x1b[H⏺ done\r\n{rule}\r\n❯ \r\n\r\n  after two blank lines\r\n{rule}\r\n  ⏵⏵ bypass").as_bytes());
+    assert!(detect::draft_shown(&s));
+}
+
+/// The layouts of 2.1.358: a menu ends right above the box's rule, a note is set against the right edge there.
+#[test]
+fn a_menu_that_hides_the_note_of_a_stash_is_told_from_a_note() {
+    let shown = |above: &str, inside: &str| {
+        let mut s = Vt100Screen::new(20, 90, 0);
+        let rule = "─".repeat(90);
+        s.process(format!("\x1b[2J\x1b[H⏺ done\r\n{above}\r\n{rule}\r\n❯ {inside}\r\n{rule}\r\n  ⏵⏵ auto mode on").as_bytes());
+        detect::menu_over_note(&s)
+    };
+    assert!(shown("    sonnet   Sonnet 5.6 · Most efficient for simpler tasks", "/model son"));
+    assert!(shown("                                variables", "/mod"), "a wrapped description");
+    assert!(shown("    * Plan (agent)                Software architect agent for designing implementation…", "look at @"));
+    assert!(!shown(&format!("{:>88}", "◐ medium · /effort"), "/model son"), "a note");
+    assert!(!shown("", "look at @x"));
+    assert!(!shown("✻ Cooking…", "half a thought"), "nothing typed opens a menu");
+}
+
 #[test]
 fn a_box_in_shell_mode_is_never_free_for_a_message() {
     let shell = |inside: &str, note: &str| {
@@ -287,6 +313,7 @@ fn a_box_in_shell_mode_is_never_free_for_a_message() {
     };
     assert!(detect::draft_shown(&shell(" echo half", "")), "a message typed there would run as a command");
     assert!(detect::draft_shown(&shell("", "")), "empty too");
+    assert!(detect::rules(ma_proto::AgentKind::Claude).input_box(&shell(" echo half", "").rows()), "it is a box, not a dialog");
     assert!(detect::stash_shown(&shell(" echo half", "draft stashed")));
     // a shell line in the history, above a free box
     let mut s = input_box("", "");

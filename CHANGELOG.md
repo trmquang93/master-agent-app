@@ -4,8 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Codex: a message from the phone, the browser or the master now goes through with text typed and not sent in its box. The window takes the text out, sends, and types it back (several lines, any language, long and wrapped). Codex sessions started before this update need a restart.
+- Where typed text cannot be kept (a folded paste, an image or a mention, a menu or popup open, a text already stashed), the phone app and the browser say why and offer **Delete it and send**; nothing is deleted without that yes, and a box that changed since asks again. The master does the same with `discard_draft` and the user's words. Needs a window restart, a hub restart and an app update; an older app keeps the refusal.
+
 ### Fixed
 - Phone app: for an account with no 5-hour limit (Ultra) the usage ring and the master's card showed "–". They now show the weekly figure over all models, marked `wk` / `week`, and the Usage sheet says there is no 5-hour limit. Needs an app update only.
+- Claude Code: a message from the phone over a slash command or an @ mention with its menu open could overwrite a text stashed with Ctrl+S, as the menu hides the note that tells of it. The window now looks under the menu first, and refuses where it cannot.
+- A typed text that starts with blank lines is no longer taken for an empty box (the message was added to it and sent with it).
 
 ## [0.14.1] - 2026-12-27
 

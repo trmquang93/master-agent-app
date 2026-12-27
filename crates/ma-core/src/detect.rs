@@ -244,7 +244,7 @@ impl Screens for Claude {
         (a.body, a.whole)
     }
     fn input_box(&self, rows: &[String]) -> bool {
-        input_box_shown(rows)
+        box_rows(rows).is_some()
     }
     fn box_text(&self, rows: &[String]) -> String {
         box_text(rows)
@@ -254,10 +254,7 @@ impl Screens for Claude {
             return true;
         }
         let Some(prompt_row) = prompt_row(rows) else { return false };
-        for r in prompt_row..rows.len() {
-            if r > prompt_row && matches!(rows[r].trim_start().chars().next(), Some('─') | Some('╌') | None) {
-                break;
-            }
+        for r in box_rows(rows).into_iter().flatten() {
             let mut seen_marker = r > prompt_row;
             let mut c = 0;
             while let Some((t, dim)) = cell(r, c) {
@@ -641,6 +638,15 @@ fn shell_row(rows: &[String]) -> Option<usize> {
     prompt_row(rows).is_none_or(|p| p < r).then_some(r)
 }
 
+/// The rows of the input box, shell mode included: from the marker to the rule under it. A blank line of a draft does not end it;
+/// only where no rule follows (part of a screen) does the first blank line.
+pub fn box_rows(rows: &[String]) -> Option<std::ops::Range<usize>> {
+    let from = shell_row(rows).or_else(|| prompt_row(rows))?;
+    let below = |f: fn(&str) -> bool| (from + 1..rows.len()).find(|&r| f(&rows[r]));
+    let end = below(|r| r.starts_with(['─', '╌'])).or_else(|| below(|r| r.trim().is_empty()));
+    Some(from..end.unwrap_or(rows.len()))
+}
+
 /// What the first line of the input box holds, without the marker.
 pub fn box_line(rows: &[String]) -> Option<&str> {
     prompt_row(rows).and_then(|p| rows[p].trim_start().strip_prefix(PROMPT)).map(str::trim)
@@ -664,6 +670,18 @@ pub fn stash_shown(s: &dyn Screen) -> bool {
     let rows = s.rows();
     let Some(r) = shell_row(&rows).or_else(|| prompt_row(&rows)).and_then(|p| p.checked_sub(2)) else { return false };
     rows[r].starts_with("        ") && rows[r].trim_end().ends_with("draft stashed")
+}
+
+/// A menu of what is being typed (a slash command, a mention) is drawn where the note about a stash is, so no stash is seen while
+/// one is open (2.1.358). Said only of a box that can open such a menu: the line above its rule holds something other than a note, which
+/// is set against the right edge.
+pub fn menu_over_note(s: &dyn Screen) -> bool {
+    let rows = s.rows();
+    let Some(box_at) = box_rows(&rows) else { return false };
+    let opens_one = box_line(&rows).is_some_and(|l| l.starts_with('/')) || rows[box_at.clone()].iter().any(|r| r.contains('@'));
+    let Some(above) = box_at.start.checked_sub(2).map(|r| rows[r].trim_end()) else { return false };
+    let note = above.starts_with("      ") && above.chars().count() + 3 >= s.size().1 as usize && !above.ends_with('…');
+    opens_one && !above.is_empty() && !note
 }
 
 /// A running turn asks the user something the dialog titles do not name (AskUserQuestion): a list with the cursor on a choice over a footer that

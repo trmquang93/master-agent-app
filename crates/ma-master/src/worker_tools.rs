@@ -518,10 +518,28 @@ impl Inner {
 
     /// Type one message through the window (once: the msg_id makes a retry a repeat).
     pub(crate) fn send_to(&self, o: &mut Out, meta: &Value, d: &Path, text: &str, queue: bool, force: bool, buffered: bool) -> R<()> {
-        update_meta(d, &[("last_send", json!(unix_now()))])?;
         let pane = meta["pane"].as_u64().unwrap_or(0) as u32;
-        match self.m.send(pane, Some(hex_id()), text.to_string(), queue, force, buffered) {
-            Ok(_) => Ok(()),
+        let sent = self.m.send(pane, Some(hex_id()), text.to_string(), queue, force, buffered);
+        self.sent(o, meta, d, buffered, sent)
+    }
+
+    /// What a send of the window's came to, as the tool says it.
+    fn sent(&self, o: &mut Out, meta: &Value, d: &Path, buffered: bool, sent: Result<Value, ApiErr>) -> R<()> {
+        update_meta(d, &[("last_send", json!(unix_now()))])?;
+        match sent {
+            Ok(v) => {
+                if let Some(note) = v["note"].as_str() {
+                    o.out(&["NOTICE", meta["name"].as_str().unwrap_or(""), note]);
+                }
+                Ok(())
+            }
+            // the user's text cannot be kept: only the user can say that it may be deleted
+            Err(e) if e.discard.is_some() => Err(BErr(format!(
+                "draft: worker {}: {} Ask the user, telling them that sending deletes that text. Only if they agree: worker_send again with discard_draft={} and user_quote (their words)",
+                meta["name"].as_str().unwrap_or(""),
+                e.msg,
+                e.discard.unwrap_or_default()
+            ))),
             Err(e) => {
                 let ui = if e.code == code::DIALOG { self.pane_info(meta).and_then(|i| i["ui"].as_str().map(String::from)) } else { None };
                 Err(self.refusal(o, meta["name"].as_str().unwrap_or(""), &e, buffered, ui))
@@ -531,6 +549,7 @@ impl Inner {
 
     pub(crate) fn check_send(&self, o: &mut Out, a: &Value, name: &str, meta: &Value) -> R<()> {
         let (queue, force, buffered) = (flag(a, "queue"), flag(a, "force"), flag(a, "buffered"));
+        let discards = sarg(a, "discard_draft").is_some_and(|t| !py_strip(t).is_empty());
         let (state, busy) = self.state_and_busy(meta);
         let mut info = if state == "alive" || state == "dialog" { self.pane_info(meta) } else { None };
         let held = truthy(&meta["buffered"]);
@@ -563,7 +582,8 @@ impl Inner {
             }
             info = self.pane_info(meta);
         }
-        if info.as_ref().map_or(false, |i| i["draft"] == json!(true)) && !force {
+        // (the window takes a Codex draft out and types it back around the message, or says why it cannot)
+        if info.as_ref().map_or(false, |i| i["draft"] == json!(true)) && !force && !discards && !is_codex(meta) {
             return Err(draft_err(name));
         }
         if buffered && !force {
@@ -608,6 +628,14 @@ impl Inner {
         if force {
             self.need_quote(ctx, a, "force")?;
         }
+        // deleting what the user typed: their words, as for force
+        let discard = sarg(a, "discard_draft").map(py_strip).filter(|t| !t.is_empty());
+        if discard.is_some() {
+            if force || buffered {
+                return Err(BErr::new("discard_draft goes with a plain message: not with force or buffered"));
+            }
+            self.need_quote(ctx, a, "discard_draft")?;
+        }
         let mut text = if buffered { String::new() } else { clean_text(sarg(a, "text").unwrap_or("")) };
         if !buffered && py_strip(&text).is_empty() {
             return Err(BErr::new("empty message"));
@@ -633,7 +661,14 @@ impl Inner {
             self.need_ask(a, name, &meta)?;
             self.events.dialog_answered_by_master(name);
         }
-        self.send_to(o, &meta, &d, &text, flag(a, "queue"), force, buffered)?;
+        match discard {
+            Some(token) => {
+                let pane = meta["pane"].as_u64().unwrap_or(0) as u32;
+                let sent = self.m.send_discarding(pane, &text, flag(a, "queue"), token);
+                self.sent(o, &meta, &d, false, sent)?;
+            }
+            None => self.send_to(o, &meta, &d, &text, flag(a, "queue"), force, buffered)?,
+        }
         o.out(&["SENT", name]);
         Ok(())
     }

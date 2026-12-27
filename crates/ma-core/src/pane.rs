@@ -21,11 +21,14 @@ const REPAINT_HOLD_MS: u64 = 1000;
 pub struct ApiErr {
     pub code: &'static str,
     pub msg: String,
+    /// a refusal over typed text that could not be kept: passing this back to [`Pane::send_discarding`] deletes that text and sends.
+    /// It names one state of the input box.
+    pub discard: Option<String>,
 }
 
 impl ApiErr {
     pub fn new(code: &'static str, msg: impl Into<String>) -> Self {
-        ApiErr { code, msg: msg.into() }
+        ApiErr { code, msg: msg.into(), discard: None }
     }
 }
 
@@ -108,7 +111,16 @@ pub struct Pane {
     away: Mutex<()>,
     /// the question last answered from away, until the screen has moved on: a second answer to it (a double tap, another device) types nothing
     answered: Mutex<Option<(String, Instant)>>,
+    /// how many times the person has typed into the pane, and when last
+    typed: Mutex<(u64, Instant)>,
+    /// what the last send has to tell its sender besides "sent"
+    note: Mutex<Option<String>>,
 }
+
+/// A key the person typed this long ago is on the screen by now.
+const KEYS_SETTLE: Duration = Duration::from_millis(200);
+
+mod retype;
 
 /// After this long the same question on screen may be answered again: the first Enter did not take.
 const ANSWERED: Duration = Duration::from_secs(5);
@@ -201,6 +213,8 @@ impl Pane {
             sending_now: AtomicBool::new(false),
             away: Mutex::new(()),
             answered: Mutex::new(None),
+            typed: Mutex::new((0, Instant::now())),
+            note: Mutex::new(None),
         })
     }
 
@@ -437,7 +451,8 @@ impl Pane {
     }
 
     /// (Re)start the child in this pane: fresh screen, fresh signals.
-    pub fn start(self: &Arc<Self>, spec: SpawnReq) -> Result<(), ApiErr> {
+    pub fn start(self: &Arc<Self>, mut spec: SpawnReq) -> Result<(), ApiErr> {
+        retype::editor_env(&mut spec, self.id);
         let (rows, cols) = (spec.rows.unwrap_or(self.cfg.default_size.0), spec.cols.unwrap_or(self.cfg.default_size.1));
         let env = child_env(&self.cfg, &spec, self.id);
         let born = model_use::unix_ms();
@@ -630,6 +645,10 @@ impl Pane {
     }
 
     pub fn user_input(&self, bytes: &[u8]) {
+        {
+            let mut t = self.typed.lock().unwrap();
+            *t = (t.0 + 1, Instant::now());
+        }
         self.write_internal(bytes);
     }
 
@@ -1133,12 +1152,37 @@ impl Pane {
     /// Refuses (never types) when the pane is dead, shows a dialog, is busy (unless queue), or holds a typed draft.
     pub fn send(&self, text: &str, queue: bool, force: bool) -> Result<&'static str, ApiErr> {
         let _one = self.one_send.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.holding_keys(|| self.send_checked(text, queue, force, false))
+        self.holding_keys(|| {
+            // an agent with no stash of its own: its draft is taken out and typed back around the message
+            if !force && !ma_agent::caps(self.agent()).prompt_stash && self.draft_in_the_way(queue) {
+                return self.send_retyped(text, queue);
+            }
+            self.send_checked(text, queue, force, false)
+        })
+    }
+
+    /// The box holds typed text, and nothing else stands against a send.
+    fn draft_in_the_way(&self, queue: bool) -> bool {
+        let s = self.state();
+        let ui: Ui = serde_json::from_value(s["ui"].clone()).unwrap_or(Ui::Starting);
+        // every other refusal (dead, dialog, busy) is `send_checked`'s, and comes before the box is touched
+        let refuses = matches!(ui, Ui::Trust | Ui::Dialog | Ui::Permission | Ui::Held) || (ui == Ui::Busy && !queue);
+        s["draft"] == json!(true) && s["proc"] == json!(Proc::Alive) && !refuses
+    }
+
+    /// What the last send has to tell its sender, once.
+    pub fn take_note(&self) -> Option<String> {
+        self.note.lock().unwrap().take()
     }
 
     /// Run `f` with the person's keys held back: they are replayed when it is done.
     fn holding_keys<T>(&self, f: impl FnOnce() -> T) -> T {
         self.set_sending(true);
+        // a key typed a moment ago may not be on the screen yet, and the box must be read as it is
+        let since = self.typed.lock().unwrap().1.elapsed();
+        if let Some(rest) = KEYS_SETTLE.checked_sub(since) {
+            std::thread::sleep(rest);
+        }
         let r = f();
         self.set_sending(false);
         r
@@ -1178,18 +1222,18 @@ impl Pane {
         self.deliver(text, bracketed, before_sub, before_size, was_busy, around_stash)
     }
 
-    /// `send` for a person writing from another device while the input box holds text of its own: the box is set aside with Claude Code's
-    /// own prompt stash (Ctrl+S), the message is submitted as an ordinary prompt, and Claude Code puts the text back by itself (lines,
-    /// pasted blocks and all). Refuses, leaving the box as it was, when it cannot be sure the text is safe. A working pane takes it the same
-    /// way, with `queue`: the message goes into claude's own queue (read at its next step) and the text is back at once.
+    /// `send` for a person writing from another device while the input box holds text of its own: the box is set aside (Claude Code's
+    /// own prompt stash, Ctrl+S; for an agent without one the window remembers the text, empties the box and types it back), the
+    /// message is submitted as an ordinary prompt, and the text is in the box again. Refuses, leaving the box as it was, when it cannot
+    /// be sure the text is safe: such a refusal carries the token that [`Pane::send_discarding`] takes. A working pane takes a message
+    /// the same way, with `queue`.
     pub fn send_around_draft(&self, text: &str, queue: bool) -> Result<&'static str, ApiErr> {
         let _one = self.one_send.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let s = self.state();
-        let ui: Ui = serde_json::from_value(s["ui"].clone()).unwrap_or(Ui::Starting);
-        // every other refusal (dead, dialog, busy) is `send`'s, and comes before the box is touched
-        let refuses = matches!(ui, Ui::Trust | Ui::Dialog | Ui::Permission | Ui::Held) || (ui == Ui::Busy && !queue);
-        if !ma_agent::caps(self.agent()).prompt_stash || s["draft"] != json!(true) || s["proc"] != json!(Proc::Alive) || refuses {
+        if !self.draft_in_the_way(queue) {
             return self.holding_keys(|| self.send_checked(text, queue, false, false));
+        }
+        if !ma_agent::caps(self.agent()).prompt_stash {
+            return self.holding_keys(|| self.send_retyped(text, queue));
         }
         // from the first Ctrl+S on: a key typed into the box while it is set aside would go out with the message
         self.holding_keys(|| self.send_stashed(text, queue))
@@ -1197,9 +1241,12 @@ impl Pane {
 
     /// Set the box aside, submit `text`, and see the box's own text back. The person's keys are held back by the caller.
     fn send_stashed(&self, text: &str, queue: bool) -> Result<&'static str, ApiErr> {
-        let refused = |why: &str| Err(ApiErr::new(code::DRAFT, why.to_string()));
+        let refused = |why: &str| Err(self.cannot_keep(why));
         if self.screen_says(detect::stash_shown) {
-            return refused("the Mac's input box holds text and another one is already stashed there: nothing was sent. Send or clear one on the Mac");
+            return refused("another text is already stashed there (Ctrl+S)");
+        }
+        if self.screen_says(detect::menu_over_note) {
+            self.look_under_menu()?;
         }
         // written past the hold on the person's keys
         let stash = || -> Result<(), ApiErr> {
@@ -1214,7 +1261,7 @@ impl Pane {
             if !self.screen_says(detect::draft_shown) && self.input_box() {
                 stash()?;
             }
-            return refused("the Mac's input box holds text that could not be set aside (Ctrl+S): nothing was sent");
+            return refused("it could not be set aside (Ctrl+S)");
         }
         let sent = self.send_checked(text, queue, false, true).map_err(|e| {
             if e.code == code::NOT_SUBMITTED {
@@ -1235,6 +1282,30 @@ impl Pane {
             self.wait_screen(detect::draft_shown);
         }
         Ok(sent)
+    }
+
+    /// A menu of what is typed hides the note of a stash. A space closes most such menus (2.1.358) and one Backspace takes it back;
+    /// where the menu stays, a second Ctrl+S could overwrite a text nobody can see, so the box is left alone.
+    fn look_under_menu(&self) -> Result<(), ApiErr> {
+        let before = self.box_now();
+        self.press(b" ")?;
+        let closed = self.wait_screen(|s| !detect::menu_over_note(s));
+        std::thread::sleep(Duration::from_millis(100));
+        let stashed = self.screen_says(detect::stash_shown);
+        self.press(b"\x7f")?;
+        // the box as it was, before anything else is pressed (and before a token is taken of it)
+        let end = Instant::now() + Duration::from_millis(1500);
+        while self.box_now() != before && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        if stashed {
+            return Err(self.cannot_keep("another text is already stashed there (Ctrl+S)"));
+        }
+        if !closed {
+            return Err(self.cannot_keep("a menu is open over its box, which hides whether a text is already stashed there (Ctrl+S)"));
+        }
+        Ok(())
     }
 
     fn screen_says(&self, f: fn(&dyn Screen) -> bool) -> bool {

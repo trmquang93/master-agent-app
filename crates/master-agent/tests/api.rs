@@ -277,6 +277,81 @@ fn the_box_is_left_alone_when_it_cannot_be_set_aside_safely() {
     assert!(h.log("n").is_empty());
 }
 
+/// The sender was told the text cannot be kept and chose to lose it: the box is emptied first, the message goes alone, and the stash of
+/// the person's own stays theirs.
+#[test]
+fn a_draft_that_cannot_be_kept_is_deleted_only_on_the_senders_word() {
+    let h = H::new();
+    let mut c = h.client();
+    let p = c.spawn(h.fake("w", "idle", true, &[("FAKE_WORK_S", "0.2")]));
+    c.idle(p);
+    h.pane(p).user_input("older\x13newer text, dài hơn một lần xoá: ".as_bytes());
+    h.pane(p).user_input(&b"z".repeat(300));
+    c.wait(p, "stash and draft", |s| s["draft"] == true && s["ui"] == "idle");
+    let e = h.pane(p).send_around_draft("from the phone", false).unwrap_err();
+    assert_eq!(e.code, "draft");
+    let token = e.discard.expect("a choice is offered");
+
+    // cancel: nothing is called, nothing changes. A box that changed since the warning is refused again, with a new token
+    h.pane(p).user_input(b"!");
+    std::thread::sleep(Duration::from_millis(400));
+    let typed = h.raw("w");
+    let e = h.pane(p).send_discarding("from the phone", false, &token).unwrap_err();
+    assert_eq!((e.code, e.msg.contains("changed since")), ("draft", true), "{}", e.msg);
+    assert_eq!(h.raw("w"), typed, "a stale confirm deletes nothing");
+    assert!(h.log("w").is_empty());
+
+    h.pane(p).send_discarding("from the phone", false, &e.discard.unwrap()).unwrap();
+    c.wait(p, "turn done, the stash is back", |s| s["signals"]["stops"] == 1 && s["draft"] == true && s["ui"] == "idle");
+    std::thread::sleep(Duration::from_millis(500));
+    let got: Vec<Value> = h.log("w").iter().map(|l| l["text"].clone()).collect();
+    assert_eq!(got, [json!("from the phone")], "the message alone: nothing of the box in it, and nothing else submitted");
+    h.pane(p).user_input(b"\r");
+    c.wait(p, "the person's turn", |s| s["signals"]["stops"] == 2);
+    assert_eq!(h.log("w")[1]["text"], "older", "the stash of their own was not touched");
+}
+
+/// A menu over the box hides the note of a stash: a second Ctrl+S would overwrite a text nobody can see. A space closes most menus and
+/// is taken back; where the menu stays, nothing more is done to the box.
+#[test]
+fn a_menu_over_the_box_never_costs_the_stash_of_before() {
+    let h = H::new();
+    let mut c = h.client();
+    for (menu, why) in [("closes", "already stashed"), ("stays", "a menu is open")] {
+        let p = c.spawn(h.fake(menu, "idle", true, &[("FAKE_WORK_S", "0.2"), ("FAKE_MENU", menu)]));
+        c.idle(p);
+        h.pane(p).user_input(b"older\x13/model son");
+        c.wait(p, "draft", |s| s["draft"] == true && s["ui"] == "idle");
+        std::thread::sleep(Duration::from_millis(300));
+        let e = h.pane(p).send_around_draft("from the phone", false).unwrap_err();
+        assert!(e.msg.contains(why), "{menu}: {}", e.msg);
+        assert!(h.raw(menu).ends_with(b"/model son \x7f"), "{menu}: a space and its Backspace, no Ctrl+S");
+        h.pane(p).send_discarding("from the phone", false, &e.discard.unwrap()).unwrap();
+        c.wait(p, "the stash is back", |s| s["signals"]["stops"] == 1 && s["draft"] == true && s["ui"] == "idle");
+        std::thread::sleep(Duration::from_millis(500));
+        h.pane(p).user_input(b"\r");
+        c.wait(p, "the person's turn", |s| s["signals"]["stops"] == 2);
+        let got: Vec<Value> = h.log(menu).iter().map(|l| l["text"].clone()).collect();
+        assert_eq!(got, [json!("from the phone"), json!("older")], "{menu}");
+    }
+}
+
+#[test]
+fn a_box_that_cannot_be_cleared_for_sure_gets_no_message() {
+    let h = H::new();
+    let mut c = h.client();
+    let p = c.spawn(h.fake("w", "idle", true, &[("FAKE_NO_STASH", "1"), ("FAKE_NO_DELETE", "1")]));
+    c.idle(p);
+    h.pane(p).user_input(b"mine");
+    c.wait(p, "draft", |s| s["draft"] == true && s["ui"] == "idle");
+    let token = h.pane(p).send_around_draft("from the phone", false).unwrap_err().discard.unwrap();
+    let e = h.pane(p).send_discarding("from the phone", false, &token).unwrap_err();
+    assert_eq!((e.code, e.msg.contains("could not be cleared")), ("draft", true), "{}", e.msg);
+    assert!(h.log("w").is_empty());
+    assert!(!String::from_utf8_lossy(&h.raw("w")).contains("from the phone"), "nothing of the message was typed");
+    assert_eq!(c.state(p)["draft"], true);
+}
+
 /// The call a phone's message goes through: a working pane takes it (claude reads it at its next step), and two at once arrive as two.
 #[test]
 fn a_message_from_the_phone_reaches_a_working_pane() {

@@ -4,7 +4,7 @@
 mod common;
 use base64::Engine as _;
 use common::{mac::Mac, start, App};
-use ma_mobile::{Key, Net};
+use ma_mobile::{Key, Net, Sheet};
 use serde_json::{json, Value};
 
 fn typed(mac: &Mac, bin: &str, pane: u64, keys: &str) {
@@ -71,24 +71,41 @@ fn run(name: &str, android: bool) {
     assert!(!app.rt.app.drafts.contains_key(&key), "no message is held back in the app");
     shot(&mut app, &format!("{name}-1-sent-while-working"));
 
-    // one that cannot go: the person has a prompt stashed already. The app says why and keeps the words
+    // one the draft cannot be kept around: the person has a prompt stashed already. The app warns; Cancel changes nothing
     typed(&mac, &bin, key.pane, "\x13");
     typed(&mac, &bin, key.pane, "a newer line");
     app.until("a stash and a line", |_| draft(&mac, &bin, key.pane));
     send(&mut app, &key, "one more thing");
-    app.until("the words are back in the app's box, and why is on screen", |a| {
-        let back = a.rt.app.drafts.get(&key).is_some_and(|d| d == "one more thing");
-        let why = a.rt.app.toast.as_ref().is_some_and(|(t, _)| t == "Text is typed on the Mac: nothing was sent. Send or clear it there.");
-        if back && why {
-            // the toast goes in a few seconds of the app's clock, which a screenshot moves on: held for the picture
-            if let Some(t) = &mut a.rt.app.toast {
-                t.1 = u64::MAX;
-            }
-            shot(a, &format!("{name}-2-cannot-send"));
-        }
-        back && why
-    });
+    let warned = |a: &mut App, why: &str| {
+        let words_back = a.rt.app.drafts.get(&key).is_some_and(|d| d == "one more thing");
+        words_back && matches!(&a.rt.app.sheet, Some(Sheet::Confirm { body, .. }) if body.contains(why) && body.contains("deletes what is typed there"))
+    };
+    app.until("the warning, with why", |a| warned(a, "another text is already stashed there"));
+    shot(&mut app, &format!("{name}-2-warning"));
+    app.tap("close");
+    assert!(app.rt.app.sheet.is_none());
+    assert_eq!(app.rt.app.drafts.get(&key).map(String::as_str), Some("one more thing"), "the words stay in the app");
     assert_eq!(said(&mac).len(), 3, "nothing more reached claude");
+    assert!(draft(&mac, &bin, key.pane), "the Mac's line is where it was");
+
+    // warned again, and the Mac's box changes before the yes: nothing is deleted, the sender is asked anew
+    app.tap("send");
+    app.until("the warning again", |a| warned(a, "another text is already stashed there"));
+    typed(&mac, &bin, key.pane, " and more");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    app.tap("confirm");
+    app.until("a stale yes is refused", |a| warned(a, "changed since you were warned"));
+    shot(&mut app, &format!("{name}-3-changed-since"));
+    assert_eq!(said(&mac).len(), 3, "nothing more reached claude");
+    assert!(draft(&mac, &bin, key.pane));
+
+    // yes: the message goes alone, the line is gone, the stash of before comes back
+    app.tap("confirm");
+    app.until("the message is in claude", |_| said(&mac).len() == 4);
+    assert_eq!(said(&mac)[3], "one more thing", "alone: nothing of the Mac's line in it");
+    app.until("the Mac has answered", |a| a.rt.app.outbox.iter().all(|o| format!("{:?}", o.state) != "Sending"));
+    assert!(!app.rt.app.drafts.contains_key(&key));
+    shot(&mut app, &format!("{name}-4-sent"));
 }
 
 #[test]

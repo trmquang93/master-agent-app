@@ -8,11 +8,14 @@ Env: CODEX_HOME / HOME   where the profile and the sessions are
      FAKE_MODE           idle (default) | trust (the folder-trust dialog first) | approve (each turn asks to run a command)
      FAKE_WORK_S         seconds a turn takes (default 1)
      FAKE_ANSWER         the final message of a turn
-     FAKE_APPROVED       a file that gets what the dialog was answered with (yes | no)"""
+     FAKE_APPROVED       a file that gets what the dialog was answered with (yes | no)
+     FAKE_NO_EDITOR      Ctrl+G does nothing (as with a popup open, or the key rebound)
+     FAKE_DEAF_ENTER     Enter is not taken"""
 import fcntl
 import json
 import os
 import re
+import shlex
 import select
 import signal
 import struct
@@ -94,7 +97,7 @@ def draw():
 
     def put(row, text, sgr=""):
         if 1 <= row <= rows:
-            out.append("\x1b[%d;1H%s%s\x1b[0m" % (row, sgr, text[: max(cols - 1, 1)]))
+            out.append("\x1b[%d;1H%s%s\x1b[0m" % (row, sgr, text if "\x1b" in text else text[: max(cols - 1, 1)]))
 
     cursor = None
     if state["mode"] in ("trust", "approve"):
@@ -112,7 +115,11 @@ def draw():
         for i, line in enumerate(state["last"]):
             put(4 + i, line)
         text = draft.decode("utf-8", "replace").replace("\r", "\n")
-        shown = text.split("\n") if len(draft) <= 2000 else ["[Pasted Content %d chars]" % len(text)]
+        # a long paste is folded into one coloured element
+        folded = len(text) > 1000
+        width = max(cols - 6, 10)
+        wrapped = [line[i: i + width] for line in text.split("\n") for i in range(0, max(len(line), 1), width)]
+        shown = ["\x1b[36m[Pasted Content %d chars]\x1b[39m" % len(text)] if folded else wrapped
         top = rows - len(shown) - 4
         if time.time() < state["busy_until"]:
             put(top - 2, "• Working (3s • esc to interrupt)")
@@ -189,6 +196,24 @@ def answer(yes):
         hook("Interrupt")
 
 
+def external_editor():
+    """Ctrl+G: the draft goes to $VISUAL in a file; what it leaves there, its end trimmed, is the draft."""
+    global draft
+    if os.environ.get("FAKE_NO_EDITOR"):
+        return
+    folder = os.path.join(HOME, "editor")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "draft.md")
+    with open(path, "wb") as f:
+        f.write(draft.replace(b"\r", b"\n"))
+    command = os.environ.get("VISUAL") or os.environ.get("EDITOR")
+    if command and subprocess.run(shlex.split(command) + [path]).returncode == 0:
+        with open(path, "rb") as f:
+            draft = f.read().decode("utf-8", "replace").rstrip().replace("\n", "\r").encode()
+    else:
+        state["last"].append("■ Failed to open editor")
+
+
 def on_bytes(data, final=False):
     global draft
     pending = state.pop("pending_in", b"") + data
@@ -197,9 +222,11 @@ def on_bytes(data, final=False):
             state["pasting"], pending = True, pending[6:]
         elif pending.startswith(b"\x1b[201~"):
             state["pasting"], pending = False, pending[6:]
-        elif not final and any(m.startswith(pending) for m in (b"\x1b[200~", b"\x1b[201~")) and len(pending) < 6:
+        elif not final and any(m.startswith(pending) for m in (b"\x1b[200~", b"\x1b[201~", b"\x1b[3~")) and len(pending) < 6:
             state["pending_in"] = pending
             break
+        elif pending.startswith(b"\x1b[3~"):  # Delete, with the cursor at the end: nothing to delete
+            pending = pending[4:]
         elif state["mode"] == "approve" and pending[:3] in (b"\x1b[A", b"\x1b[B"):
             state["pick"], pending = int(pending[2:3] == b"B"), pending[3:]
         else:
@@ -226,8 +253,12 @@ def on_bytes(data, final=False):
                     hook("Interrupt")
                 continue
             if ch in (b"\r", b"\n") and not pasting:
-                if draft.strip():
+                if draft.strip() and not os.environ.get("FAKE_DEAF_ENTER"):
                     submit()
+            elif ch == b"\x07" and not pasting:
+                external_editor()
+            elif ch == b"\x7f" and not pasting:
+                draft = draft.decode("utf-8", "replace")[:-1].encode()
             elif ch == b"\x15" and not pasting:
                 draft = b""
             else:

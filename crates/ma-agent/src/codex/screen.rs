@@ -4,6 +4,8 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 const PROMPT: char = '›';
+/// The marker of shell mode (`!`): whatever is typed there runs as a command, so that box is never free for a message.
+const SHELL: char = '!';
 
 pub struct Codex;
 
@@ -36,7 +38,26 @@ fn cut_mark() -> &'static Regex {
 /// The first row of the input box: the marker right under a rule. A message in the history and a choice of a dialog have none.
 fn box_row(rows: &[String]) -> Option<usize> {
     let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
-    (end.saturating_sub(30).max(1)..end).rev().find(|&r| rows[r].starts_with(PROMPT) && rows[r - 1].starts_with('─'))
+    let marked = |r: usize| r > 0 && rows[r - 1].starts_with('─') && (rows[r].starts_with(PROMPT) || shell_line(&rows[r]));
+    (end.saturating_sub(30).max(1)..end).rev().find(|&r| marked(r)).or_else(|| {
+        // a draft taller than that: the box is between the last two rules
+        let mut rules = (0..end).rev().filter(|&r| rows[r].starts_with('─'));
+        let (_, top) = (rules.next()?, rules.next()?);
+        marked(top + 1).then_some(top + 1)
+    })
+}
+
+fn shell_line(row: &str) -> bool {
+    row.strip_prefix(SHELL).is_some_and(|t| t.chars().next().is_none_or(char::is_whitespace))
+}
+
+/// The rows of the input box: from the marker to the rule under it. A blank line of a draft does not end it; only where no rule
+/// follows does the first blank line.
+pub fn composer(rows: &[String]) -> Option<std::ops::Range<usize>> {
+    let from = box_row(rows)?;
+    let below = |f: fn(&str) -> bool| (from + 1..rows.len()).find(|&r| f(&rows[r]));
+    let end = below(|r| r.starts_with('─')).or_else(|| below(|r| r.trim().is_empty()));
+    Some(from..end.unwrap_or(rows.len()))
 }
 
 fn last_line(rows: &[String]) -> &str {
@@ -181,17 +202,17 @@ impl Screens for Codex {
     }
 
     fn box_text(&self, rows: &[String]) -> String {
-        let Some(at) = box_row(rows) else { return String::new() };
-        let lines = rows[at..].iter().enumerate().take_while(|(i, r)| *i == 0 || !r.starts_with('─'));
+        let Some(at) = composer(rows) else { return String::new() };
+        let lines = rows[at].iter().enumerate();
         lines.map(|(i, r)| if i == 0 { r.trim_start_matches(PROMPT) } else { r.as_str() }).collect::<Vec<_>>().join("\n")
     }
 
     fn draft(&self, rows: &[String], cell: &CellAt) -> bool {
         let Some(at) = box_row(rows) else { return false };
-        for r in at..rows.len() {
-            if r > at && (rows[r].starts_with('─') || rows[r].trim().is_empty()) {
-                break;
-            }
+        if shell_line(&rows[at]) {
+            return true;
+        }
+        for r in composer(rows).into_iter().flatten() {
             // the marker is the first cell of the first row
             let mut col = if r == at { 1 } else { 0 };
             while let Some((t, dim)) = cell(r, col) {

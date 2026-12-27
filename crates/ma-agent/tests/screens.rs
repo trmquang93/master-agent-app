@@ -75,3 +75,21 @@ fn a_draft_is_text_that_is_not_the_dim_placeholder() {
     assert!(!draft("idle", true), "the placeholder is dim");
     assert_eq!(Codex.box_text(&screen("draft_multi")).trim(), "half typed message\n  second line of the draft");
 }
+
+/// A message sent to a box that only looks empty would be typed after the text in it and submitted with it.
+#[test]
+fn a_draft_that_starts_with_blank_lines_or_is_a_shell_line_or_is_very_tall_is_a_draft() {
+    let rule = "─".repeat(40);
+    let boxed = |inside: &[String]| {
+        let mut rows: Vec<String> = vec!["  history".into(), rule.clone()];
+        rows.extend_from_slice(inside);
+        rows.extend([rule.clone(), "  model · ~/w".to_string()]);
+        let draft = Codex.draft(&rows, &|r, c| rows[r].chars().nth(c).map(|ch| (ch.to_string(), false)));
+        (Codex.input_box(&rows), draft)
+    };
+    assert_eq!(boxed(&["› ".into(), "".into(), "  after two blank lines".into()]), (true, true));
+    assert_eq!(boxed(&["! echo half".into()]), (true, true), "a message typed there would run as a command");
+    assert_eq!(boxed(&["!".into()]), (true, true), "empty shell mode too");
+    let tall: Vec<String> = std::iter::once("› one".to_string()).chain((0..60).map(|i| format!("  line {i}"))).collect();
+    assert_eq!(boxed(&tall), (true, true));
+}

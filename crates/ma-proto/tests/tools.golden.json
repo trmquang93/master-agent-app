@@ -112,7 +112,7 @@
       "name": "worker_start"
     },
     {
-      "description": "Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft. Only for the worker's own task: new work is a new worker_start, never a send to an old worker.",
+      "description": "Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft (a Codex draft is set aside and typed back; one that cannot be is refused with the reason). Only for the worker's own task: new work is a new worker_start, never a send to an old worker.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -127,6 +127,10 @@
           "buffered": {
             "description": "type the brief held for a trust dialog instead of text",
             "type": "boolean"
+          },
+          "discard_draft": {
+            "description": "the token of a refusal over typed text that cannot be kept: deletes that text and sends (needs user_quote)",
+            "type": "string"
           },
           "force": {
             "description": "send into a dialog or a held screen (needs user_quote, and `ask` for a dialog)",
@@ -145,7 +149,7 @@
             "type": "string"
           },
           "user_quote": {
-            "description": "the user's own words that allow force or any_focus",
+            "description": "the user's own words that allow force, any_focus or discard_draft",
             "type": "string"
           }
         },

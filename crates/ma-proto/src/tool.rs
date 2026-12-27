@@ -240,7 +240,7 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "worker_send",
             roles: M,
-            description: "Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft. Only for the worker's own task: new work is a new worker_start, never a send to an old worker.",
+            description: "Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft (a Codex draft is set aside and typed back; one that cannot be is refused with the reason). Only for the worker's own task: new work is a new worker_start, never a send to an old worker.",
             schema: || {
                 obj(
                     vec![
@@ -251,7 +251,8 @@ pub fn defs() -> &'static [ToolDef] {
                         ("buffered", b("type the brief held for a trust dialog instead of text")),
                         ("any_focus", b("another focus's worker (needs user_quote)")),
                         ("ask", s("force into a dialog: the ASK id of the question as worker_read showed it")),
-                        ("user_quote", s("the user's own words that allow force or any_focus")),
+                        ("discard_draft", s("the token of a refusal over typed text that cannot be kept: deletes that text and sends (needs user_quote)")),
+                        ("user_quote", s("the user's own words that allow force, any_focus or discard_draft")),
                     ],
                     &["name", "text"],
                 )
