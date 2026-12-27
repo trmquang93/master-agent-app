@@ -77,7 +77,7 @@ pub fn install(paths: &Paths) -> Result<()> {
     if !done.success() {
         bail!("launchctl did not load {} ({done})", at.display());
     }
-    println!("The hub starts at every login ({}).", at.display());
+    println!("The hub starts at every login while a device is paired ({}).", at.display());
     println!("Pair the phone: master-agent hub pair, or Ctrl-] m then a in a window.");
     Ok(())
 }

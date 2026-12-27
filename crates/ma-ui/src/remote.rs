@@ -62,6 +62,8 @@ pub struct Anywhere {
 pub struct HubStatus {
     /// the hub answered
     pub connected: bool,
+    /// no hub runs: nothing is paired, and a code starts one
+    pub idle: bool,
     pub net: Net,
     pub pairing: Option<HubPairing>,
     pub devices: Vec<HubDevice>,
@@ -184,6 +186,12 @@ pub fn code_lines(st: &HubStatus, v: &View, qr_fits: Option<(u16, u16)>, short: 
     let mut l = vec!["Pair once, every master-agent window on this Mac shows up.".to_string(), String::new()];
     if short {
         l.clear();
+    }
+    if st.idle {
+        l.push("No device is paired, so no hub runs: asking for a code starts it.".into());
+        l.push(String::new());
+        l.push("[s] code (control)   [v] code (view only)   [d] paired devices (0)   Esc close".into());
+        return l;
     }
     if !st.connected {
         l.push(match &st.error {

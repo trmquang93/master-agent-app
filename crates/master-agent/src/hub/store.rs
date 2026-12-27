@@ -119,7 +119,14 @@ impl Store {
     }
 }
 
-/// The paired devices of a hub folder, read only (a window asks whether a hub is worth starting).
+/// Whether any device is paired: one in `devices.json` (app or browser, control or view, connected or not) seen in the last 7 days.
+/// Without one, and without a pairing code on offer, no hub runs.
+pub fn paired(dir: &Path) -> bool {
+    let now = crate::remote::unix_ms();
+    devices_in(dir).iter().any(|d| !d.expired(now))
+}
+
+/// The paired devices of a hub folder, read only.
 pub fn devices_in(dir: &Path) -> Vec<Device> {
     let v = read(&dir.join("devices.json")).unwrap_or(Value::Null);
     v["devices"]

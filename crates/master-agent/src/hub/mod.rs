@@ -60,14 +60,17 @@ impl Paths {
     }
 }
 
+/// What a hub started for a command waits for a first pairing code (`hub run --wait`), with no paired device.
+const WAIT_S: u64 = 10;
+
 /// `master-agent hub run`, detached: its own session, so it outlives the window.
-fn spawn_hub() {
+fn spawn_hub(wait_s: u64) {
     let Ok(exe) = std::env::current_exe() else { return };
     let dir = ma_core::server::socket_dir();
     let _ = std::fs::create_dir_all(&dir);
     let log = || std::fs::OpenOptions::new().create(true).append(true).open(dir.join("hub.log")).map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
     let mut c = std::process::Command::new(exe);
-    c.args(["hub", "run"]).stdin(std::process::Stdio::null()).stdout(log()).stderr(log());
+    c.args(["hub", "run", "--wait", &wait_s.to_string()]).stdin(std::process::Stdio::null()).stdout(log()).stderr(log());
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut c, || {
             libc::setsid();
@@ -87,7 +90,7 @@ fn connect(paths: &Paths) -> Option<UnixStream> {
     if let Ok(s) = UnixStream::connect(&paths.sock) {
         return Some(s);
     }
-    spawn_hub();
+    spawn_hub(WAIT_S);
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(50));
@@ -96,6 +99,17 @@ fn connect(paths: &Paths) -> Option<UnixStream> {
         }
     }
     None
+}
+
+/// A command that needs a hub but is no pairing: with nothing paired and no code on offer, the hub does not stay for it.
+fn settle(paths: &Paths, msg: Value) -> Result<Value> {
+    let v = admin(connect(paths).context("the hub did not start")?, msg)?;
+    if v["devices"].as_array().is_some_and(Vec::is_empty) && v["pairing"].is_null() {
+        if let Ok(s) = UnixStream::connect(&paths.sock) {
+            let _ = admin(s, json!({"t": "admin", "cmd": "quit"}));
+        }
+    }
+    Ok(v)
 }
 
 /// One admin command and the status after it.
@@ -114,7 +128,7 @@ fn admin(s: UnixStream, msg: Value) -> Result<Value> {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Run the hub in this process (what `install` starts at login)
+    /// Run the hub in this process while a device is paired (what `install` starts at login)
     Run {
         /// listen on this IP[:port] only, instead of this Mac's addresses
         #[arg(long, env = "MASTER_AGENT_HUB_LISTEN")]
@@ -125,6 +139,9 @@ pub enum Cmd {
         /// seconds a pairing code lives
         #[arg(long, default_value_t = 120, hide = true)]
         pair_ttl: u64,
+        /// seconds to wait for a first pairing code with no paired device; 0: do not start
+        #[arg(long, env = "MASTER_AGENT_HUB_WAIT", default_value_t = 0, hide = true)]
+        wait: u64,
     },
     /// Start the hub at every login (a LaunchAgent) and now
     Install,
@@ -211,7 +228,7 @@ pub fn run(cmd: Cmd) -> Result<()> {
     let paths = Paths::from_env();
     let running = || UnixStream::connect(&paths.sock).ok();
     match cmd {
-        Cmd::Run { listen, web_listen, pair_ttl } => {
+        Cmd::Run { listen, web_listen, pair_ttl, wait } => {
             unsafe {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
                 libc::signal(libc::SIGTERM, crate::on_term as *const () as usize);
@@ -219,7 +236,7 @@ pub fn run(cmd: Cmd) -> Result<()> {
             }
             let listen = listen.filter(|l| !l.is_empty()).map(|l| address(&l)).transpose()?;
             let web_listen = web_listen.filter(|l| !l.is_empty()).map(|l| address(&l)).transpose()?;
-            let opts = server::Options { dir: paths.dir, sock: paths.sock, listen, web_listen, pair_ttl: Duration::from_secs(pair_ttl), reusable_code: false, name: None, screen: unlock::screen() };
+            let opts = server::Options { dir: paths.dir, sock: paths.sock, listen, web_listen, pair_ttl: Duration::from_secs(pair_ttl), wait: Some(Duration::from_secs(wait)), reusable_code: false, name: None, screen: unlock::screen() };
             let push = push::configured(&opts.dir);
             server::run(opts, push, &|| crate::STOP.load(Ordering::SeqCst))?;
         }
@@ -227,7 +244,8 @@ pub fn run(cmd: Cmd) -> Result<()> {
         Cmd::Uninstall => install::uninstall(&paths)?,
         Cmd::Status => match running() {
             Some(s) => print_status(&admin(s, json!({"t": "admin", "cmd": "status"}))?),
-            None => println!("hub: not running (`master-agent hub install` starts it at every login)"),
+            None if store::paired(&paths.dir) => println!("hub: not running (`master-agent hub install` starts it at every login)"),
+            None => println!("hub: not running: no paired device (`master-agent hub pair` starts it)"),
         },
         Cmd::Pair { view, web, show_url } => {
             let s = connect(&paths).context("the hub did not start (see hub.log next to the sockets)")?;
@@ -265,8 +283,7 @@ pub fn run(cmd: Cmd) -> Result<()> {
             if net::parse(Some(&n)).is_none() {
                 bail!("unknown network {n:?}: lan, tailscale or both");
             }
-            let s = connect(&paths).context("the hub did not start")?;
-            print_status(&admin(s, json!({"t": "admin", "cmd": "net", "net": n}))?);
+            print_status(&settle(&paths, json!({"t": "admin", "cmd": "net", "net": n}))?);
         }
         Cmd::Remote { state, device } => {
             let on = match state.as_str() {
@@ -274,17 +291,14 @@ pub fn run(cmd: Cmd) -> Result<()> {
                 "off" => false,
                 s => bail!("unknown state {s:?}: on or off"),
             };
-            let s = connect(&paths).context("the hub did not start")?;
-            print_status(&admin(s, json!({"t": "admin", "cmd": "remote", "on": on, "device": device}))?);
+            print_status(&settle(&paths, json!({"t": "admin", "cmd": "remote", "on": on, "device": device}))?);
         }
         Cmd::Unlock { set } => {
-            let s = connect(&paths).context("the hub did not start")?;
-            print_status(&admin(s, json!({"t": "admin", "cmd": "unlock", "on": set == "on"}))?);
+            print_status(&settle(&paths, json!({"t": "admin", "cmd": "unlock", "on": set == "on"}))?);
         }
         Cmd::Revoke { device } => {
-            let s = connect(&paths).context("the hub did not start")?;
             let msg = if device == "all" { json!({"t": "admin", "cmd": "revoke_all"}) } else { json!({"t": "admin", "cmd": "revoke", "device": device}) };
-            print_status(&admin(s, msg)?);
+            print_status(&settle(&paths, msg)?);
         }
         Cmd::Demo { listen } => demo::run(address(&listen)?)?,
     }

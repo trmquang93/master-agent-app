@@ -80,6 +80,8 @@ impl Mac {
             .env("MASTER_AGENT_DIR", at("s"))
             .env("MASTER_AGENT_HUB_DIR", at("hub"))
             .env("MASTER_AGENT_HUB_LISTEN", "127.0.0.1:0")
+            // `hub run` of a test stays for its first code, with no device paired yet
+            .env("MASTER_AGENT_HUB_WAIT", "600")
             .env("MASTER_AGENT_CONFIG", at("commands.toml"))
             .env("MASTER_AGENT_NO_NOTIFY", "1")
             .env("MASTER_AGENT_NO_UPDATE", "1")

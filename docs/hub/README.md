@@ -10,13 +10,26 @@ app · browser ── encrypted WebSocket, one port ──> hub <── local so
 
 | | |
 |---|---|
-| Start at login (macOS) | `master-agent hub install` (undo: `hub uninstall`) |
+| Start at login, while a device is paired (macOS) | `master-agent hub install` (undo: `hub uninstall`) |
 | Pair the [phone app](https://apps.apple.com/app/id6851216797) | `Ctrl-] m`, then `s` (control) or `v` (view only), scan the code; or `master-agent hub pair [--view]` |
 | Pair a web browser | the same, then `w`: open the link (`c` copies it, `h` shows the next address); or `master-agent hub pair --web [--view]` |
 | Devices | `Ctrl-] m`, `d`; or `master-agent hub status`, `hub revoke <id\|all>` |
 | Network | `1` Wi-Fi `2` Tailscale `3` both on the panel; or `hub net lan\|tailscale\|both` |
 
-Without `install`, the hub starts when the panel or `hub pair` is opened, and any window restarts it while a device is paired. A hub that was already running keeps its old version after an update: `hub install` restarts it.
+### When it runs
+
+Only while a device is paired, or a pairing code is on offer.
+
+| | |
+|---|---|
+| Paired device | an app or a browser, control or view only, connected or not, seen in the last 7 days |
+| Nothing paired | no hub: not at login (`hub install`), not from a window, not by opening the panel |
+| Asking for a code (`s`, `v`, `hub pair`) | starts it; the code closing with nothing paired ends it |
+| Last device revoked, signed out or expired | it ends |
+| A setting (`hub net`, `remote`, `unlock`) with nothing paired | saved; the hub does not stay |
+| `hub demo` | not covered: its own folder, sample data |
+
+With a paired device, any window starts it again if it is gone. A hub that was already running keeps its old version after an update: `hub install` restarts it. [Secrets](protocol.md) need the hub, so the Mac's dialog for them needs a paired device too.
 
 ## From any network
 

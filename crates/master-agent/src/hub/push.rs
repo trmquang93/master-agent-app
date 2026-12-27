@@ -8,8 +8,10 @@ use serde_json::json;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The file in the hub's folder that names the relay: one line. The address is not in the source.
 pub const FILE: &str = "relay.url";
@@ -35,6 +37,7 @@ pub struct Relay {
     url: String,
     tx: SyncSender<Job>,
     gone: Arc<Mutex<Vec<String>>>,
+    queued: Arc<AtomicUsize>,
 }
 
 /// MASTER_AGENT_RELAY, else the hub folder's relay.url, else what the release was built with. The first that is there counts, also
@@ -93,6 +96,8 @@ impl Relay {
         let (tx, rx) = sync_channel::<Job>(QUEUE);
         let gone = Arc::new(Mutex::new(Vec::new()));
         let dead = gone.clone();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let left = queued.clone();
         let base = url.clone();
         // the hub holds its lock while it tells of a question: the network is for another thread
         std::thread::spawn(move || {
@@ -111,9 +116,17 @@ impl Relay {
                     Ok(code) => eprintln!("hub: a notification was not sent: the relay answered {code}"),
                     Err(e) => eprintln!("hub: a notification was not sent: {e}"),
                 }
+                left.fetch_sub(1, Ordering::SeqCst);
             }
         });
-        Relay { url, tx, gone }
+        Relay { url, tx, gone, queued }
+    }
+
+    fn queue(&self, job: Job) {
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        if self.tx.try_send(job).is_err() {
+            self.queued.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -170,7 +183,7 @@ impl Push for Relay {
         // a stop goes only to an app that words it: an older one would call it a question
         for d in what.devices.iter().filter(|d| !d.expired(now) && (d.stops || !what.stop)) {
             let Some(ticket) = d.push.clone() else { continue };
-            let _ = self.tx.try_send(Job { path: PUSH, ticket, sealed: wire::seal_push(&d.key, &note) });
+            self.queue(Job { path: PUSH, ticket, sealed: wire::seal_push(&d.key, &note) });
         }
     }
     fn over(&self, what: &Over) {
@@ -178,7 +191,13 @@ impl Push for Relay {
         let Some(note) = over_note(what, now) else { return };
         for d in what.devices.iter().filter(|d| d.clears && !d.expired(now)) {
             let Some(ticket) = d.push.clone() else { continue };
-            let _ = self.tx.try_send(Job { path: CLEAR, ticket, sealed: wire::seal_push(&d.key, &note) });
+            self.queue(Job { path: CLEAR, ticket, sealed: wire::seal_push(&d.key, &note) });
+        }
+    }
+    fn flush(&self) {
+        let t = Instant::now();
+        while self.queued.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
     fn gone(&self) -> Vec<String> {

@@ -5,7 +5,7 @@
 //! device ── WebSocket, sealed ──> hub <── hub.sock (this user only) ── window, window, daemon (link.rs)
 //!                                  ^───── hub.sock ── the window's panel, `master-agent hub ...` (admin)
 //! ```
-//! It listens on the network only while a device is paired or a code is on offer.
+//! It listens on the network only while a device is paired or a code is on offer, and without either it ends (`Options::wait`).
 use super::net;
 use super::relay;
 use super::store::{Config, Device, Store};
@@ -108,6 +108,8 @@ pub trait Push: Send + Sync {
     fn attention(&self, what: &Attention);
     /// Called with the hub's state locked, like `attention`.
     fn over(&self, _what: &Over) {}
+    /// Wait a little for what is queued to leave; the process is about to end.
+    fn flush(&self) {}
     /// The relay a phone registers with for this hub; None: this hub sends no notifications.
     fn url(&self) -> Option<&str> {
         None
@@ -131,6 +133,8 @@ pub struct Options {
     pub web_listen: Option<SocketAddr>,
     /// how long a pairing code lives
     pub pair_ttl: Duration,
+    /// how long a hub with no paired device waits for its first code before it ends (zero: it does not start); None: it stays (the demo)
+    pub wait: Option<Duration>,
     /// the code stays good after a device used it (the sample hub of `hub demo` only)
     pub reusable_code: bool,
     /// what a device calls this Mac, instead of its own name
@@ -301,6 +305,8 @@ struct State {
     /// the screen as last looked at, while unlocking from the phone is on
     locked: bool,
     can_type: bool,
+    /// a device was paired or a code on offer at some time: once neither is, the hub ends without waiting
+    had_one: bool,
 }
 
 /// The secret a phone is asked for now.
@@ -332,6 +338,7 @@ enum Answer {
 }
 
 struct Hub {
+    started: Instant,
     opts: Options,
     store: Store,
     name: String,
@@ -358,9 +365,22 @@ fn now_ms() -> u64 {
 /// Run until told to quit (`hub.sock`) or `stop` says so. Returns at once when another hub already answers on the socket.
 pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::io::Result<()> {
     let store = Store::open(&opts.dir)?;
+    if opts.wait == Some(Duration::ZERO) && !store.devices().iter().any(|d| !d.expired(now_ms())) {
+        eprintln!("hub: no paired device: not running (`master-agent hub pair` starts it)");
+        return Ok(());
+    }
     // one hub per folder, whoever starts it: windows that find none may start several at once
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(opts.dir.join("hub.lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 || UnixStream::connect(&opts.sock).is_ok() {
+    let mut free = false;
+    // a hub that is just ending has given up its socket and not yet its lock: a moment's patience
+    for _ in 0..20 {
+        free = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if free || UnixStream::connect(&opts.sock).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !free || UnixStream::connect(&opts.sock).is_ok() {
         eprintln!("hub: already running ({})", opts.sock.display());
         return Ok(());
     }
@@ -368,6 +388,7 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
     let devices = store.devices();
     let listener = ma_core::server::bind(&opts.sock)?;
     let hub = Arc::new(Hub {
+        started: Instant::now(),
         name: opts.name.clone().unwrap_or_else(net::computer_name),
         local: net::local_name(),
         st: Mutex::new(State {
@@ -399,6 +420,7 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
             unlock: unlock::Limits::default(),
             locked: false,
             can_type: false,
+            had_one: false,
         }),
         push,
         conns: AtomicUsize::new(0),
@@ -433,6 +455,9 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
     let mut ticks = 0u64;
     while !hub.quit.load(Ordering::SeqCst) && !stop() {
         hub.tick();
+        if hub.quit.load(Ordering::SeqCst) {
+            break;
+        }
         if ticks.is_multiple_of(5) {
             hub.look_at_screen();
         }
@@ -443,7 +468,7 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
                 binary.exec();
             }
             // a /tmp sweeper took the socket file: make it again (the connections that are up stay)
-            if !hub.opts.sock.exists() {
+            if !hub.opts.sock.exists() && !hub.quit.load(Ordering::SeqCst) {
                 match ma_core::server::bind(&hub.opts.sock) {
                     Ok(listener) => {
                         let hub = hub.clone();
@@ -456,6 +481,9 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
         std::thread::sleep(Duration::from_millis(200));
     }
     hub.shutdown();
+    // the next hub may start while the last notes leave (the removal of a revoked phone's notifications)
+    drop(lock);
+    hub.push.flush();
     Ok(())
 }
 
@@ -539,6 +567,28 @@ impl Hub {
         if changed || spent || relay_changed || st.devices.len() != before {
             tell_watchers(st);
         }
+        self.leave_if_idle(st);
+    }
+
+    /// The hub is there for a paired device or a code on offer (and finishes a secret it is asking for). With neither it ends: at once when
+    /// it had one before, else after the wait for a first code.
+    fn leave_if_idle(&self, st: &mut State) {
+        let Some(wait) = self.opts.wait else { return };
+        if st.asking && st.devices.is_empty() && st.code.is_none() {
+            return;
+        }
+        if !st.devices.is_empty() || st.code.is_some() {
+            st.had_one = true;
+        } else if (st.had_one || self.started.elapsed() >= wait) && !self.quit.load(Ordering::SeqCst) {
+            eprintln!("hub: no paired device and no code on offer: stopping");
+            self.leave();
+        }
+    }
+
+    /// End the main loop. The socket goes at once: whoever asks next starts a new hub rather than talk to this one.
+    fn leave(&self) {
+        self.quit.store(true, Ordering::SeqCst);
+        let _ = std::fs::remove_file(&self.opts.sock);
     }
 
     /// Ask Tailscale every half minute, when its addresses are served (its command can take seconds: never under the lock).
@@ -1003,7 +1053,7 @@ fn admin(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: &Sender<Value>, v: &Va
                 hub.set_mode(&mut st, id, mode);
             }
         }
-        "quit" => hub.quit.store(true, Ordering::SeqCst),
+        "quit" => hub.leave(),
         "unlock" => {
             let Some(on) = v["on"].as_bool() else { return };
             st.cfg.unlock = on;
@@ -1029,6 +1079,8 @@ fn admin(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: &Sender<Value>, v: &Va
     if !matches!(cmd, "status" | "watch" | "quit") {
         hub.listen(&mut st);
     }
+    // before the answer: after it, the caller must not find a hub that is about to end
+    hub.leave_if_idle(&mut st);
     let _ = tx.send(status(&st));
     if !matches!(cmd, "status" | "watch") {
         for (id, w) in &st.watchers {

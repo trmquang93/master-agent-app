@@ -195,7 +195,7 @@ One process on the Mac, the [hub](docs/hub/README.md), serves every window. Pair
 | Same Wi-Fi, or Tailscale | free |
 | Any other network | the app's **Remote Access** subscription ($0.99 a month, 7 days free), or [your own relay](relay/README.md); sealed end to end |
 
-The web page is HTTPS only and needs Tailscale: run `master-agent hub https on` once. `master-agent hub install` starts the hub at login; `master-agent hub remote off` keeps it on your own network. Lost a phone? `Ctrl-] m`, `d`, revoke it. Details and limits: [docs/hub](docs/hub/README.md), [app](mobile/README.md), [privacy](mobile/PRIVACY.md).
+The web page is HTTPS only and needs Tailscale: run `master-agent hub https on` once. `master-agent hub install` starts the hub at login while a device is paired; `master-agent hub remote off` keeps it on your own network. Lost a phone? `Ctrl-] m`, `d`, revoke it. Details and limits: [docs/hub](docs/hub/README.md), [app](mobile/README.md), [privacy](mobile/PRIVACY.md).
 
 ### Unlock the Mac
 
@@ -220,7 +220,7 @@ An agent needs a password, one-time code or token: a hidden-input box opens on t
 
 | | |
 |---|---|
-| Needs | master-agent 0.12.0 or later with the hub running (`master-agent hub install`), and a tool that asks: [safari-mcp](https://github.com/trmquang93/safari-mcp) (installed separately from that repository; the npm package of the same name is another project) |
+| Needs | master-agent 0.12.0 or later with a paired device (the [hub](docs/hub/README.md#when-it-runs) runs only then), and a tool that asks: [safari-mcp](https://github.com/trmquang93/safari-mcp) (installed separately from that repository; the npm package of the same name is another project) |
 | On the phone | the iPhone or iPad app paired with control (not the web page). No phone: the Mac box alone works |
 | Where the value can go | a field of an https page in Safari, the login Keychain, a file (mode 600, never one git would commit), or one command you read whole first |
 | What is stored | the hub keeps and logs nothing; the value stays only where you sent it |

@@ -337,7 +337,7 @@ pub fn run(listen: SocketAddr) -> Result<()> {
     let dir = PathBuf::from(format!("/tmp/ma-hub-demo-{}", std::process::id()));
     let paths = Paths { dir: dir.join("hub"), sock: dir.join("hub.sock") };
     ma_core::server::bind(&paths.sock).and_then(|_| std::fs::remove_file(&paths.sock)).context("cannot use the demo folder")?;
-    let opts = server::Options { dir: paths.dir.clone(), sock: paths.sock.clone(), listen: Some(listen), web_listen: None, pair_ttl: Duration::from_secs(365 * 24 * 3600), reusable_code: true, name: Some("Demo Mac".into()), screen: demo_screen(&dir)? };
+    let opts = server::Options { dir: paths.dir.clone(), sock: paths.sock.clone(), listen: Some(listen), web_listen: None, pair_ttl: Duration::from_secs(365 * 24 * 3600), wait: None, reusable_code: true, name: Some("Demo Mac".into()), screen: demo_screen(&dir)? };
     let push = push::configured(&Paths::from_env().dir);
     let hub = std::thread::spawn(move || server::run(opts, push, &|| crate::STOP.load(Ordering::SeqCst)));
     let t = Instant::now();

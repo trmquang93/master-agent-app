@@ -75,6 +75,8 @@ impl World {
             ("SSH_CONNECTION", "1 2 3 4".into()),
             ("MASTER_AGENT_DIR", at("s")),
             ("MASTER_AGENT_HUB_DIR", at("hub")),
+            // `hub run` of a test stays for its first code (a window's own hub is told `--wait 0`, as anywhere)
+            ("MASTER_AGENT_HUB_WAIT", "600".into()),
             // every hub of the test, also one a window starts by itself, listens on loopback only
             ("MASTER_AGENT_HUB_LISTEN", "127.0.0.1:0".into()),
             // the web page's listener, which the test speaks to as the HTTPS front in front of it would
@@ -274,7 +276,8 @@ impl Win {
                 grid.push(line.iter().map(|p| p.1).collect());
             }
         }
-        if grid.is_empty() {
+        // a screen read half-drawn has rows of unlike width
+        if grid.is_empty() || grid.iter().any(|r| r.len() != grid[0].len()) {
             return None;
         }
         let (scale, h, w) = (6, grid.len() * 6, grid[0].len() * 6);
@@ -774,8 +777,9 @@ fn the_panel_shows_a_code_that_pairs_and_revokes_and_a_pane_may_not_manage_devic
     alpha.send(PREFIX);
     alpha.send(b"m");
     let t = alpha.wait_for("paired devices (0)");
-    assert!(t.contains("Network:") && t.contains("No code on offer"), "{t}");
-    w.wait_masters(1);
+    assert!(t.contains("no hub runs"), "{t}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(UnixStream::connect(w.sock()).is_err(), "looking at the panel starts no hub");
     alpha.send(b"s");
     let url = until("a readable code", || alpha.qr());
     assert!(!alpha.text().contains("masteragent://"), "the secret is in the code only, never in words");
@@ -2580,4 +2584,171 @@ fn another_relay_for_remote_access_leaves_notifications_where_they_are() {
     assert_eq!(at, meet.url);
     let phone = until("the code at the other relay", || away(&at, &room, With::Code(secret), None).ok());
     assert_eq!((phone.welcome["relay"].as_str(), phone.welcome["remote"]["url"].as_str()), (Some(push.url.as_str()), Some(meet.url.as_str())));
+}
+
+// ---- a hub only while a device is paired -------------------------------------------------------------------------
+
+/// No hub process: nothing answers on its socket and nothing holds its folder's lock.
+fn no_hub(w: &World) -> bool {
+    let lock = std::fs::File::options().write(true).open(w.dir.join("hub/hub.lock"));
+    let free = lock.map_or(true, |f| unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&f), libc::LOCK_EX | libc::LOCK_NB) } == 0);
+    free && UnixStream::connect(w.sock()).is_err()
+}
+
+/// `master-agent hub …` as the person types it: (it succeeded, what it said).
+fn cli(w: &World, args: &[&str]) -> (bool, String) {
+    let o = w.command("cli", args).env_remove("MASTER_AGENT_HUB_WAIT").output().unwrap();
+    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+fn cli_pair(w: &World, mode: &[&str]) -> Phone {
+    let (ok, t) = cli(w, &[&["hub", "pair", "--show-url"], mode].concat());
+    assert!(ok, "{t}");
+    pair(t.lines().find(|l| l.starts_with("masteragent://")).unwrap_or_else(|| panic!("no URL: {t}")))
+}
+
+/// Longer than a window waits between two looks for its hub.
+fn a_few_looks() {
+    std::thread::sleep(Duration::from_secs(5));
+}
+
+#[test]
+fn with_no_paired_device_there_is_no_hub() {
+    let w = World::new("none");
+    // what login (`hub install`) and a crash restart run: it ends at once, successfully, so launchd leaves it
+    let (ok, t) = cli(&w, &["hub", "run"]);
+    assert!(ok && t.contains("no paired device") && no_hub(&w), "{t}");
+    // a device not seen for seven days pairs again: it is not a paired one
+    let key = wire::B64.encode([1u8; 32]);
+    std::fs::write(w.dir.join("hub/devices.json"), json!({"devices": [{"id": "old", "key": key, "mode": "control", "last_seen_ms": 1}]}).to_string()).unwrap();
+    let (ok, t) = cli(&w, &["hub", "run"]);
+    assert!(ok && t.contains("no paired device") && no_hub(&w), "{t}");
+
+    // windows and a daemon never start one: a started hub would have written its log
+    let mut alpha = w.window("alpha", None, &[]);
+    let _gamma = w.daemon("gamma");
+    alpha.wait_for("(fake)");
+    a_few_looks();
+    assert!(no_hub(&w) && !w.dir.join("s/hub.log").exists(), "{}", w.log("s/hub.log"));
+    // nor does a window restarted from inside
+    alpha.send(PREFIX);
+    alpha.send(b"R");
+    alpha.wait_for("restart?");
+    alpha.send(b"e");
+    a_few_looks();
+    alpha.wait_for("(fake)");
+    assert!(no_hub(&w) && !w.dir.join("s/hub.log").exists(), "{}", w.log("s/hub.log"));
+
+    let (_, t) = cli(&w, &["hub", "status"]);
+    assert!(t.contains("not running: no paired device"), "{t}");
+    // a setting is saved by a hub that does not stay for it
+    for args in [&["hub", "unlock", "on"][..], &["hub", "net", "lan"], &["hub", "revoke", "all"]] {
+        let (ok, t) = cli(&w, args);
+        assert!(ok, "{args:?}: {t}");
+        until("the hub of one command to end", || no_hub(&w).then_some(()));
+    }
+    let saved: Value = serde_json::from_str(&w.log("hub/hub.json")).unwrap();
+    assert_eq!((&saved["unlock"], &saved["net"]), (&json!(true), &json!("lan")), "{saved}");
+}
+
+#[test]
+fn the_hub_runs_while_a_device_is_paired_and_ends_with_the_last() {
+    let w = World::new("paired");
+    let _alpha = w.window("alpha", None, &[]);
+    // `hub pair` starts the hub, and a phone pairs with it
+    let mut a = cli_pair(&w, &[]);
+    let mut b = cli_pair(&w, &["--view"]);
+    // past the wait for a first code: it stays for its devices
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(!no_hub(&w), "two paired devices and no hub");
+
+    // one of two revoked: it stays
+    let (_, t) = cli(&w, &["hub", "revoke", &a.kept.device]);
+    assert!(t.contains(&b.kept.device) && !t.contains(&a.kept.device), "{t}");
+    a.end();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(b.request(json!({"op": "ping", "ts": 1}))["ts"], 1);
+
+    // it went away (a crash, a restart of the Mac): the window starts it again for the one left, which is away
+    w.admin(json!({"t": "admin", "cmd": "quit"}));
+    b.end();
+    // the last one signs itself out: the hub ends, and the window does not bring it back
+    let mut b = until("the window to start the hub again", || resume(&b.kept).ok());
+    assert_eq!(b.request(json!({"op": "logout"}))["ok"], true);
+    until("the hub to end with its last device", || no_hub(&w).then_some(()));
+    a_few_looks();
+    assert!(no_hub(&w), "a window started a hub for nobody");
+
+    // pairing works again from nothing; revoked from the Mac, it ends at once, and the next command finds no hub on its way out
+    let _c = cli_pair(&w, &[]);
+    for _ in 0..3 {
+        let (ok, t) = cli(&w, &["hub", "revoke", "all"]);
+        assert!(ok, "{t}");
+        let _again = cli_pair(&w, &[]);
+    }
+    let (ok, t) = cli(&w, &["hub", "revoke", "all"]);
+    assert!(ok, "{t}");
+    until("the hub to end", || no_hub(&w).then_some(()));
+}
+
+#[test]
+fn an_open_pairing_keeps_the_hub_and_closing_it_with_nobody_paired_ends_it() {
+    let w = World::new("offer");
+    let start = |args: &[&str]| {
+        let p = Proc(w.command("offer", &[&["hub", "run"], args].concat()).env_remove("MASTER_AGENT_HUB_WAIT").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        until("the hub's socket", || UnixStream::connect(w.sock()).ok());
+        p
+    };
+    let ended = |p: &mut Proc| until("the hub to end", || p.0.try_wait().unwrap().filter(|s| s.success()));
+
+    // nobody asks for a code
+    let mut hub = start(&["--wait", "2"]);
+    ended(&mut hub);
+    assert!(no_hub(&w));
+
+    // the code runs out
+    let mut hub = start(&["--wait", "2", "--pair-ttl", "6"]);
+    w.pairing_url("control");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(hub.0.try_wait().unwrap().is_none(), "ended with a code on offer");
+    ended(&mut hub);
+    assert!(no_hub(&w));
+
+    // the code is withdrawn
+    let mut hub = start(&["--wait", "600"]);
+    let url = w.pairing_url("control");
+    w.admin(json!({"t": "admin", "cmd": "cancel"}));
+    ended(&mut hub);
+    assert!(no_hub(&w) && connect(&parse(&url).0[0], With::Code(parse(&url).1), (1, 1)).is_err());
+
+    // Esc on the panel, with nothing paired, is that withdrawal
+    let mut alpha = w.window("alpha", None, &[]);
+    alpha.wait_for("(fake)");
+    alpha.send(PREFIX);
+    alpha.send(b"m");
+    alpha.wait_for("no hub runs");
+    alpha.send(b"s");
+    until("a readable code", || alpha.qr());
+    assert!(!no_hub(&w));
+    alpha.send(b"\x1b");
+    until("the hub to end", || no_hub(&w).then_some(()));
+    alpha.send(PREFIX);
+    alpha.send(b"m");
+    alpha.wait_for("no hub runs");
+    a_few_looks();
+    assert!(no_hub(&w));
+}
+
+#[test]
+fn the_last_phone_removed_is_still_told_to_clear_its_notifications() {
+    let w = World::new("lastclear");
+    let relay = LocalRelay::start();
+    let mut hub = remote_hub(&w, &relay.url);
+    let mut phone = pair(&w.pairing_url("control"));
+    let ticket = relay.register(&"9d".repeat(32));
+    assert_eq!(phone.request(json!({"op": "push_register", "ticket": ticket, "clears": true}))["ok"], true);
+    w.admin(json!({"t": "admin", "cmd": "revoke_all"}));
+    until("the hub to end", || hub.0.try_wait().unwrap().filter(|s| s.success()));
+    let (_, payload) = relay.message(1);
+    assert!(payload["ma_clear"].is_string(), "{payload}");
 }

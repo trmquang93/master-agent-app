@@ -29,6 +29,7 @@ impl Hub {
             .env("MASTER_AGENT_HUB_LISTEN", "127.0.0.1:0")
             .env("MASTER_AGENT_RELAY", "")
             .env("MASTER_AGENT_NO_UPDATE", "1")
+            .env("MASTER_AGENT_HUB_WAIT", "600")
             .env("MASTER_AGENT_OSASCRIPT", self.dir.join("osascript"));
         c
     }

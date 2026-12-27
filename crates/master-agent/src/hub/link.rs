@@ -37,10 +37,10 @@ fn run(m: Arc<Manager>, paths: Paths) {
             if ma_core::server::peer_is_me(&s) {
                 session(&m, &images, &id, s);
             }
-        } else if started.is_none_or(|t| t.elapsed() >= START_EVERY) && paths.may_autostart() && !super::store::devices_in(&paths.dir).is_empty() {
+        } else if started.is_none_or(|t| t.elapsed() >= START_EVERY) && paths.may_autostart() && super::store::paired(&paths.dir) {
             // paired devices and no hub (the Mac was restarted): they must find it again
             started = Some(Instant::now());
-            super::spawn_hub();
+            super::spawn_hub(0);
         }
         std::thread::sleep(RETRY);
     }

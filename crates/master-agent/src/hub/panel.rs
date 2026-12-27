@@ -1,12 +1,15 @@
 //! A window's view of the hub for its panel (Ctrl-] m): the code, the paired devices, the network. An admin client of `hub.sock`
 //! that the window opens only when the panel is asked for; the hub then says every change.
-use super::Paths;
+use super::{store, Paths};
 use crate::remote;
 use ma_ui::remote::{Anywhere, HubCtl, HubDevice, HubPairing, HubStatus, Net, Tail, WebLink};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+const ENDED: &str = "the hub ended";
 
 #[derive(Default)]
 struct State {
@@ -47,8 +50,10 @@ impl Panel {
         let (paths, state) = (self.paths.clone(), self.st.clone());
         std::thread::spawn(move || {
             let end = |why: &str| {
+                // a hub that ended because nothing is paired is no error: the panel says that none runs
+                let why = (why != ENDED || store::paired(&paths.dir)).then(|| why.to_string());
                 let mut st = state.lock().unwrap();
-                (st.running, st.tx, st.status, st.error) = (false, None, None, Some(why.to_string()));
+                (st.running, st.tx, st.status, st.error) = (false, None, None, why);
                 st.queued.clear();
             };
             let Some(s) = super::connect(&paths) else { return end("the hub did not start (see hub.log next to the sockets)") };
@@ -78,11 +83,21 @@ impl Panel {
                     _ => {}
                 }
             }
-            end("the hub ended")
+            end(ENDED)
         });
     }
 
+    /// No hub, and none wanted until somebody asks for a code.
+    fn idle(&self) -> bool {
+        let st = self.st.lock().unwrap();
+        !st.running && st.error.is_none() && self.paths.may_link()
+    }
+
     fn send(&self, mut msg: Value) {
+        // only a code starts a hub where none is: Esc (cancel) or a setting must not
+        if msg["cmd"] != "pair" && !self.st.lock().unwrap().running && !store::paired(&self.paths.dir) {
+            return;
+        }
         msg["t"] = "admin".into();
         self.follow();
         let mut st = self.st.lock().unwrap();
@@ -98,10 +113,18 @@ impl Panel {
 
 impl HubCtl for Panel {
     fn open(&self) {
-        self.follow()
+        // nothing paired and no hub up: the panel says so, and asking for a code starts one
+        if !self.paths.may_link() || store::paired(&self.paths.dir) || UnixStream::connect(&self.paths.sock).is_ok() {
+            self.follow()
+        } else {
+            self.st.lock().unwrap().error = None;
+        }
     }
 
     fn status(&self) -> HubStatus {
+        if self.idle() {
+            return HubStatus { idle: true, ..HubStatus::default() };
+        }
         let mut st = self.st.lock().unwrap();
         let error = st.error.clone();
         let Some((v, at)) = st.status.clone() else { return HubStatus { error, ..HubStatus::default() } };
@@ -133,6 +156,7 @@ impl HubCtl for Panel {
             })
             .collect();
         HubStatus {
+            idle: false,
             connected: true,
             anywhere: Anywhere { on: v["remote"]["on"] == true, relay: v["remote"]["relay"] == true, state: v["remote"]["state"].as_str().unwrap_or("off").to_string() },
             net: super::net::parse(v["net"].as_str()).unwrap_or(Net::Lan),
