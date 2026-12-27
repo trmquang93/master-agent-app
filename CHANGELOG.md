@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Phone app: for an account with no 5-hour limit (Ultra) the usage ring and the master's card showed "–". They now show the weekly figure over all models, marked `wk` / `week`, and the Usage sheet says there is no 5-hour limit. Needs an app update only.
+
 ## [0.14.1] - 2026-12-27
 
 ### Changed

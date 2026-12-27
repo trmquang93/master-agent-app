@@ -46,6 +46,47 @@ fn an_account_without_limits_shows_no_number_and_says_why() {
     assert!(seen.contains("no plan limits") && !seen.contains("% used"), "{seen}");
 }
 
+/// An account claude reports no 5-hour limit for (a verified Ultra one): the weekly limits are all there is.
+fn without_session(app: &mut App, w: &str, keep: &[&str]) {
+    let report = app.rt.app.usage.get_mut(&("sample-mbp".into(), w.into())).and_then(|u| u.report.as_mut()).expect("a report");
+    report.limits.retain(|l| keep.contains(&l.kind.as_str()));
+    app.settle();
+}
+
+#[test]
+fn an_account_with_no_five_hour_limit_shows_the_week_and_says_it_is_the_week() {
+    let mut app = master("usage-week", "docs");
+    without_session(&mut app, "docs", &["weekly_all", "weekly_scoped"]);
+    let seen = app.see();
+    assert!(seen.contains("Usage: 41% of the weekly limit used, no 5-hour limit reported") && !seen.contains("current session"), "{seen}");
+    assert!(seen.contains("wk"), "the ring itself says which limit its number is: {seen}");
+    app.tap("usage:sample-mbp/docs");
+    let seen = app.see();
+    for words in ["5-hour limit", "None reported", "claude reports none for this account. The ring shows", "the week, all models.", "Weekly limits", "41% used"] {
+        assert!(seen.contains(words), "no {words:?} in {seen}");
+    }
+    assert!(!seen.contains("Current session"), "{seen}");
+}
+
+#[test]
+fn a_masters_card_names_the_week_when_its_number_is_the_weeks() {
+    let mut app = master("usage-week-card", "shop");
+    without_session(&mut app, "shop", &["weekly_all"]);
+    app.tap("back");
+    let seen = app.see();
+    assert!(seen.contains("14% week") && !seen.contains("14% used"), "{seen}");
+}
+
+#[test]
+fn one_models_week_is_never_shown_as_the_accounts() {
+    let mut app = master("usage-scoped", "docs");
+    without_session(&mut app, "docs", &["weekly_scoped"]);
+    assert!(app.see().contains("Usage: not available"), "{}", app.see());
+    app.tap("usage:sample-mbp/docs");
+    let seen = app.see();
+    assert!(seen.contains("None reported") && !seen.contains("The ring shows"), "{seen}");
+}
+
 #[test]
 fn a_mac_that_stopped_answering_leaves_numbers_marked_as_old() {
     let mut app = master("usage-offline", "shop");

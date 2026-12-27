@@ -64,8 +64,13 @@ impl Report {
     pub fn session(&self) -> Option<&Limit> {
         self.limits.iter().find(|l| l.session())
     }
+    /// What the ring and a master's card show: the 5-hour limit, or the week over all models for an account that has none (a
+    /// verified Ultra one). Never one model's week: that is not the account's.
+    pub fn headline(&self) -> Option<&Limit> {
+        self.session().or_else(|| self.limits.iter().find(|l| l.kind == "weekly_all"))
+    }
     pub fn stale(&self, now: u64) -> bool {
-        now.saturating_sub(self.at) > STALE_MS || self.session().is_some_and(|l| l.over(now))
+        now.saturating_sub(self.at) > STALE_MS || self.headline().is_some_and(|l| l.over(now))
     }
 }
 
@@ -202,6 +207,16 @@ mod tests {
         u.take(&read(86, NOW + HOUR), NOW);
         let r = u.report.unwrap();
         assert!(!r.stale(NOW) && r.stale(NOW + STALE_MS) && r.stale(NOW + HOUR) && r.session().unwrap().over(NOW + HOUR));
+    }
+
+    #[test]
+    fn without_a_five_hour_limit_the_week_is_told_and_goes_stale_when_it_ends() {
+        let mut u = Usage::default();
+        let limits = json!([{"kind": "weekly_scoped", "percent": 1, "resets_at": NOW + HOUR, "model": "Fable"}, {"kind": "weekly_all", "percent": 37, "resets_at": NOW + HOUR}]);
+        u.take(&json!({"ok": true, "age_ms": 0, "usage": {"limits": limits}}), NOW);
+        let r = u.report.unwrap();
+        assert_eq!(r.headline().map(|l| (l.kind.as_str(), l.percent)), Some(("weekly_all", 37.0)));
+        assert!(!r.stale(NOW) && r.stale(NOW + HOUR));
     }
 
     #[test]

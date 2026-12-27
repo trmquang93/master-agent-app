@@ -1,5 +1,5 @@
-//! The ring in a master's bar with the current session's percent, and the sheet it opens: every limit of the account that master runs
-//! under, when each resets and when they were read.
+//! The ring in a master's bar with the current session's percent (the week's, marked "wk", for an account with no 5-hour limit), and
+//! the sheet it opens: every limit of the account that master runs under, when each resets and when they were read.
 
 use super::kit::{mix, C, L, P, R};
 use super::sheet;
@@ -37,19 +37,19 @@ fn arc(p: &mut P, cx: f32, cy: f32, r: f32, part: f32, color: u32) {
     p.ui.path(&points, PathOpts { closed: false, fill: 0, stroke: color, width: 3.0 });
 }
 
-/// The current session's limit as held for `master`, and whether it may be out of date. Asking is what has it read.
+/// The limit that is shown (`Report::headline`) as held for `master`, and whether it may be out of date. Asking is what has it read.
 fn seen<'a>(app: &'a Phone, mac: &Mac, master: &str, now: u64) -> (Option<&'a Limit>, bool) {
     let key = (mac.saved.id.clone(), master.to_string());
     let report = app.usage.get(&key).and_then(|u| u.report.as_ref());
     app.usage_seen.borrow_mut().push(key);
     let old = mac.net != Net::Online || report.is_some_and(|r| r.stale(now));
-    (report.and_then(|r| r.session()).filter(|l| !l.over(now)), old)
+    (report.and_then(|r| r.headline()).filter(|l| !l.over(now)), old)
 }
 
-/// What a master's card says of the current session, and its colour: a dash while there is no number.
+/// What a master's card says of that limit, and its colour: a dash while there is no number.
 pub(super) fn line(app: &Phone, p: &P, mac: &Mac, master: &str) -> (String, u32) {
     match seen(app, mac, master, now_ms()) {
-        (Some(l), old) => (format!("{:.0}% used", l.percent), if old { p.c.faint } else if l.severity.as_deref().is_none_or(|s| s == "normal") { p.c.dim } else { ink(p, l, false) }),
+        (Some(l), old) => (format!("{:.0}% {}", l.percent, if l.session() { "used" } else { "week" }), if old { p.c.faint } else if l.severity.as_deref().is_none_or(|s| s == "normal") { p.c.dim } else { ink(p, l, false) }),
         (None, _) => ("usage –".to_string(), p.c.faint),
     }
 }
@@ -61,19 +61,28 @@ pub(super) fn ring(app: &Phone, p: &mut P, x: f32, top: f32, mac: &Mac, master: 
     }
     let c = p.c;
     let now = now_ms();
-    let (session, old) = seen(app, mac, master, now);
+    let (limit, old) = seen(app, mac, master, now);
     let (cx, cy, r) = (x + RING_W / 2.0, top + 26.0, 14.5);
     arc(p, cx, cy, r, 1.0, c.line2);
-    let (text, label) = match session {
+    let week = limit.is_some_and(|l| !l.session());
+    let (text, label) = match limit {
         Some(l) => {
             let color = ink(p, l, old);
             arc(p, cx, cy, r, (l.percent / 100.0).clamp(0.0, 1.0), color);
             let n = format!("{:.0}", l.percent);
-            (n.clone(), format!("Usage: {n}% of the current session used{}", if old { ", may be out of date" } else { "" }))
+            let of = if week { "of the weekly limit used, no 5-hour limit reported" } else { "of the current session used" };
+            (n.clone(), format!("Usage: {n}% {of}{}", if old { ", may be out of date" } else { "" }))
         }
         None => ("–".to_string(), "Usage: not available".to_string()),
     };
-    p.t(&text, x, cy - 7.5, RING_W, 11.5, true, if old || session.is_none() { c.faint } else { c.fg }, C);
+    let ink = if old || limit.is_none() { c.faint } else { c.fg };
+    if week {
+        // the week's number says so inside the ring, so it is not read as the 5-hour one
+        p.t(&text, x, cy - 10.5, RING_W, 11.0, true, ink, C);
+        p.t("wk", x, cy + 1.5, RING_W, 8.5, false, if old { c.faint } else { c.dim }, C);
+    } else {
+        p.t(&text, x, cy - 7.5, RING_W, 11.5, true, ink, C);
+    }
     p.hit(x, top + 4.0, RING_W, 44.0, &label, Action::Usage(mac.saved.id.clone(), master.to_string()));
 }
 
@@ -143,7 +152,13 @@ pub(super) fn draw(app: &Phone, p: &mut P, mac_id: &str, master_id: &str, left: 
     let warned: Vec<f32> = warnings.iter().map(|w| wrap(w, text_w, 13.5, false).len() as f32 * 19.0 + 6.0).collect();
 
     let (session, weekly): (Vec<&Limit>, Vec<&Limit>) = u.report.iter().flat_map(|r| &r.limits).partition(|l| l.session());
-    let cards_h = (session.len() + weekly.len()) as f32 * CARD_H + if weekly.is_empty() { 0.0 } else { 26.0 };
+    // an account with no 5-hour limit: said where that limit would be, so the week is not taken for it
+    let none = u.report.as_ref().filter(|r| r.session().is_none()).map(|r| {
+        let ring = if r.headline().is_some() { " The ring shows the week, all models." } else { "" };
+        wrap(&format!("claude reports none for this account.{ring}"), width - 64.0, 13.0, false)
+    });
+    let none_h = none.as_ref().map_or(0.0, |lines| 50.0 + lines.len() as f32 * 18.0);
+    let cards_h = none_h + (session.len() + weekly.len()) as f32 * CARD_H + if weekly.is_empty() { 0.0 } else { 26.0 };
     let read = u.report.as_ref().map(|r| {
         let ago = super::age(now.saturating_sub(r.at));
         let ago = if ago == "now" { "just now".to_string() } else { format!("{ago} ago") };
@@ -171,6 +186,15 @@ pub(super) fn draw(app: &Phone, p: &mut P, mac_id: &str, master_id: &str, left: 
         for (w, h) in warnings.iter().zip(&warned) {
             p.para(w, left + 20.0, y, text_w, 13.5, false, if u.report.is_some() || u.error.is_some() { c.busy_t } else { c.dim }, 6, L);
             y += h;
+        }
+        if let Some(lines) = &none {
+            p.boxed(left + 16.0, y, width - 32.0, none_h - 10.0, 16.0, c.raised, c.line);
+            p.t("5-hour limit", left + 32.0, y + 13.0, width - 160.0, 15.0, true, c.fg, L);
+            p.t("None reported", left + width - 148.0, y + 14.0, 116.0, 14.0, false, c.dim, R);
+            for (i, line) in lines.iter().enumerate() {
+                p.t(line, left + 32.0, y + 35.0 + i as f32 * 18.0, width - 64.0, 13.0, false, c.dim, L);
+            }
+            y += none_h;
         }
         for l in &session {
             card(p, l, left + 16.0, y, width - 32.0, old, now);
