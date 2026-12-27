@@ -1,4 +1,5 @@
 mod account;
+mod ask_resume;
 mod cloud_view;
 mod commands;
 mod handoff;
@@ -118,6 +119,9 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// The pane that asks whether to resume sessions on another account (the question is in MASTER_AGENT_QUESTION); exit 10 = yes
+    #[command(hide = true)]
+    AskResume,
     /// Run by claude's hooks: forward the event (stdin JSON) to the pane's master-agent; never fails
     Hook { event: String },
     /// The pane of a cloud worker: shows its claude.ai session from what the reader mod writes
@@ -405,7 +409,7 @@ fn resume_last_work() -> Result<home::Resumed, String> {
         return Err(v["error"].as_str().unwrap_or("the window refused").to_string());
     }
     let s = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-    Ok(home::Resumed { sid: s("sid"), line: s("line"), switched: v["switched"] == true, workers: v["workers"].as_array().map(|w| w.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default() })
+    Ok(home::Resumed { sid: s("sid"), line: s("line"), switched: v["switched"] == true, asked: v["asked"] == true, workers: v["workers"].as_array().map(|w| w.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default() })
 }
 
 fn ctl(raw: String, sock: Option<PathBuf>) -> Result<()> {
@@ -469,6 +473,7 @@ fn main() -> Result<()> {
         Some(Cmd::Hook { event }) => std::process::exit(hook(event)),
         Some(Cmd::CloudView { dir }) => std::process::exit(cloud_view::run(&dir)),
         Some(Cmd::WaitEvents) => std::process::exit(wait_events()),
+        Some(Cmd::AskResume) => std::process::exit(ask_resume::run()),
         Some(Cmd::Update { check, rollback, args }) => std::process::exit(update::run(cli.no_auto_update, check, rollback, &args)),
         Some(Cmd::Home { out }) => home_cmd(out),
         Some(Cmd::Hub { cmd }) => hub::run(cmd),
@@ -671,9 +676,7 @@ fn ui(cli: Cli) -> Result<()> {
     let (m, sock, token) = boot_with(None, &cli.state_file, Config { colors: shared_colors(ma_ui::termprobe::probe()), ..base })?;
     let size = ratatui::crossterm::terminal::size().map(|(c, r)| (r.saturating_sub(2).max(5), c)).unwrap_or((24, 80));
     let mut restarted = restart::take_from_env();
-    if let Some(mf) = restarted.as_mut() {
-        account::gate(&m, &cli.claude, mf);
-    }
+    let ask_account = restarted.as_mut().and_then(|mf| account::gate(&m, &cli.claude, mf).ask);
     let mut restore_ui = restart::take_ui_from_env();
     let mut notice = restart::take_note().or_else(|| cli.remote_web.is_some().then(|| REMOTE_WEB_GONE.to_string()));
     if let Some(n) = &notice {
@@ -683,6 +686,10 @@ fn ui(cli: Cli) -> Result<()> {
     let (master, shim, ask) = spawn_master(&m, &token, &claude, size)?;
     restart::spawn_done();
     m.master.store(master, Ordering::SeqCst);
+    // (before the saved state starts: it is not written while the question is open)
+    if let Some(a) = ask_account {
+        a.run(&m);
+    }
     account::install(&m, shim.is_some());
     update::start(&m, cli.no_auto_update);
     hub::link::start(m.clone());
@@ -826,14 +833,15 @@ fn daemon(claude: Vec<String>, no_update: bool) -> Result<()> {
     }
     let (m, sock, token) = boot_with(Some(sock), &Some(state.clone()), base)?;
     let mut restarted = restart::take_from_env();
-    if let Some(mf) = restarted.as_mut() {
-        account::gate(&m, &claude, mf);
-    }
+    let ask_account = restarted.as_mut().and_then(|mf| account::gate(&m, &claude, mf).ask);
     let claude = restart::master_argv(&claude, restarted.as_ref());
     let (master, shim, ask) = spawn_master(&m, &token, &claude, (40, 120))?;
     restart::spawn_done();
     m.master.store(master, Ordering::SeqCst);
     m.ask_master.store(ask, Ordering::SeqCst);
+    if let Some(a) = ask_account {
+        a.run(&m);
+    }
     daemon_loop(&m, &sock, &state, None, shim, no_update, restarted, None, true);
     Ok(())
 }

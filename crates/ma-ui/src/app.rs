@@ -1086,6 +1086,9 @@ impl App {
 
     /// The restart box lists busy panes and unsent drafts: it is drawn from the state as of now, not from the last refresh (up to a second old).
     fn open_restart_box(&mut self) {
+        if self.m.asking_account.load(std::sync::atomic::Ordering::SeqCst) {
+            return self.banner("answer the account question first");
+        }
         self.info_at = Instant::now() - Duration::from_secs(10);
         self.mode = Mode::Restart;
     }
@@ -1176,7 +1179,11 @@ impl App {
         match (&v.step, r) {
             (account::Step::Switching, Ok(ok)) => {
                 self.mode = Mode::Normal;
-                self.banner(format!("the master opens with {}: nothing of the old account is resumed", ok["name"].as_str().unwrap_or("")));
+                let name = ok["name"].as_str().unwrap_or("");
+                self.banner(match ok["asked"] == true {
+                    true => format!("{name}: answer the question in the master's pane (resume, or start fresh)"),
+                    false => format!("the master opens with {name}: nothing of the old account is resumed"),
+                });
             }
             (account::Step::Switching, Err(e)) => {
                 v.step = account::Step::Choose;

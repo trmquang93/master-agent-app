@@ -252,7 +252,7 @@ The prefix is `Ctrl-]` (change it with `--prefix` or `MASTER_AGENT_PREFIX`), the
 | `m` | phone or browser: pairing code, paired devices |
 | `u` | update: check now, restart to apply, auto-update on / off |
 | `d` | detach (attach mode) |
-| `a` | account: the saved commands with who each is signed in to; Enter opens the master again with another one (nothing is resumed, see below) |
+| `a` | account: the saved commands with who each is signed in to; Enter opens the master again with another one (asks whether to resume the sessions there, see below) |
 | `R`, then `y` | restart the app, asks first. `y`: the new binary runs in this terminal and the panes keep running (turns, unsent text, tool processes; standalone hands them to a daemon, so closing the terminal then leaves them running); `e`: restart everything, the master and workers resume their sessions |
 | `q`, then `y` | quit: ends the master and every worker (sessions stay on disk) |
 | `?` | help |
@@ -283,7 +283,18 @@ flowchart TB
 
 ### Another account
 
-A session belongs to the Claude account that started it. When the master opens on another account than the work ran on (`/login`, another saved command, `Ctrl-] a`, a restart, "Resume the last work"), nothing is resumed: the old workers are closed, the master gets one `ACCOUNT` message with a reference file for each (`<notes>/refs/`) and starts new workers for what is unfinished. On the same account everything is resumed as before. The window asks `claude auth status` and keeps only hashes of the answer; it reads no credential.
+A session belongs to the Claude account that started it. When the master opens on another account than the work ran on (`/login`, another saved command, `Ctrl-] a`, a restart, "Resume the last work"), the window asks once, for the master and every unfinished worker: **Resume on another account?** It names the account (email masked) and about how many tokens are read again there. Only you can answer: in the window, or from the phone or browser (two buttons, no app update).
+
+| Answer | What happens |
+| --- | --- |
+| **Yes** | Each old pane is closed. Only those sessions' files are copied to the new account's config folder (readable by you alone, never over a file; the originals stay). claude resumes each as a new branch (`--resume <old> --fork-session --session-id <new>`), the window answers claude's two "This session belongs to another account" questions, and notes, focus and claims move to the new id. A worker is then told to check its files and jobs and continue. |
+| **No** (the default) | Nothing is copied. The old workers are closed, and the master gets one `ACCOUNT` message with a reference file for each (`<notes>/refs/`) and starts new workers for what is unfinished. |
+
+- A session that cannot be resumed goes the **No** way, with a notice.
+- Folder trust on the new account stays your question.
+- The history, and what was read into it, is shared with the new account. Its earlier thinking cannot be used by another organization, and paths claude saved for long tool output still point into the old config folder.
+- Finished workers are not resumed. On the same account everything is resumed as before.
+- The window asks `claude auth status` and keeps only hashes of the answer and the config folder; it reads no credential.
 
 ## Notifications
 
@@ -331,7 +342,7 @@ No. It writes nothing to `~/.claude`. Its own files: `~/.config/master-agent/` (
 <details>
 <summary><b>Which account do workers use?</b></summary>
 
-The one of the master's `claude` (`CLAUDE_CONFIG_DIR`), also when it is set only by an alias. When the master moves to another account (`Ctrl-] a`, `/login`, another saved command), the old workers are closed, none is resumed, and the master starts new ones for what is unfinished: see [Another account](#another-account).
+The one of the master's `claude` (`CLAUDE_CONFIG_DIR`), also when it is set only by an alias. When the master moves to another account (`Ctrl-] a`, `/login`, another saved command), the window asks whether to resume the sessions there or to start new workers from reference files: see [Another account](#another-account).
 
 </details>
 

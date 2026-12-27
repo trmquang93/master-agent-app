@@ -147,7 +147,7 @@ impl View {
                 if !self.note.is_empty() {
                     l.push(self.note.clone());
                 }
-                l.push("Enter  switch: the master opens again with it, nothing is resumed   Esc  close".into());
+                l.push("Enter  switch; you are asked before anything is resumed   Esc  close".into());
             }
             Step::Busy => {
                 l.push(format!("Busy: {}.", busy.join(", ")));

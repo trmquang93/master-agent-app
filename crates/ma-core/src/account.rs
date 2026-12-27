@@ -50,6 +50,8 @@ pub struct Status {
     pub who: Option<Who>,
     pub email: String,
     pub plan: String,
+    /// claude's `configDirectory` for this sign-in ("" not said): where its sessions live
+    pub config_dir: String,
 }
 
 /// The JSON of `claude auth status`, whatever a shell's start files printed around it.
@@ -60,7 +62,7 @@ pub fn parse_status(text: &str) -> Option<Status> {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let (org, email) = (s("orgId"), s("email"));
     let who = (logged_in && !(org.is_empty() && email.is_empty())).then(|| Who::new(&org, &email));
-    Some(Status { who, email, plan: s("subscriptionType") })
+    Some(Status { who, email, plan: s("subscriptionType"), config_dir: s("configDirectory") })
 }
 
 /// Run `cmd` (a command ending in `auth status`) in a session of its own (an interactive shell must not take the window's terminal).

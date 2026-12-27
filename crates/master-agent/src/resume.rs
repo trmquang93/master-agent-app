@@ -276,6 +276,10 @@ impl Saver {
 
     /// One look: write when something changed (or the last write is old). \`last\`: the window is ending, this is the final state.
     fn write(&self, last: bool) {
+        // while the account question is open the window is between the two accounts: the file keeps what there was before it
+        if self.m.asking_account.load(Ordering::SeqCst) {
+            return;
+        }
         let mut st = self.st.lock().unwrap();
         if st.done || (!last && self.m.shutdown.load(Ordering::SeqCst)) {
             return;
@@ -320,7 +324,12 @@ impl Saver {
         let mut go = Manifest { at: mf.at, sid: master.clone(), line: line.clone(), who: mf.who.clone(), transcript: mf.transcript.clone(), master_cut: mf.master_cut && master.is_some(), master_draft: false, workers, folder: None, owner: None };
         drop(st);
         // another account than the work ran on: its sessions are not resumed (the home screen runs the line without --resume)
-        let switched = crate::account::gate(&self.m, &[], &mut go);
+        let gate = crate::account::gate(&self.m, &[], &mut go);
+        let (switched, asked) = (gate.switched, gate.ask.is_some());
+        let line = line.filter(|_| !asked);
+        if let Some(ask) = gate.ask {
+            ask.run(&self.m);
+        }
         let (master, workers) = (go.sid.clone(), go.workers.clone());
         let mut st = self.st.lock().unwrap();
         st.sticky = master.clone().map(|sid| (sid, line.clone()));
@@ -329,7 +338,7 @@ impl Saver {
         drop(st);
         self.write(false);
         crate::restore::after_boot(self.m.clone(), go, crate::restore::Mode::Resume);
-        Ok(json!({"sid": master, "line": line, "switched": switched, "workers": workers.iter().map(|w| w.name.clone()).collect::<Vec<_>>(), "saved": mf.at}))
+        Ok(json!({"sid": master, "line": line, "switched": switched, "asked": asked, "workers": workers.iter().map(|w| w.name.clone()).collect::<Vec<_>>(), "saved": mf.at}))
     }
 }
 

@@ -33,6 +33,10 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      `auth status`   answers from $CLAUDE_CONFIG_DIR/fake-account.json (else ~/.claude/fake-account.json), like claude does about its sign-in;
                      without the file: an account named after the folder
      FAKE_MODE=owner the question of a session started by another account (the captured 2.1.358 screen): input is logged and ignored
+     FAKE_PER_ACCOUNT=dir (with FAKE_SESSIONS; dir holds every config folder of the test) sessions live under $CLAUDE_CONFIG_DIR/projects/<folder>/ like claude's, with a session-owner record and
+                     token usage; `--resume X --fork-session --session-id Y` needs X there, and asks its two questions when X ran under another
+                     organization (2.1.358). A file refuse-fork-<folder> in the config dir makes such a fork fail at once; branch-to-<folder>
+                     holds the id a fork ends on instead of the one given
      FAKE_LINKS=1    lines of links under the header: an OSC 8 link, an OSC 8 file: link to the cwd and one to /etc/hosts, a plain URL, and one URL claude-style (an OSC 8 per row, the same id and the whole URI on each)
      FAKE_MOUSE=1    ask for mouse reports (1003 + 1006) like claude does
      FAKE_IMAGES=1   like claude with an image path in the prompt: every absolute path to a png / jpg / gif / webp in a submitted message is opened and described
@@ -73,6 +77,7 @@ if ["auth", "status"] in (sys.argv[1:3], sys.argv[-2:]):
     except (OSError, ValueError):
         _name = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "")).lstrip(".") or "default"
         _who = {"loggedIn": True, "email": _name + "@example.com", "subscriptionType": "pro", "orgName": None}
+    _who.setdefault("configDirectory", _dir)
     print(json.dumps(_who))
     sys.exit(0 if _who.get("loggedIn") else 1)
 if sys.argv[1:3] == ["-p", "/usage"]:  # the report of the account's limits, as claude 2.1.358 gives it
@@ -113,17 +118,46 @@ for _flag in ("--resume", "--session-id"):  # like claude: the session id it was
     if _flag in sys.argv[:-1]:
         SID = sys.argv[sys.argv.index(_flag) + 1]
 TRANSCRIPT = os.environ.get("FAKE_TRANSCRIPT") or (os.path.join(os.path.expanduser("~"), ".claude", "projects", "fake", SID + ".jsonl") if os.environ.get("FAKE_SESSIONS") else "")
+if os.environ.get("FAKE_ARGV"):  # one json line per start: what the window launched this claude with
+    with open(os.environ["FAKE_ARGV"], "a") as _f:
+        _f.write(json.dumps(sys.argv[1:]) + "\n")
+PER_ACCOUNT = bool(os.environ.get("FAKE_PER_ACCOUNT") and os.environ.get("FAKE_SESSIONS"))
+CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+SLUG = re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+OWNER_RECORD = None  # the organization this claude writes into its session, per account
+FORKED_FROM = None  # (--fork-session) the records of the old session, its organization
+if PER_ACCOUNT:
+    # never a real account's folder: the tests' own folders only
+    if not os.path.realpath(CONFIG).startswith(os.path.realpath(os.environ["FAKE_PER_ACCOUNT"]) + os.sep):
+        sys.exit("fake claude: CLAUDE_CONFIG_DIR %s is outside the test's folder" % CONFIG)
+    try:  # a claude that ends a fork on another id than the one it was given
+        with open(os.path.join(CONFIG, "branch-to-" + os.path.basename(os.getcwd()))) as _f:
+            SID = _f.read().strip() if "--fork-session" in sys.argv else SID
+    except OSError:
+        pass
+    TRANSCRIPT = os.path.join(CONFIG, "projects", SLUG, SID + ".jsonl")
+    try:
+        with open(os.path.join(CONFIG, "fake-account.json")) as _f:
+            OWNER_RECORD = json.load(_f).get("orgId")
+    except (OSError, ValueError):
+        pass
+    if "--fork-session" in sys.argv:
+        _old = sys.argv[sys.argv.index("--resume") + 1]
+        _path = os.path.join(CONFIG, "projects", SLUG, _old + ".jsonl")
+        if os.path.exists(os.path.join(CONFIG, "refuse-fork-" + os.path.basename(os.getcwd()))) or not os.path.exists(_path):
+            sys.stdout.write("No conversation found with session ID: %s\r\n" % _old)
+            sys.stdout.flush()
+            sys.exit(1)
+        with open(_path) as _f:
+            FORKED_FROM = [json.loads(l) for l in _f]
 if TRANSCRIPT:
     os.makedirs(os.path.dirname(TRANSCRIPT), exist_ok=True)
 # where prompts are written down: the transcript, else (a claude always has one) a file of its own, which nothing else reads
 PROMPTS = TRANSCRIPT or (os.environ["FAKE_LOG"] + ".prompts" if os.environ.get("FAKE_HOOKS") else "")
-if os.environ.get("FAKE_ARGV"):  # one json line per start: what the window launched this claude with
-    with open(os.environ["FAKE_ARGV"], "a") as _f:
-        _f.write(json.dumps(sys.argv[1:]) + "\n")
 if os.environ.get("FAKE_SESSIONS"):  # a session exists once it was started; --resume of one that does not is what claude refuses
     os.makedirs(os.environ["FAKE_SESSIONS"], exist_ok=True)
     _known = os.path.join(os.environ["FAKE_SESSIONS"], SID)
-    if "--resume" in sys.argv[:-1] and not os.path.exists(_known):
+    if "--resume" in sys.argv[:-1] and not os.path.exists(_known) and "--fork-session" not in sys.argv:
         sys.stdout.write("No conversation found with session ID: %s\r\n" % SID)
         sys.stdout.flush()
         sys.exit(1)
@@ -157,6 +191,8 @@ def stamp():
 def answer(entry):
     """A transcript record of an answer, with the model and effort it was made with, as claude files them."""
     m = MODELS[model["at"]]
+    if PER_ACCOUNT:
+        entry["message"]["usage"] = {"input_tokens": 2, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 500, "output_tokens": 10}
     entry["timestamp"] = stamp()
     entry["message"]["model"] = m[1]
     if m[3]:
@@ -282,7 +318,10 @@ def log_raw(data):
 
 
 PERM_OPTS = ["Yes", "Yes, and always allow access to " + os.getcwd() + " from this project", "Yes, and switch to auto mode · auto mode handles these prompts for you", "No"]
-state = {"mode": MODE if MODE in ("trust", "owner") else "idle", "choice": 0, "busy_until": 0.0, "last": [], "note": "", "dirty": True}
+_orgs = [r.get("organizationUuid") for r in FORKED_FROM or [] if r.get("type") == "session-owner"]
+if _orgs and _orgs[-1] != OWNER_RECORD:
+    MODE = "owner1"
+state = {"mode": MODE if MODE in ("trust", "owner", "owner1") else "idle", "choice": 0, "busy_until": 0.0, "last": [], "note": "", "dirty": True}
 draft = b""
 stash = b""  # Ctrl+S: the prompt set aside (FAKE_NO_STASH: the key does nothing)
 
@@ -304,6 +343,19 @@ def draw():
         put(10, " " + ("❯ " if state["choice"] == 0 else "  ") + "No, exit")
         put(11, " " + ("❯ " if state["choice"] == 1 else "  ") + "Yes, I trust this folder")
         put(13, " enter to confirm · esc to cancel")
+        out.append("\x1b[?2026l")
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+        return
+    if state["mode"] in ("owner1", "owner2"):
+        first = state["mode"] == "owner1"
+        title = "This session belongs to another account" if first else "Copy this session to user@example.com?"
+        options = ["Exit Claude Code", "Change login", "Copy to user@example.com and continue"] if first else ["Continue", "Go Back"]
+        lines = ["▔" * (cols - 1), "  " + title, "", "  Started as    another account" if first else "  Continuing this conversation in a new account shares its history.", ""]
+        lines += ["  %s %s" % ("❯" if state["choice"] == i else " ", o) for i, o in enumerate(options)]
+        lines += ["", "  enter to confirm · n to exit"]
+        for i, l in enumerate(lines):
+            put(rows - len(lines) + i, l)
         out.append("\x1b[?2026l")
         sys.stdout.write("".join(out))
         sys.stdout.flush()
@@ -497,7 +549,11 @@ def submit(woken=None):
     hook("UserPromptSubmit", prompt=text if woken else text[:50])
     if record:
         with open(PROMPTS, "a") as f:
+            if PER_ACCOUNT:
+                f.write(json.dumps({"type": "session-owner", "organizationUuid": OWNER_RECORD, "sessionId": SID}) + "\n")
             f.write(json.dumps(record) + "\n")
+            if PER_ACCOUNT:  # claude writes its first answer while the turn still runs
+                f.write(answer({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "text", "text": "working"}]}}))
     state["last"] = ["⏺ " + woken if woken else "❯ " + text.split("\n")[0][:80]]
     state["busy_until"] = time.time() + WORK
     state["pending_answer"] = 1 if woken else len(text.split("\n"))
@@ -563,6 +619,8 @@ def on_bytes(data, final=False):
                 state["choice"] = 1 if pending[2:3] == b"B" else 0
             elif state["mode"] == "trust":
                 state["choice"] = 1 if pending[2:3] == b"B" else 0
+            elif state["mode"] in ("owner1", "owner2"):
+                state["choice"] = min(2 if state["mode"] == "owner1" else 1, max(0, state["choice"] + (1 if pending[2:3] == b"B" else -1)))
             elif state["mode"] == "permission":
                 state["choice"] = min(len(PERM_OPTS) - 1, state["choice"] + 1) if pending[2:3] == b"B" else max(0, state["choice"] - 1)
             pending = pending[3:]
@@ -580,6 +638,21 @@ def on_bytes(data, final=False):
                     state["mode"] = "idle"
                 continue
             if state["mode"] == "owner":
+                continue
+            if state["mode"] in ("owner1", "owner2"):
+                # what reached the question: each answer, and anything else typed at it
+                note({"sid": SID, "dialog": state["mode"], **({"choice": state["choice"]} if ch == b"\r" and not pasting else {"typed": ch.decode("latin-1")})})
+                if ch == b"\r" and not pasting:
+                    if state["mode"] == "owner1":
+                        if state["choice"] == 0:
+                            sys.exit(0)
+                        if state["choice"] == 2:
+                            state.update(mode="owner2", choice=1)  # the highlight is on "Go Back"
+                    elif state["choice"] == 0:
+                        state["mode"] = "idle"
+                        session_start()
+                    else:
+                        state.update(mode="owner1", choice=0)
                 continue
             if state["mode"] == "trust":
                 if ch == b"\r" and not pasting:
@@ -632,7 +705,7 @@ if os.environ.get("FAKE_QUERIES"):
 sys.stdout.write("\x1b[?2004h")
 if os.environ.get("FAKE_MOUSE"):  # claude asks for every mouse event (1003) in SGR form (1006)
     sys.stdout.write("\x1b[?1003h\x1b[?1006h")
-if MODE not in ("trust", "owner"):
+if MODE not in ("trust", "owner", "owner1"):
     session_start()
 draw()
 while True:

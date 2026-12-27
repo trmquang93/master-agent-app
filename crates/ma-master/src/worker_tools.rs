@@ -369,9 +369,13 @@ impl Inner {
             let found = which(&claude[0], env.get("PATH").map(String::as_str).unwrap_or(""));
             claude[0] = found.unwrap_or_else(|| claude[0].clone());
         }
+        let sid = meta["session_id"].as_str().unwrap_or("").to_string();
+        // resumed on another account: a fork of the old conversation, until the fork has a transcript of its own
+        match meta["fork_of"].as_str().filter(|_| resume && self.transcript(meta).is_none()) {
+            Some(from) => claude.extend(crate::account_resume::Fork { from: from.into(), to: sid }.args()),
+            None => claude.extend([if resume { "--resume" } else { "--session-id" }.to_string(), sid]),
+        }
         claude.extend([
-            if resume { "--resume" } else { "--session-id" }.to_string(),
-            meta["session_id"].as_str().unwrap_or("").to_string(),
             "--permission-mode".into(),
             meta["permission_mode"].as_str().unwrap_or("bypassPermissions").to_string(),
         ]);
@@ -399,7 +403,7 @@ impl Inner {
         }
     }
 
-    fn spawn(self: &Arc<Self>, ctx: &CallCtx, meta: &Value, resume: bool, account: &str) -> R<u32> {
+    pub(crate) fn spawn(self: &Arc<Self>, ctx: &CallCtx, meta: &Value, resume: bool, account: &str) -> R<u32> {
         let agent = agent_of(meta);
         let spec = SpawnReq {
             name: meta["name"].as_str().unwrap_or("").to_string(),

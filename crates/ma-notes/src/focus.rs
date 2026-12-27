@@ -994,6 +994,39 @@ impl Notes {
         Ok(out)
     }
 
+    /// The CLI session `old` goes on as `new` (a fork on another account): as a focus's master, its workers and their claims.
+    pub fn rename_session(&self, old: &str, new: &str) -> Result<()> {
+        let _g = self.focus_lock()?;
+        let (was, now) = (format!("cli_{old}"), format!("cli_{new}"));
+        let moved = |v: &str| if v == was { Some(now.clone()) } else if v == old { Some(new.to_string()) } else { None };
+        for (_, mut rec) in self.load_all()? {
+            let mut changed = false;
+            if let Some(s) = rec.get_mut("session").and_then(Value::as_object_mut) {
+                for key in ["host", "cli"] {
+                    if let Some(v) = s.get(key).and_then(Value::as_str).and_then(moved) {
+                        s.insert(key.into(), json!(v));
+                        changed = true;
+                    }
+                }
+            }
+            for (key, field) in [("workers", "id"), ("claims", "worker")] {
+                if !list(&rec, key).iter().any(|x| moved(gs(x, field)).is_some()) {
+                    continue;
+                }
+                for x in arr(&mut rec, key) {
+                    if let Some(v) = moved(gs(x, field)) {
+                        set(x, field, json!(v));
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.save_record(&rec)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The window left the conversation of the CLI session `host` for good (another account): its focus is free to attach.
     pub fn release_host(&self, host: &str) -> Result<Lines> {
         let _g = self.focus_lock()?;

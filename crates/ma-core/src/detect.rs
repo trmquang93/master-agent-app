@@ -25,7 +25,7 @@ const TRUST_OPTION: &str = r"(?:No, exit|Yes, I trust this (?:folder|repository)
 
 fn dialog_titles() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)^(?:Quick safety check:\s*)?(?:Is this a project you created or one you trust|Do you trust the files|Trust this (?:folder|repository)\?|WARNING: Claude Code running in Bypass Permissions mode|Bypass Permissions mode|Another Claude session sent a message)")
+    re(&R, r"(?i)^(?:Quick safety check:\s*)?(?:Is this a project you created or one you trust|Do you trust the files|Trust this (?:folder|repository)\?|WARNING: Claude Code running in Bypass Permissions mode|Bypass Permissions mode|Another Claude session sent a message|Resume on another account\?$)")
 }
 fn trust_titles() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -114,7 +114,15 @@ pub fn prompt_shown(rows: &[String]) -> bool {
         && owner_options(rows).is_empty()
 }
 
-const OWNER_TITLE: &str = "This session belongs to another account";
+pub const OWNER_TITLE: &str = "This session belongs to another account";
+/// What claude asks next, once "Copy to <email> and continue" is chosen (2.1.358): "Copy this session to <email>?", "Continue" / "Go Back".
+pub const COPY_TITLE_START: &str = "Copy this session to ";
+/// The window's own question before it resumes sessions on another account (master-agent's `ask-resume`).
+pub const RESUME_TITLE: &str = "Resume on another account?";
+
+fn copy_title(l: &str) -> bool {
+    l.starts_with(COPY_TITLE_START) && l.ends_with('?')
+}
 
 /// claude's question before it goes on with a session another account started (2.1.358): the title, who is who, three unnumbered choices with
 /// the highlight on "Exit Claude Code", a footer. It has a `▔` rule, not the input box's `─`, so nothing else tells it from an idle screen: a
@@ -122,8 +130,10 @@ const OWNER_TITLE: &str = "This session belongs to another account";
 fn owner_options(rows: &[String]) -> Vec<DialogOption> {
     let lines: Vec<&str> = rows.iter().map(|l| l.trim_end()).filter(|l| !l.is_empty()).collect();
     let Some(footer) = lines.last().filter(|l| strip_box(l).to_lowercase().starts_with("enter to confirm")).map(|_| lines.len() - 1) else { return vec![] };
-    let Some(title) = lines[..footer].iter().rposition(|l| strip_box(l) == OWNER_TITLE) else { return vec![] };
-    let Some(at) = lines[title..footer].iter().position(|l| strip_box(l).trim_start_matches(['❯', '>', ' ']).ends_with("Exit Claude Code")).map(|i| i + title) else { return vec![] };
+    let Some(title) = lines[..footer].iter().rposition(|l| strip_box(l) == OWNER_TITLE || copy_title(strip_box(l))) else { return vec![] };
+    // the first choice of each of the two questions
+    let first = |l: &str| if copy_title(strip_box(lines[title])) { l == "Continue" } else { l.ends_with("Exit Claude Code") };
+    let Some(at) = lines[title..footer].iter().position(|l| first(strip_box(l).trim_start_matches(['❯', '>', ' ']))).map(|i| i + title) else { return vec![] };
     lines[at..footer]
         .iter()
         .map(|l| {
@@ -141,7 +151,8 @@ fn owner_options(rows: &[String]) -> Vec<DialogOption> {
 /// The title line of a dialog that is on screen, else "".
 pub fn dialog_title(rows: &[String]) -> String {
     if !owner_options(rows).is_empty() {
-        return OWNER_TITLE.to_string();
+        let title = rows.iter().rev().map(|l| strip_box(l)).find(|l| *l == OWNER_TITLE || copy_title(l));
+        return title.unwrap_or(OWNER_TITLE).to_string();
     }
     asks_under(rows, dialog_titles())
 }
@@ -554,7 +565,7 @@ pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
     // The dialog starts below the rule that opens its box. A question with no title line may have rules of its own: then it is the whole screen.
     let at = (!title.is_empty()).then(|| rows.iter().rposition(|l| strip_box(l) == title)).flatten();
     // (the other-account question's box opens with a `▔` rule)
-    let top = at.and_then(|at| rows[..at].iter().rposition(|l| is_rule(l) || (title == OWNER_TITLE && l.starts_with("▔▔▔▔▔▔▔▔")))).map_or(0, |r| r + 1);
+    let top = at.and_then(|at| rows[..at].iter().rposition(|l| is_rule(l) || ((title == OWNER_TITLE || copy_title(&title)) && l.starts_with("▔▔▔▔▔▔▔▔")))).map_or(0, |r| r + 1);
     let cut = lines[top..].iter().any(|l| cut_mark().is_match(strip_box(l)));
     let opened = match title.is_empty() {
         false => top > 0 && !options.is_empty(),

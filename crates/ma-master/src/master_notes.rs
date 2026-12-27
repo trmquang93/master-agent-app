@@ -193,6 +193,12 @@ impl WorkerNotes for NotesAdapter {
         }
     }
 
+    fn rename_session(&self, old: &str, new: &str) {
+        if let Some(n) = self.notes_existing() {
+            let _ = n.rename_session(old, new);
+        }
+    }
+
     fn append_inbox(&self, focus: &str, record: &Value) {
         let Ok(n) = self.notes() else { return };
         if !ma_notes::focus::valid_focus_id(focus) {

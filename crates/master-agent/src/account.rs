@@ -5,7 +5,9 @@ use crate::commands::{config_path, Store};
 use crate::restart::{Manifest, ENV_RESUME_LINE, TOOLS};
 use ma_core::account::{self, Seen, Status, Who};
 use ma_core::Manager;
+use ma_master::account_resume::{Fork, Move, Plan};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -48,21 +50,24 @@ fn line_status(line: &str) -> Option<Status> {
 /// Before saved work is brought back (restart, "Resume the last work"): when the command it will run with is signed in to another
 /// account, the master's session is taken out of `mf` (no `--resume`), and so are the old account's workers (closed, with a reference
 /// file and one ACCOUNT message). Same account, or no way to tell: `mf` is left as it is. `claude`: the `-- <cmd>` of this window.
-pub fn gate(m: &Arc<Manager>, claude: &[String], mf: &mut Manifest) -> bool {
-    let Some(tools) = TOOLS.get() else { return false };
+/// When something can be resumed on the new account, the user is asked first: [`Gate::ask`], to be run once the master's pane is there.
+pub fn gate(m: &Arc<Manager>, claude: &[String], mf: &mut Manifest) -> Gate {
+    let none = Gate { switched: false, ask: None };
+    let Some(tools) = TOOLS.get() else { return none };
     let w = &tools.workers;
     let names: Vec<String> = mf.workers.iter().map(|w| w.name.clone()).collect();
     let master_org = mf.sid.as_ref().and_then(|sid| w.master_org(sid, mf.transcript.as_deref()));
     // nothing here names an account: nothing to compare, nothing is asked
     if mf.who.is_none() && master_org.is_none() && !w.names_an_account(&names) {
-        return false;
+        return none;
     }
     let status = if claude.is_empty() {
         mf.line.as_deref().and_then(line_status)
     } else {
         claude.first().filter(|c| std::path::Path::new(c).file_name().is_some_and(|n| n == "claude")).and_then(|_| account::argv_status(&claude[..1]))
     };
-    let Some(now) = status.and_then(|s| s.who) else { return false };
+    let Some(status) = status else { return none };
+    let Some(now) = status.who.clone() else { return none };
     *m.master_seen.lock().unwrap() = Some(Seen { who: now.clone(), ..Default::default() });
     let master_changed = mf.sid.is_some()
         && match &mf.who {
@@ -72,7 +77,7 @@ pub fn gate(m: &Arc<Manager>, claude: &[String], mf: &mut Manifest) -> bool {
     let (old, same): (Vec<_>, Vec<_>) = std::mem::take(&mut mf.workers).into_iter().partition(|s| w.any_foreign(std::slice::from_ref(&s.name), &now));
     mf.workers = same;
     if !master_changed && old.is_empty() {
-        return false;
+        return none;
     }
     let left = master_changed.then(|| Seen {
         who: mf.who.take().unwrap_or_default(),
@@ -81,11 +86,100 @@ pub fn gate(m: &Arc<Manager>, claude: &[String], mf: &mut Manifest) -> bool {
     });
     mf.master_cut &= !master_changed;
     let name = mf.line.as_deref().and_then(command_name);
-    match w.account_switch(&now, left.as_ref(), &old) {
+    let mv = Move { who: now, account: config_dir(&status), label: name.clone().unwrap_or_default(), email: status.email, left, saved: old };
+    if let Some(plan) = askable(w, &status.config_dir, &mv) {
+        // nothing starts claude on the new account before the answer
+        let line = if claude.is_empty() { mf.line.take() } else { None };
+        let ask = Ask { mv, plan, name, line, claude: claude.to_vec() };
+        return Gate { switched: master_changed, ask: Some(ask) };
+    }
+    match w.account_switch(&mv.who, mv.left.as_ref(), &mv.saved) {
         Ok(lines) => tools.events.account_switched(name.as_deref(), lines),
         Err(e) => m.notify(None, format!("another account: the old work is not resumed, but {e}"), "error".into()),
     }
-    master_changed
+    Gate { switched: master_changed, ask: None }
+}
+
+pub struct Gate {
+    /// the master's session is another account's
+    pub switched: bool,
+    pub ask: Option<Ask>,
+}
+
+/// A question that waits for the master pane to exist.
+pub struct Ask {
+    mv: Move,
+    plan: Plan,
+    name: Option<String>,
+    /// the home screen's command (taken out of the manifest so nothing runs before the answer)
+    line: Option<String>,
+    claude: Vec<String>,
+}
+
+impl Ask {
+    pub fn run(self, m: &Arc<Manager>) {
+        let Some(tools) = TOOLS.get() else { return };
+        let id = m.master.load(Ordering::SeqCst);
+        let Ok(master) = m.pane(id) else { return };
+        let mut spec = master.st.lock().unwrap().spec.clone();
+        // `-- <cmd>`: the pane was started with the plain command
+        if self.line.is_none() && !self.claude.is_empty() {
+            spec.argv = self.claude.clone();
+        }
+        let open = open_master(m, spec.argv, spec.env, self.line, self.name.clone(), self.claude.is_empty());
+        let (events, name) = (tools.events.clone(), self.name);
+        tools.workers.ask_and_move(self.mv, self.plan, Some(id), Some(open), said(events, name));
+    }
+}
+
+/// Where the lines of the ACCOUNT message go: held for the new claude while the master is being opened again, else told at once.
+fn said(events: ma_master::EventsLayer, to: Option<String>) -> ma_master::account_resume::Said {
+    Box::new(move |lines, reopening| match reopening {
+        true => events.account_switched(to.as_deref(), lines),
+        false => events.account_told(to.as_deref(), lines),
+    })
+}
+
+/// Its CLAUDE_CONFIG_DIR as a pane's environment says it: "" for the default folder, which must not be named (claude keeps more there).
+fn config_dir(status: &Status) -> String {
+    let default = std::env::var("HOME").map(|h| format!("{h}/.claude")).unwrap_or_default();
+    if status.config_dir == default { String::new() } else { status.config_dir.clone() }
+}
+
+/// A claude that does not say where its sessions live is not resumed on: there is nowhere to copy to.
+fn askable(w: &ma_master::WorkerLayer, config_dir: &str, mv: &Move) -> Option<Plan> {
+    (!config_dir.is_empty()).then(|| w.resume_plan(mv)).flatten()
+}
+
+/// The master opened again: `argv` / `env` as it was started, with the home screen's command `line` (`home`) or the `-- <cmd>` in `argv`.
+fn open_master(m: &Arc<Manager>, argv: Vec<String>, env: BTreeMap<String, String>, line: Option<String>, name: Option<String>, home: bool) -> ma_master::account_resume::OpenMaster {
+    let weak = Arc::downgrade(m);
+    Box::new(move |fork: Option<&Fork>| {
+        let m = weak.upgrade().ok_or("the window is ending")?;
+        let id = m.master.load(Ordering::SeqCst);
+        let master = m.pane(id).map_err(|e| e.msg)?;
+        let (mut argv, mut env) = (argv.clone(), env.clone());
+        let plain = env.clone();
+        if let (true, Some(line)) = (home, &line) {
+            let args = fork.map(|f| format!(" {}", f.args().join(" "))).unwrap_or_default();
+            env.insert(ENV_RESUME_LINE.into(), format!("{line}{args}"));
+        } else if let (false, Some(f)) = (home, fork) {
+            argv = crate::restart::with_resume(&argv, None);
+            argv.extend(f.args());
+        }
+        if fork.is_none() {
+            crate::resume::forget_master();
+        }
+        m.respawn(id, argv, Some(env), None).map_err(|e| e.msg)?;
+        master.st.lock().unwrap().spec.env = plain;
+        if let (None, Some(name)) = (fork, &name) {
+            let mut store = store();
+            if let Some(i) = store.entries.iter().position(|e| e.name == *name) {
+                store.used(i);
+            }
+        }
+        Ok(())
+    })
 }
 
 fn store() -> Store {
@@ -146,20 +240,31 @@ fn switch(m: &Arc<Manager>, name: &str) -> Result<Value, String> {
     let i = store.entries.iter().position(|e| e.name == name).ok_or_else(|| format!("no saved command {name}"))?;
     let line = store.entries[i].line.clone();
     let tools = TOOLS.get().ok_or("this window has no tools")?;
+    if m.asking_account.load(Ordering::SeqCst) {
+        return Err("answer the account question first; nothing changed".into());
+    }
     let master = m.pane(m.master.load(Ordering::SeqCst)).map_err(|e| e.msg)?;
     let status = line_status(&line).ok_or_else(|| format!("{name} did not say which account it is signed in to; nothing changed"))?;
-    let who: Who = status.who.ok_or_else(|| format!("{name} is not logged in: run /login with that command first; nothing changed"))?;
+    let who: Who = status.who.clone().ok_or_else(|| format!("{name} is not logged in: run /login with that command first; nothing changed"))?;
     if m.master_who().is_some_and(|c| c.id == who.id) {
         return Err(format!("{name} is the account the master already uses; nothing changed"));
     }
     let left = m.master_seen.lock().unwrap().clone().filter(|s| !s.sid.is_empty());
+    let spec = master.st.lock().unwrap().spec.clone();
+    let mv = Move { who: who.clone(), account: config_dir(&status), label: name.to_string(), email: status.email.clone(), left: left.clone(), saved: vec![] };
+    if let Some(plan) = askable(&tools.workers, &status.config_dir, &mv) {
+        store.used(i);
+        let open = open_master(m, spec.argv, spec.env, Some(line), Some(name.to_string()), true);
+        let (events, to) = (tools.events.clone(), name.to_string());
+        tools.workers.ask_and_move(mv, plan, Some(master.id), Some(open), said(events, Some(to)));
+        return Ok(json!({"name": name, "asked": true}));
+    }
     // (a reference file that cannot be written ends it here, with every worker still running)
     let lines = tools.workers.account_switch(&who, left.as_ref(), &[])?;
     // before the new claude starts: its first hook then finds the account it expects
     *m.master_seen.lock().unwrap() = Some(Seen { who, ..Default::default() });
     crate::resume::forget_master();
     tools.events.account_switched(Some(name), lines);
-    let spec = master.st.lock().unwrap().spec.clone();
     let mut env = spec.env.clone();
     env.insert(ENV_RESUME_LINE.into(), line);
     m.respawn(master.id, spec.argv, Some(env), None).map_err(|e| format!("the master did not start again: {}", e.msg))?;

@@ -40,6 +40,8 @@ pub trait WorkerNotes: Send + Sync {
     fn drop_worker(&self, _ids: &[&str]) {}
     /// The master's session `sid` is left for good: its focus is free to attach.
     fn release_master(&self, _sid: &str) {}
+    /// The session `old` goes on as `new` (a fork on another account), as master or worker.
+    fn rename_session(&self, _old: &str, _new: &str) {}
 }
 
 /// In-memory notes: one master (any pane), its focus, the other focuses' workers and claims. For tests and until ma-notes lands.

@@ -69,11 +69,11 @@ fn users_words(records: &[(u64, Value)]) -> Vec<String> {
     human.filter_map(|(_, r)| user_text(r)).filter(|t| !t.starts_with("[master-agent") && !t.starts_with('<')).collect()
 }
 
-struct Old {
-    name: String,
-    meta: Value,
-    state: &'static str,
-    path: PathBuf,
+pub(crate) struct Old {
+    pub(crate) name: String,
+    pub(crate) meta: Value,
+    /// "waiting" | "cut" | "done"
+    pub(crate) state: &'static str,
 }
 
 impl Inner {
@@ -147,9 +147,8 @@ impl Inner {
         sock != mine && std::os::unix::net::UnixStream::connect(sock).is_ok()
     }
 
-    /// Everything of `who`'s predecessors: references first (a failure changes nothing), then the old workers are closed. `left`: the
-    /// master conversation that is not gone on with. `saved`: the workers a saved state was about to bring back (their panes are gone).
-    pub(crate) fn account_switch(&self, who: &Who, left: Option<&Seen>, saved: &[WorkerSnap]) -> R<Vec<Line>> {
+    /// The workers of another account than `who` that are still something: running here, about to be brought back (`saved`), or unfinished.
+    pub(crate) fn old_workers(&self, who: &Who, saved: &[WorkerSnap]) -> Vec<Old> {
         let mut names: Vec<String> = std::fs::read_dir(self.root().join("workers"))
             .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
@@ -181,14 +180,24 @@ impl Inner {
                 continue;
             }
             let state = if waiting { "waiting" } else if cut { "cut" } else { "done" };
-            let path = self.worker_ref(&name, &meta, state)?;
-            old.push(Old { name, meta, state, path });
+            old.push(Old { name, meta, state });
+        }
+        old
+    }
+
+    /// Everything of `who`'s predecessors: references first (a failure changes nothing), then the old workers are closed. `left`: the
+    /// master conversation that is not gone on with. `saved`: the workers a saved state was about to bring back (their panes are gone).
+    pub(crate) fn account_switch(&self, who: &Who, left: Option<&Seen>, saved: &[WorkerSnap]) -> R<Vec<Line>> {
+        let mut old: Vec<(Old, PathBuf)> = vec![];
+        for o in self.old_workers(who, saved) {
+            let path = self.worker_ref(&o.name, &o.meta, o.state)?;
+            old.push((o, path));
         }
         let mut lines: Vec<Line> = vec![];
         if let Some(left) = left.filter(|l| !l.sid.is_empty()) {
             lines.push(("ACCOUNT_MASTER".into(), vec![format!("ref={}", self.master_ref(left)?.display())]));
         }
-        for o in old {
+        for (o, path) in old {
             let sid = o.meta["session_id"].as_str().unwrap_or("").to_string();
             if self.pane_info(&o.meta).is_some() {
                 self.kill_pane(&o.meta);
@@ -197,7 +206,7 @@ impl Inner {
                 update_meta(&d, &[("stopped", json!(true)), ("buffered", json!(false)), ("replaced", json!(who.id))])?;
             }
             self.notes.drop_worker(&[&format!("cli_{sid}"), &sid]);
-            lines.push(("ACCOUNT_WORKER".into(), vec![o.name, o.state.into(), format!("focus={}", o.meta["focus"].as_str().unwrap_or("-")), format!("ref={}", o.path.display())]));
+            lines.push(("ACCOUNT_WORKER".into(), vec![o.name, o.state.into(), format!("focus={}", o.meta["focus"].as_str().unwrap_or("-")), format!("ref={}", path.display())]));
         }
         if let Some(left) = left.filter(|l| !l.sid.is_empty()) {
             self.notes.release_master(&left.sid);

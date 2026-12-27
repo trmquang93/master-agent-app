@@ -116,6 +116,10 @@ pub struct Manager {
     pub update_hook: Mutex<Option<UpdateFn>>,
     /// The process that owns the tool layer installs this; the home screen's "Resume the last work" reaches it through the control socket.
     pub resume_hook: Mutex<Option<ResumeFn>>,
+    /// The window is asking the user whether to resume sessions on another account: nothing else moves them meanwhile.
+    pub asking_account: std::sync::atomic::AtomicBool,
+    /// The master is being resumed on another account and claude may still ask about it: nothing is typed into its pane.
+    pub resuming_master: std::sync::atomic::AtomicBool,
     /// The process that owns the tool layer installs this: the account box's list and switch.
     pub account_hook: Mutex<Option<AccountFn>>,
     /// Run once, before the panes are ended on purpose (quit, restart): the last chance to write down what is running.
@@ -188,6 +192,8 @@ impl Manager {
             items: Mutex::new((0, BoardItems::default())),
             update_hook: Mutex::new(None),
             resume_hook: Mutex::new(None),
+            asking_account: Default::default(),
+            resuming_master: Default::default(),
             account_hook: Mutex::new(None),
             quit_hook: Mutex::new(None),
             remote,

@@ -380,7 +380,7 @@ fn hint(tag: &str) -> Option<String> {
         "DUE" => "an open item's time has come (items)",
         "MEMORY" => "the shared notes changed: use them; no reply",
         "SESSION" => "a new session in this window (the line says startup or clear): your context is empty. Call master_start now (the tool is mcp__master__master_start; from a REPL script call it as tools.mcp__master__master_start), before anything else (no arguments lists the focuses; attach the one the user means, create one for new work, ask when unclear). All master tools are mcp__master__<name>; in a REPL script tools.mcp__master__<name>",
-        "ACCOUNT" => "the user switched Claude accounts. The workers listed ran on the old one and are closed: do not send to them or resume them. For unfinished work (cut, waiting, or an open item) start a new worker whose brief says to read its ref file first; a done one needs none. An ACCOUNT_MASTER line is your previous conversation: read its ref file first",
+        "ACCOUNT" => "the user switched Claude accounts. An ACCOUNT_RESUMED worker goes on under its own name with its conversation and was told to continue: send to it as before. ACCOUNT_RESUMED master is you: check your files and jobs, then continue what you were doing without redoing finished steps. An ACCOUNT_WORKER ran on the old account and is closed: do not send to it or resume it; for unfinished work (cut, waiting, or an open item) start a new worker whose brief says to read its ref file first; a done one needs none. An ACCOUNT_MASTER line is your previous conversation: read its ref file first",
         "RESTARTED" => "the window restarted and your session resumed; the line says which workers resumed: check master_status, no reply needed",
         _ => {
             let w = with_do(&[tag.to_string()], Words::Tool);
@@ -469,8 +469,9 @@ impl Default for EventsCfg {
 }
 
 type StatusFn = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
-/// The worker layer's account_switch: the master runs on `who`, `left` is the conversation it does not go on with.
-type AccountSwitchFn = Arc<dyn Fn(&Who, Option<&Seen>) -> Result<Vec<(String, Vec<String>)>, String> + Send + Sync>;
+/// The worker layer's account_switch: the master runs on `who`, `left` is the conversation it does not go on with, `transcript` the
+/// one it has now. None: the user is being asked first, and the lines come later.
+type AccountSwitchFn = Arc<dyn Fn(&Who, Option<&Seen>, &str) -> Result<Option<Vec<(String, Vec<String>)>>, String> + Send + Sync>;
 
 struct MemWatch {
     mtime: Option<std::time::SystemTime>,
@@ -725,7 +726,16 @@ impl EventsLayer {
         let w = a.workers.clone();
         self.set_held_brief(move |n| w.type_held(n));
         let w = a.workers.clone();
-        let _ = self.0.account.set(Arc::new(move |who: &Who, left: Option<&Seen>| w.account_switch(who, left, &[])));
+        let events = Arc::downgrade(&self.0);
+        let _ = self.0.account.set(Arc::new(move |who: &Who, left: Option<&Seen>, transcript: &str| {
+            let events = events.clone();
+            let said = move |lines, _| {
+                if let Some(i) = events.upgrade() {
+                    EventsLayer(i).account_told(None, lines);
+                }
+            };
+            w.account_changed(who, left, transcript, Box::new(said))
+        }));
         self.set_ledger(a.ledger.clone());
     }
 
@@ -752,9 +762,14 @@ impl EventsLayer {
 
     /// The master runs on another account now: one message, ACCOUNT and the lines of `WorkerLayer::account_switch`. `to`: the saved
     /// command it was opened with, when one was.
-    pub fn account_switched(&self, to: Option<&str>, mut lines: Vec<(String, Vec<String>)>) {
-        lines.insert(0, ("ACCOUNT".into(), to.map(|t| format!("to={t}")).into_iter().collect()));
+    pub fn account_switched(&self, to: Option<&str>, lines: Vec<(String, Vec<String>)>) {
         *self.0.opening.lock().unwrap() = Some(Instant::now());
+        self.account_told(to, lines);
+    }
+
+    /// The same for a master that stays as it is (`/login`): nothing to wait for.
+    pub fn account_told(&self, to: Option<&str>, mut lines: Vec<(String, Vec<String>)>) {
+        lines.insert(0, ("ACCOUNT".into(), to.map(|t| format!("to={t}")).into_iter().collect()));
         self.0.bus().push_many(&lines);
         self.0.poke();
     }
@@ -975,6 +990,10 @@ impl Inner {
     pub(crate) fn deliver_tick(&self) {
         if self.m.frozen() {
             return; // the daemon that takes the panes over delivers
+        }
+        // (a key typed at claude's "another account" question would answer it: its default ends claude)
+        if self.m.resuming_master.load(Ordering::SeqCst) {
+            return;
         }
         let bus = self.bus_opt();
         let pend = bus.map(|b| b.pending()).unwrap_or_default();
@@ -1568,7 +1587,11 @@ impl Inner {
         let who = Who::from_json(&payload["account"])?;
         let s = |k: &str| payload[k].as_str().unwrap_or("").to_string();
         let (of, sid, transcript) = (s("of"), s("session_id"), s("transcript_path"));
-        let before = self.m.master_seen.lock().unwrap().replace(Seen { who: who.clone(), sid: sid.clone(), transcript });
+        let before = self.m.master_seen.lock().unwrap().replace(Seen { who: who.clone(), sid: sid.clone(), transcript: transcript.clone() });
+        // the user is being asked, or the sessions are being resumed: what follows says it
+        if self.m.asking_account.load(Ordering::SeqCst) {
+            return None;
+        }
         let changed = before.as_ref().is_some_and(|b| b.who.id != who.id);
         if !changed && before.is_some() && of != "SessionStart" {
             return None;
@@ -1576,8 +1599,9 @@ impl Inner {
         // a new session under another account leaves the old conversation behind; `/login` keeps it
         let left = before.filter(|b| changed && of == "SessionStart" && !b.sid.is_empty() && b.sid != sid);
         let account = self.account.get()?;
-        let mut lines = match account(&who, left.as_ref()) {
-            Ok(l) => l,
+        let mut lines = match account(&who, left.as_ref(), &transcript) {
+            Ok(Some(l)) => l,
+            Ok(None) => return None,
             Err(e) => {
                 self.m.notify(None, format!("the account changed, but the old workers were left as they are: {e}"), "error".into());
                 return None;

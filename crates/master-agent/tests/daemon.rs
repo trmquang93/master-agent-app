@@ -1776,13 +1776,20 @@ fn sign_in(w: &World, folder: &str, who: &str) {
 
 /// A home-screen window with three saved commands: `a` (preselected) and `b` signed in to two accounts, `c` to none.
 fn accounts_window(w: &World) -> Win {
+    accounts_window_env(w, &[])
+}
+
+fn accounts_window_env(w: &World, extra: &[(&str, &str)]) -> Win {
     let line = |n: &str| format!("[[command]]\nname = \"{n}\"\nline = \"CLAUDE_CONFIG_DIR={}/acct-{n} claude\"\n", w.dir.display());
     if !w.dir.join("commands.toml").exists() {
         std::fs::write(w.dir.join("commands.toml"), line("a") + &line("b") + &line("c")).unwrap();
     }
     std::fs::create_dir_all(w.dir.join("acct-c")).unwrap();
     std::fs::write(w.dir.join("acct-c/fake-account.json"), r#"{"loggedIn": false}"#).unwrap();
-    attach_home_env(w, &[("FAKE_HOOK_OUT", w.dir.join("hook.out").to_str().unwrap())])
+    let hook_out = w.dir.join("hook.out").display().to_string();
+    let mut env = vec![("FAKE_HOOK_OUT", hook_out.as_str())];
+    env.extend_from_slice(extra);
+    attach_home_env(w, &env)
 }
 
 fn account(c: &mut Ctl, args: Value) -> Value {
@@ -2061,4 +2068,196 @@ fn a_restart_on_another_account_resumes_nothing() {
     let got = account_messages(&w);
     assert_eq!(got.len(), 1, "{got:?}");
     reference(&got[0], "ACCOUNT_WORKER\tana");
+}
+
+// ---- another account: the user is asked, and on a yes the conversations go on there ----------------------------------------------------
+
+/// `ann` on `a`, `bob` on `b`, sessions kept per account like claude's; a master that has had a turn, `ana` done and `cy` mid-turn.
+fn two_accounts(name: &str) -> (World, Win, Ctl, String, String) {
+    let w = World::new(name);
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window_env(&w, &[("FAKE_PER_ACCOUNT", w.dir.to_str().unwrap()), ("MASTER_AGENT_RESUME_WAIT_S", "20")]);
+    let (mut c, sid) = start_on_a(&w, &mut win, &[("ana", 1), ("cy", 300)]);
+    type_into(&mut c, 1, "hello master");
+    c.until("the master's turn is written down", |c| c.state(1)["ui"] == "idle" && session_file(&w, "a", &sid).is_some_and(|p| std::fs::read_to_string(p).unwrap().contains("end_turn")));
+    let cy = meta_of(&w, "cy")["session_id"].as_str().unwrap().to_string();
+    (w, win, c, sid, cy)
+}
+
+fn type_into(c: &mut Ctl, pane: u64, text: &str) {
+    for bytes in [text, "\r"] {
+        let r = c.call(json!({"op": "input", "pane": pane, "data": base64::engine::general_purpose::STANDARD.encode(bytes)}));
+        assert_eq!(r["ok"], true, "{r}");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// The transcript of session `sid` in the config folder `acct-<folder>`.
+fn session_file(w: &World, folder: &str, sid: &str) -> Option<PathBuf> {
+    let projects = std::fs::read_dir(w.dir.join(format!("acct-{folder}/projects"))).ok()?;
+    projects.flatten().map(|d| d.path().join(format!("{sid}.jsonl"))).find(|p| p.is_file())
+}
+
+fn meta_of(w: &World, name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(w.dir.join(format!(".claude/session-bridge-notes/workers/{name}/meta.json"))).unwrap()).unwrap()
+}
+
+/// The question on `pane`: its choices as a device gets them.
+fn asked(c: &mut Ctl, pane: u64) -> Value {
+    c.until("the question", |c| c.state(pane)["ask"]["title"] == "Resume on another account?");
+    std::thread::sleep(Duration::from_millis(700)); // (a question is answered once it has stood a moment)
+    c.state(pane)["ask"].clone()
+}
+
+/// The start of `sid`'s fork among the starts of claude.
+fn fork_of(w: &World, sid: &str) -> Option<String> {
+    let argvs = started_argvs(w);
+    let a = argvs.iter().find(|a| resumed(a) == Some(sid) && a.iter().any(|x| x == "--fork-session"))?;
+    a.iter().position(|x| x == "--session-id").map(|i| a[i + 1].clone())
+}
+
+/// Pass: the account box's switch asks first and changes nothing until the answer. Yes (a person's keys) copies the master's and the
+/// unfinished worker's session, 0600, resumes both as forks, answers claude's two questions, continues the cut turn once, and keeps the
+/// worker's claim; the finished worker is closed with a reference file as before.
+#[test]
+fn a_switch_answered_yes_resumes_the_conversations_on_the_other_account() {
+    let (w, _win, mut c, sid, cy) = two_accounts("resumeyes");
+    // cy's fork ends on an id of claude's own, not the one it was given
+    let branched = "11111111-2222-4333-8444-555555555555";
+    std::fs::write(w.dir.join("acct-b/branch-to-cy"), branched).unwrap();
+    let starts = started_argvs(&w).len();
+    let r = account(&mut c, json!({"action": "switch", "name": "b"}));
+    assert!(r["ok"] == true && r["asked"] == true, "{r}");
+    let q = asked(&mut c, 1);
+    let body = q["lines"].to_string();
+    assert!(body.contains("b (b•••@") || body.contains("b (b•••@example.com)"), "{q}");
+    assert!(body.contains("master ") && body.contains("cy ") && !body.contains("ana "), "{q}");
+    let labels: Vec<(&str, bool)> = q["options"].as_array().unwrap().iter().map(|o| (o["text"].as_str().unwrap(), o["cursor"] == true)).collect();
+    assert_eq!(labels, [("Yes, resume them all", false), ("No, start fresh from reference files", true)]);
+    assert!(started_argvs(&w).len() == starts && pane_named(&mut c, "cy").is_some() && session_file(&w, "b", &sid).is_none(), "nothing before the answer");
+
+    for keys in ["\x1b[A", "\r"] {
+        c.call(json!({"op": "input", "pane": 1, "data": base64::engine::general_purpose::STANDARD.encode(keys)}));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    c.until("both forks started", |_| fork_of(&w, &sid).is_some() && fork_of(&w, &cy).is_some());
+    let new_master = fork_of(&w, &sid).unwrap();
+    for old in [&sid, &cy] {
+        let copy = session_file(&w, "b", old).expect("copied");
+        assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    c.until("the master is at its prompt as the fork", |c| c.state(1)["session_id"] == json!(new_master) && c.state(1)["ui"] != "dialog");
+    // the order: claude's two questions, each answered on the wanted line, then (and only then) the message
+    let told = |w: &World| -> Vec<Value> {
+        let log = std::fs::read_to_string(w.dir.join("master.log")).unwrap_or_default();
+        log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["sid"] == json!(branched)).collect()
+    };
+    c.until("cy is told to go on", |_| told(&w).iter().any(|v| v["text"].as_str().is_some_and(|x| x.contains("switched Claude accounts"))));
+    std::thread::sleep(Duration::from_millis(1500));
+    let got = told(&w);
+    let message = got.iter().position(|v| v["text"].is_string()).unwrap();
+    assert_eq!(got.iter().filter(|v| v["text"].is_string()).count(), 1, "{got:?}");
+    assert!(got[..message].iter().all(|v| v["typed"].is_null()) && !got.iter().any(|v| v["typed"].is_string()), "{got:?}");
+    for (dialog, choice) in [("owner1", 2), ("owner2", 0)] {
+        let answers: Vec<&Value> = got[..message].iter().filter(|v| v["dialog"] == dialog).collect();
+        assert!(!answers.is_empty() && answers.iter().all(|v| v["choice"] == choice), "{dialog}: {got:?}");
+    }
+    assert!(pane_named(&mut c, "cy").is_some() && pane_named(&mut c, "ana").is_none());
+    // every record follows the id claude ended on: the worker, its focus, its claim
+    c.until("the records name the final id", |_| meta_of(&w, "cy")["session_id"] == json!(branched));
+    let meta = meta_of(&w, "cy");
+    assert!(meta["account"].as_str().unwrap().ends_with("acct-b") && meta["stopped"] != true, "{meta}");
+    let focus = std::fs::read_to_string(w.dir.join(format!(".claude/session-bridge-notes/focus/{}/focus.json", meta["focus"].as_str().unwrap()))).unwrap();
+    let focus: Value = serde_json::from_str(&focus).unwrap();
+    let ids = |key: &str, field: &str| focus[key].as_array().unwrap().iter().map(|x| x[field].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let want = format!("cli_{branched}");
+    assert!(ids("workers", "id") == [want.clone()] && ids("claims", "worker") == [want], "{focus}");
+    assert_eq!(focus["session"]["host"], json!(format!("cli_{new_master}")), "{focus}");
+
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    std::thread::sleep(Duration::from_millis(2000));
+    let got = account_messages(&w);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let msg = &got[0];
+    assert!(msg.contains("ACCOUNT\tto=b") && msg.contains("ACCOUNT_RESUMED\tcy\t") && msg.contains("ACCOUNT_WORKER\tana\tdone\t"), "{msg}");
+    assert!(!msg.contains("ACCOUNT_MASTER\t") && !msg.contains("example.com"), "{msg}");
+    // the focus, the worker and its claim went with the new ids
+    let status = tool(&mut c, "master_status", json!({}));
+    assert!(status.contains("src/cy") && !status.contains("src/ana") && !status.contains("NOT_ATTACHED"), "{status}");
+}
+
+/// Pass: Enter on the question as it stands is No: exactly the reference-file way, nothing of the old account is copied or resumed.
+#[test]
+fn a_switch_answered_no_starts_fresh_and_copies_nothing() {
+    let (w, _win, mut c, sid, cy) = two_accounts("resumeno");
+    let r = account(&mut c, json!({"action": "switch", "name": "b"}));
+    assert_eq!(r["asked"], true, "{r}");
+    asked(&mut c, 1);
+    type_into(&mut c, 1, "");
+    c.until("the old workers are closed", |c| pane_named(c, "ana").is_none() && pane_named(c, "cy").is_none());
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    std::thread::sleep(Duration::from_millis(2000));
+    let got = account_messages(&w);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(reference(&got[0], "ACCOUNT_WORKER\tcy").contains("state: cut"));
+    reference(&got[0], "ACCOUNT_MASTER");
+    assert!(started_argvs(&w).iter().all(|a| !a.iter().any(|x| x == "--fork-session")));
+    assert!(session_file(&w, "b", &sid).is_none() && session_file(&w, "b", &cy).is_none());
+}
+
+/// Pass: a session claude will not fork falls back to its reference file and a second message; the others stay resumed.
+#[test]
+fn a_resume_that_fails_falls_back_to_the_reference_file() {
+    let (w, _win, mut c, sid, cy) = two_accounts("resumefail");
+    std::fs::write(w.dir.join("acct-b/refuse-fork-cy"), "").unwrap();
+    account(&mut c, json!({"action": "switch", "name": "b"}));
+    asked(&mut c, 1);
+    type_into(&mut c, 1, "1");
+    c.until("cy is closed", |c| pane_named(c, "cy").is_none() && fork_of(&w, &cy).is_some());
+    c.until("cy's reference file is told", |_| account_messages(&w).iter().any(|m| m.contains("ACCOUNT_WORKER\tcy\t")));
+    let got = account_messages(&w);
+    let msg = got.iter().find(|m| m.contains("ACCOUNT_WORKER\tcy\t")).unwrap();
+    assert!(reference(msg, "ACCOUNT_WORKER\tcy").contains("hello cy"));
+    let meta = meta_of(&w, "cy");
+    assert!(meta["session_id"] == json!(cy) && meta["stopped"] == true, "the old session is named again: {meta}");
+    assert!(fork_of(&w, &sid).is_some(), "the master's was resumed");
+}
+
+/// Pass: `/login` in the running master asks about the unfinished workers in a pane of its own; yes forks them in the same folder.
+#[test]
+fn a_login_in_place_asks_in_a_pane_of_its_own() {
+    let (w, _win, mut c, sid, cy) = two_accounts("resumelogin");
+    sign_in(&w, "a", "bob");
+    type_into(&mut c, 1, "next");
+    c.until("a pane that asks", |c| pane_named(c, "account").is_some());
+    let pane = pane_named(&mut c, "account").unwrap()["pane"].as_u64().unwrap();
+    let q = asked(&mut c, pane);
+    assert!(q["lines"].to_string().contains("cy ") && !q["lines"].to_string().contains("master "), "{q}");
+    type_into(&mut c, pane, "1");
+    c.until("cy forked", |_| fork_of(&w, &cy).is_some());
+    c.until("the question's pane is gone", |c| pane_named(c, "account").is_none());
+    c.until("told", |_| account_messages(&w).iter().any(|m| m.contains("ACCOUNT_RESUMED\tcy\t")));
+    assert!(fork_of(&w, &sid).is_none(), "claude keeps the master's conversation itself");
+}
+
+/// Pass: a restart after the running command's account changed asks before anything starts; yes resumes the fork.
+#[test]
+fn a_restart_on_another_account_asks_first() {
+    let (w, _win, mut c, sid, cy) = two_accounts("resumerestart");
+    // (the window's events reach the master first: a prompt after the sign-in would tell the running window itself)
+    std::thread::sleep(Duration::from_millis(6000));
+    c.until("the master idle", |c| c.state(1)["ui"] == "idle");
+    let (daemon, starts) = (w.daemon_pid(), started_argvs(&w).len());
+    sign_in(&w, "a", "zoe");
+    let r = c.call(json!({"op": "layout", "action": "restart"}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.until("a new daemon", |_| daemon_pid_now(&w).is_some_and(|p| p != daemon));
+    let mut c = w.ctl();
+    c.until("the new window's master", |c| !c.list().is_empty());
+    asked(&mut c, 1);
+    assert_eq!(started_argvs(&w).len(), starts, "nothing starts before the answer");
+    type_into(&mut c, 1, "1");
+    c.until("both forks", |_| fork_of(&w, &sid).is_some() && fork_of(&w, &cy).is_some());
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
 }

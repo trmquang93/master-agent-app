@@ -276,8 +276,9 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value
             if let Ok(p) = m.pane(c.pane) {
                 p.mcp.store(true, std::sync::atomic::Ordering::SeqCst);
             }
-            if c.role == Role::Master {
+            if c.role == Role::Master && peer.is_some_and(|pid| pane_of_pid(m, pid).is_some()) {
                 // the account lives in the environment of claude itself (an alias sets it for claude only, not for this window)
+                // (only of a process in a pane: a client that says the token is not claude)
                 if let Some(v) = peer.and_then(|pid| crate::procenv::proc_env_var(pid, "CLAUDE_CONFIG_DIR")) {
                     *m.master_account.lock().unwrap() = Some(v.unwrap_or_default());
                 }
@@ -353,6 +354,10 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value
             Ok(json!({}))
         }
         Request::Shutdown { restart } => {
+            // a restart would lose the open account question: its pane would answer to nobody
+            if restart && m.asking_account.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(ApiErr::new(code::BUSY, "answer the account question first"));
+            }
             if restart {
                 m.restart.store(true, std::sync::atomic::Ordering::SeqCst);
             }
