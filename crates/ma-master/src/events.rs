@@ -21,7 +21,7 @@ use crate::worker_hints::{with_do, Words};
 use crate::worker_notes::WorkerNotes;
 use crate::worker_redact::redact;
 use crate::worker_text::{echo_hash, one_line, py_strip};
-use crate::worker_transcript::last_finished_turn;
+use crate::worker_transcript::{ends_on_report, last_finished_turn, new_records, typed_by_user};
 use ma_core::desktop::{Notifier, Origin, Pushed};
 use ma_core::pane::Pane;
 use ma_core::Manager;
@@ -507,7 +507,9 @@ struct Inner {
     tool_told: Mutex<HashSet<u32>>,
     /// set while this layer reads the worker status for its own NEEDS_USER line (that read tells the master nothing)
     own_status: AtomicBool,
-    /// per worker, what it sent to the master in its current turn (ask_master / report): its Stop would only repeat it
+    /// prompts of worker panes whose transcript record, which says who made them, is not written yet
+    prompts: Mutex<Vec<Prompt>>,
+    /// per worker, what it sent to the master in its current turn (ask_master / report): its Stop may only repeat it
     called: Mutex<HashMap<String, Called>>,
     mem: Mutex<MemWatch>,
     /// notifications outside the window (None: none; the binary sets it)
@@ -588,6 +590,21 @@ struct SessionAsk {
     n: u64,
 }
 
+/// A prompt a worker pane submitted: USER_MSG once its record says the user typed it.
+struct Prompt {
+    name: String,
+    host: String,
+    stamp: String,
+    text: String,
+    transcript: PathBuf,
+    /// the record comes after this many bytes
+    offset: u64,
+    at: Instant,
+}
+
+/// A prompt typed while claude works is written down when claude takes it, which may be after a long tool.
+const RECORD_WAIT: Duration = Duration::from_secs(6 * 3600);
+
 #[derive(Default)]
 struct Called {
     asked: bool,
@@ -631,6 +648,7 @@ impl EventsLayer {
             held_brief: OnceLock::new(),
             tool_told: Mutex::new(HashSet::new()),
             own_status: AtomicBool::new(false),
+            prompts: Mutex::new(vec![]),
             called: Mutex::new(HashMap::new()),
             mem: Mutex::new(MemWatch { mtime: None, lines: None }),
             notifier: OnceLock::new(),
@@ -1071,6 +1089,7 @@ impl Inner {
         while !self.done() {
             std::thread::sleep(Duration::from_millis(250));
             self.needs_user();
+            self.user_prompts();
             if last_mem.elapsed() >= self.cfg.memory_every {
                 last_mem = Instant::now();
                 self.memory_poll();
@@ -1410,11 +1429,14 @@ impl Inner {
             let tr = payload["transcript_path"].as_str().map(PathBuf::from);
             text = last_finished_turn(tr.as_deref()).map(|t| t.0).unwrap_or_default();
         }
-        // a turn that asked the master (the tool says: end your turn) or ended on the text it just reported is already told by that event
-        if called.map_or(false, |c| c.asked || c.reports.contains(&excerpt(&text, self.cfg.text_chars))) {
+        let said = excerpt(&text, self.cfg.text_chars);
+        // a turn that asked the master (the tool says: end your turn), ended on the text it reported, or only said goodbye after its report is
+        // already told by that event
+        let goodbye_only = || ends_on_report(payload["transcript_path"].as_str().map(Path::new));
+        if called.is_some_and(|c| c.asked || c.reports.contains(&said) || (!c.reports.is_empty() && goodbye_only())) {
             return;
         }
-        self.push("STOPPED", &[name, host_of(payload), local_stamp(), excerpt(&text, self.cfg.text_chars)]);
+        self.push("STOPPED", &[name, host_of(payload), local_stamp(), said]);
     }
 
     /// The master's claude started a session. A fresh one (startup) or an emptied one (/clear) has no focus: the hook answers with claude's
@@ -1504,7 +1526,41 @@ impl Inner {
         if name.is_empty() || py_strip(prompt).is_empty() || self.echo(&name, prompt) {
             return;
         }
-        self.push("USER_MSG", &[name, host_of(payload), local_stamp(), excerpt(prompt, self.cfg.text_chars)]);
+        // a cloud pane's viewer knows who wrote it (claude's own payload has no such field)
+        if payload["typed"] == true {
+            return self.push("USER_MSG", &[name, host_of(payload), local_stamp(), excerpt(prompt, self.cfg.text_chars)]);
+        }
+        // no transcript, no telling who made it: it is never called the user's
+        let Some(transcript) = payload["transcript_path"].as_str().map(PathBuf::from) else { return };
+        let offset = std::fs::metadata(&transcript).map_or(0, |m| m.len());
+        self.prompts.lock().unwrap().push(Prompt { name, host: host_of(payload), stamp: local_stamp(), text: prompt.into(), transcript, offset, at: Instant::now() });
+    }
+
+    /// USER_MSG for the workers' prompts whose record is there now and says the user typed them; the harness's own are dropped.
+    fn user_prompts(&self) {
+        let mut waiting = self.prompts.lock().unwrap();
+        let mut i = 0;
+        while i < waiting.len() {
+            let p = &mut waiting[i];
+            let (records, end) = new_records(Some(&p.transcript), p.offset);
+            let Some((at, typed)) = records.iter().find_map(|(at, r)| typed_by_user(r, &p.text).map(|typed| (*at, typed))) else {
+                p.offset = end;
+                if p.at.elapsed() > RECORD_WAIT {
+                    waiting.remove(i);
+                } else {
+                    i += 1;
+                }
+                continue;
+            };
+            let p = waiting.remove(i);
+            // the same words submitted again wait for a record of their own
+            for o in waiting[i..].iter_mut().filter(|o| o.transcript == p.transcript && o.text == p.text) {
+                o.offset = o.offset.max(at);
+            }
+            if typed {
+                self.push("USER_MSG", &[p.name, p.host, p.stamp, excerpt(&p.text, self.cfg.text_chars)]);
+            }
+        }
     }
 
     /// bridge-inbox.py drop_echoes for one message: the tool typed it (workers/<name>/sent.jsonl holds its hash and time), so it is the
@@ -1576,8 +1632,13 @@ impl WorkerEvents for EventsLayer {
         }
     }
 
-    /// A job's report: `RESULT name is_error text` (worker.py wait's line, text cut and redacted).
-    fn job_report(&self, name: &str, text: &str, interrupted: bool) {
+    /// A job's report: `RESULT name is_error text` (worker.py wait's line, text cut and redacted). None when the worker called `report` and
+    /// then did nothing but say goodbye: that RESULT is out already.
+    fn job_report(&self, name: &str, text: &str, interrupted: bool, ends_on_report: bool) {
+        let reported = self.0.called.lock().unwrap().remove(name).is_some_and(|c| !c.reports.is_empty());
+        if reported && ends_on_report && !interrupted {
+            return;
+        }
         let t = if interrupted { format!("[interrupted] {text}") } else { text.to_string() };
         self.0.push("RESULT", &[name.into(), "false".into(), self.0.result_text(name, &t)]);
     }
@@ -1597,7 +1658,11 @@ impl WorkerCalls for EventsLayer {
 
     fn report(&self, worker: &str, _focus: &str, text: &str) {
         // what Stop compares with stays the plain excerpt of the text: the PR line is only in front of the event's own field
-        self.0.called.lock().unwrap().entry(worker.to_string()).or_default().reports.push(excerpt(text, self.0.cfg.text_chars));
+        {
+            let mut called = self.0.called.lock().unwrap();
+            let c = called.entry(worker.to_string()).or_default();
+            c.reports.push(excerpt(text, self.0.cfg.text_chars));
+        }
         self.0.push("RESULT", &[worker.into(), "false".into(), self.0.result_text(worker, text)]);
     }
 }

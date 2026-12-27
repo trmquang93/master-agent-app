@@ -134,11 +134,21 @@ impl G {
         text
     }
 
-    /// The user types `text` in the master pane (claude's UserPromptSubmit hook).
+    /// The user types `text` in the master pane (claude's UserPromptSubmit hook, then the record that says they typed it).
     pub fn user_types(&self, ctx: &CallCtx, text: &str) {
-        let payload = json!({"prompt": text});
+        self.submits(ctx, text, Some(json!({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}})));
+    }
+
+    /// A prompt is submitted in the master pane: the UserPromptSubmit hook, then `record` in its transcript (None: never written).
+    pub fn submits(&self, ctx: &CallCtx, text: &str, record: Option<Value>) {
+        let transcript = self.dir.path().join(format!("transcript-{}.jsonl", ctx.pane));
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&transcript).unwrap();
+        let payload = json!({"prompt": text, "transcript_path": transcript});
         self.m.pane(ctx.pane).unwrap().on_hook("UserPromptSubmit", &payload);
         self.a.router.on_hook(ctx, "UserPromptSubmit", &payload);
+        if let Some(r) = record {
+            std::io::Write::write_all(&mut file, format!("{r}\n").as_bytes()).unwrap();
+        }
     }
 
     pub fn until(&self, what: &str, f: impl Fn() -> bool) {

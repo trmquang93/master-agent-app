@@ -75,6 +75,18 @@ fn the_master_index_lists_each_master_tool_once() {
     assert_eq!(index, names_for(Role::Master), "the index lines are the 14 master tools, in defs() order");
 }
 
+/// The user's worker rule reaches the master in the manual and on the two tools it is about.
+#[test]
+fn the_master_is_told_one_task_per_worker() {
+    for want in ["one clear task and goal", "Done: `worker_stop`", "never a `worker_send` to an old worker", "`resume` only to finish that same task"] {
+        assert!(INSTRUCTIONS.contains(want), "instructions.md lacks {want:?}");
+    }
+    let says = |tool: &str, want: &str| assert!(def(tool).unwrap().description.contains(want), "{tool} lacks {want:?}");
+    says("worker_start", "One worker, one task");
+    says("worker_start", "resume only to finish that same task");
+    says("worker_send", "new work is a new worker_start");
+}
+
 #[test]
 fn instructions_carry_the_delivery_contract_and_no_workflow_rules() {
     let t = INSTRUCTIONS;

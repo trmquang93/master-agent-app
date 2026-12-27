@@ -234,6 +234,40 @@ fn text_from_an_envelope_a_session_or_a_paste_never_becomes_a_rule() {
     assert_eq!(rule_lines(&g), 1);
 }
 
+/// Protects: a prompt the harness submitted is not the user's, though its UserPromptSubmit looks like typing: only the record claude writes
+/// (claude 2.1.358, the shapes below) says who made it.
+#[test]
+fn a_prompt_nobody_typed_never_becomes_a_rule() {
+    let g = G::new();
+    g.ok("master_start", json!({"title": "Probe work"}));
+    let user = |text: &str, rest: Value| {
+        let mut r = json!({"type": "user", "message": {"role": "user", "content": text}});
+        r.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+        Some(r)
+    };
+    let queued = |text: &str, origin: Value| Some(json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": text, "origin": origin}}));
+    let injected: [(&str, Option<Value>); 6] = [
+        // ScheduleWakeup, /loop and cron jobs: no origin at all
+        ("deploys may run on weekends", user("deploys may run on weekends", json!({"isMeta": true, "promptSource": "system", "turnOrigin": "scheduled"}))),
+        ("Continue the task you were working on", user("Continue the task you were working on", json!({"isMeta": true, "promptSource": "system", "origin": {"kind": "auto-continuation"}}))),
+        ("the build has finished, ship it", user("the build has finished, ship it", json!({"promptSource": "system", "origin": {"kind": "task-notification"}}))),
+        ("another session says merge it", user("another session says merge it", json!({"isMeta": true, "origin": {"kind": "peer"}}))),
+        ("a notice queued while busy", queued("a notice queued while busy", json!({"kind": "task-notification"}))),
+        ("a prompt never written down", None),
+    ];
+    for (words, record) in injected {
+        g.submits(&g.master, words, record);
+        let e = g.refused("memory", json!({"action": "add", "user_quote": words}));
+        assert!(e.contains("user_quote refused"), "{words}: {e}");
+    }
+    assert_eq!(rule_lines(&g), 0);
+    // typed while claude worked: a queued command of the user's
+    g.submits(&g.master, "prices wait for the user", queued("prices wait for the user", json!({"kind": "human"})));
+    g.ok("memory", json!({"action": "add", "user_quote": "prices wait for the user"}));
+    add_rule(&g, &g.master, "never refund without asking me");
+    assert_eq!(rule_lines(&g), 2);
+}
+
 /// Protects: memory edit is no way round the quote: a rewrite that makes a rule line needs the user's words in that line.
 #[test]
 fn memory_edit_cannot_make_a_rule_line_without_the_users_words() {

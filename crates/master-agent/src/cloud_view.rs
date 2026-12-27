@@ -48,6 +48,10 @@ impl View {
         payload["session_id"] = json!(self.sid);
         payload["cwd"] = json!(self.cwd);
         payload["transcript_path"] = json!(self.dir.join(cloud::TRANSCRIPT).display().to_string());
+        // [`cloud::apply`] hands on only what the user wrote, and the transcript made here cannot say it
+        if event == "UserPromptSubmit" {
+            payload["typed"] = json!(true);
+        }
         crate::send_hook(event, payload);
     }
 

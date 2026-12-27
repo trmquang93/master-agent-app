@@ -10,6 +10,7 @@ use super::net;
 use super::relay;
 use super::store::{Config, Device, Store};
 use super::secret;
+use super::summary;
 use super::unlock::{self, Lock};
 use super::wire::{self, B64, B64URL};
 use crate::remote::{self, auth::clean_label, Mode, Tailnet};
@@ -67,6 +68,8 @@ const QUEUE: usize = 1024;
 /// How long a master stays idle after working before its turn counts as over. claude is idle for a moment between two turns of one
 /// stop (a queued event is typed, a Stop hook sends it back to work): that is not a stop to tell of.
 const SETTLE: Duration = Duration::from_secs(6);
+/// How long a window has to say what its master reported: then the stop is told without it.
+const SAID_WAIT: Duration = Duration::from_secs(3);
 
 /// A pane began to wait for an answer, or a master's turn ended: the seam for the notification relay.
 pub struct Attention<'a> {
@@ -83,6 +86,8 @@ pub struct Attention<'a> {
     pub ask: &'a str,
     /// no question: the master's turn is over. Only for a device that asked for these.
     pub stop: bool,
+    /// of a stop: what the master reported, as plain text with no secret in it; empty when it is not known
+    pub text: &'a str,
     /// every question of this window that still waits, "pane:ask", and the master's last stop
     pub open: &'a [String],
 }
@@ -183,6 +188,8 @@ struct Source {
     idle_since: Option<Instant>,
     /// the id of the last stop told of: a device keeps that notification until it has read the chat
     stop: Option<String>,
+    /// the reply the last stop's notification told, as (where it stands, its words): a turn that said nothing does not repeat it
+    said: Option<(u64, String)>,
     /// the window is this program: what it says of its panes is believed when a secret is asked for
     ours: bool,
 }
@@ -239,6 +246,13 @@ impl Source {
     }
 }
 
+/// A stop not told yet: its window is asked what the master reported.
+struct Telling {
+    source: String,
+    stop: String,
+    at: Instant,
+}
+
 struct Pending {
     phone: u64,
     rid: Value,
@@ -256,6 +270,8 @@ struct State {
     phones: HashMap<u64, Phone>,
     watchers: HashMap<u64, Sender<Value>>,
     pending: HashMap<u64, Pending>,
+    /// by the request id the window answers to
+    telling: HashMap<u64, Telling>,
     listeners: Vec<(SocketAddr, bool, Arc<AtomicBool>)>,
     /// the loopback listener behind the HTTPS page
     web: Option<(SocketAddr, Arc<AtomicBool>)>,
@@ -363,6 +379,7 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
             phones: HashMap::new(),
             watchers: HashMap::new(),
             pending: HashMap::new(),
+            telling: HashMap::new(),
             listeners: vec![],
             web: None,
             web_host: Err(remote::NO_HTTPS.into()),
@@ -1035,7 +1052,7 @@ fn source(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: Sender<Value>, hello:
         let mut st = hub.st.lock().unwrap();
         let _ = tx.send(json!({"t": "ok", "link": link}));
         let _ = tx.send(json!({"t": "watched", "on": !st.phones.is_empty()}));
-        st.sources.insert(id.clone(), Source { conn, pid, tx, kind: text("kind"), name: text("name"), path: text("path"), state: Value::Null, asked: HashSet::new(), worked: false, idle_since: None, stop: None, ours });
+        st.sources.insert(id.clone(), Source { conn, pid, tx, kind: text("kind"), name: text("name"), path: text("path"), state: Value::Null, asked: HashSet::new(), worked: false, idle_since: None, stop: None, said: None, ours });
         tell_watchers(&st);
     }
     for v in lines {
@@ -1043,6 +1060,13 @@ fn source(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: Sender<Value>, hello:
         match v["t"].as_str() {
             Some("state") => told(hub, &mut st, &id, conn, v["state"].clone()),
             Some("res") => {
+                let rid = v["rid"].as_u64().unwrap_or(0);
+                if st.telling.get(&rid).is_some_and(|t| t.source == id) {
+                    let t = st.telling.remove(&rid).expect("just seen");
+                    let items = v["res"]["items"].as_array().map_or(&[][..], Vec::as_slice);
+                    announce(hub, &mut st, t, summary::reply(items));
+                    continue;
+                }
                 let Some(p) = v["rid"].as_u64().and_then(|r| st.pending.remove(&r)) else { continue };
                 if let Some(phone) = st.phones.get(&p.phone) {
                     let mut reply = v["res"].clone();
@@ -1084,7 +1108,7 @@ fn told(hub: &Hub, st: &mut State, id: &str, conn: u64, state: Value) {
     for (_, p, ask) in s.waiting().filter(|w| !s.asked.contains(&w.0)) {
         let text = |k: &str| p[k].as_str().unwrap_or("");
         let (devices, mac_id, pane) = (&st.devices[..], st.cfg.id.as_str(), p["pane"].as_u64().unwrap_or(0));
-        hub.push.attention(&Attention { devices, mac_id, mac: &hub.name, master_id: id, master: &s.name, pane, worker: text("name"), role: text("role"), ask, stop: false, open: &open });
+        hub.push.attention(&Attention { devices, mac_id, mac: &hub.name, master_id: id, master: &s.name, pane, worker: text("name"), role: text("role"), ask, stop: false, text: "", open: &open });
         told_of_new = true;
     }
     let now: HashSet<String> = s.waiting().map(|w| w.0).collect();
@@ -1106,18 +1130,47 @@ fn tell_master(st: &State, id: &str) {
 
 /// The masters whose turn is over: idle long enough after working.
 fn stopped(hub: &Hub, st: &mut State) {
+    let late: Vec<u64> = st.telling.iter().filter(|(_, t)| t.at.elapsed() >= SAID_WAIT).map(|(k, _)| *k).collect();
+    for k in late {
+        if let Some(t) = st.telling.remove(&k) {
+            announce(hub, st, t, None);
+        }
+    }
     let due: Vec<String> = st.sources.iter().filter(|(_, s)| s.idle_since.is_some_and(|t| t.elapsed() >= SETTLE)).map(|(id, _)| id.clone()).collect();
     for id in due {
         let Some(s) = st.sources.get_mut(&id) else { continue };
         (s.worked, s.idle_since) = (false, None);
         let stop = format!("stop-{}", crate::remote::unix_ms());
         s.stop = Some(stop.clone());
-        let open = s.open();
-        let Some(p) = s.master_pane() else { continue };
-        let (pane, worker) = (p["pane"].as_u64().unwrap_or(0), p["name"].as_str().unwrap_or(""));
-        hub.push.attention(&Attention { devices: &st.devices, mac_id: &st.cfg.id, mac: &hub.name, master_id: &id, master: &s.name, pane, worker, role: "master", ask: &stop, stop: true, open: &open });
+        let Some(pane) = s.master_pane().map(|p| p["pane"].clone()) else { continue };
+        let t = Telling { source: id.clone(), stop, at: Instant::now() };
+        // the window reads its own transcript, as for a phone's chat; asked only when some phone is to be told
+        let wanted = st.devices.iter().any(|d| d.stops && d.push.is_some());
+        st.next += 1;
+        let rid = st.next;
+        if wanted && s.tx.send(json!({"t": "req", "rid": rid, "req": {"op": "feed", "pane": pane}, "proto": wire::PROTO})).is_ok() {
+            st.telling.insert(rid, t);
+        } else {
+            announce(hub, st, t, None);
+        }
         tell_master(st, &id);
     }
+}
+
+/// Tells [Push] of a stop, with what the master reported when its window said.
+fn announce(hub: &Hub, st: &mut State, t: Telling, reply: Option<(u64, String)>) {
+    // the window closed, or a newer stop took its place
+    let Some(s) = st.sources.get_mut(&t.source).filter(|s| s.stop.as_ref() == Some(&t.stop)) else { return };
+    let said = reply.map(|(at, reply)| (at, summary::summary(&reply)));
+    let text = match &said {
+        Some(new) if s.said.as_ref() != Some(new) => new.1.clone(),
+        _ => String::new(),
+    };
+    s.said = said.or(s.said.take());
+    let open = s.open();
+    let Some(p) = s.master_pane() else { return };
+    let (pane, worker) = (p["pane"].as_u64().unwrap_or(0), p["name"].as_str().unwrap_or(""));
+    hub.push.attention(&Attention { devices: &st.devices, mac_id: &st.cfg.id, mac: &hub.name, master_id: &t.source, master: &s.name, pane, worker, role: "master", ask: &t.stop, stop: true, text: &text, open: &open });
 }
 
 // ---- secrets ------------------------------------------------------------------------------------------------------
@@ -1239,7 +1292,7 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
         let mac_id = st.cfg.id.clone();
         st.secret = Some(asked);
         if !devices.is_empty() {
-            hub.push.attention(&Attention { devices: &devices, mac_id: &mac_id, mac: &hub.name, master_id: "", master: "An agent", pane: 0, worker: &from, role: "secret", ask: &id, stop: false, open: &[] });
+            hub.push.attention(&Attention { devices: &devices, mac_id: &mac_id, mac: &hub.name, master_id: "", master: "An agent", pane: 0, worker: &from, role: "secret", ask: &id, stop: false, text: "", open: &[] });
         }
     }
     // the person at the Mac is asked at the same time: whoever answers first is heard
@@ -1802,7 +1855,7 @@ fn session(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream
 }
 
 /// The fields of a request that a window gets: nothing else of what the device wrote.
-const FORWARDED: [&str; 16] = ["pane", "after", "before", "lines", "text", "images", "queue", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "refresh"];
+const FORWARDED: [&str; 17] = ["pane", "after", "before", "lines", "text", "images", "queue", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "full", "refresh"];
 
 fn reply(ws: &mut Ws, rid: &Value, mut a: Value) -> bool {
     a["ev"] = "reply".into();

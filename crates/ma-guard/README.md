@@ -24,7 +24,7 @@ Tests: `cargo test -p ma-guard`; real claude (opt-in): `cargo test -p ma-guard -
 ```rust
 let ledger = ma_guard::MemLedger::new();               // one per daemon
 let gate = ma_guard::QuoteGate::new(ledger.clone());
-// on_hook, role Master, event "UserPromptSubmit":      ledger.record_prompt(ctx.pane, payload["prompt"].as_str().unwrap_or(""));
+// on_hook, role Master, event "UserPromptSubmit":      ledger.record_submitted(ctx.pane, prompt, typed); // typed: does the transcript say the user typed it
 // before the TUI types an envelope/nudge into the master pane (send path): ledger.record_tui_text(pane, &text);   // BEFORE typing
 // take-over / force / any_focus / move another focus's worker:               gate.require(ctx.pane, args, "take over the focus")?  // -> ToolOut::err
 // router: Router::new()....route(&[..], Arc::new(ma_guard::Redacting::new(layer).skip(&["memory"])))   // memory = the user's own notes

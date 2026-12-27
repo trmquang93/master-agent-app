@@ -223,7 +223,7 @@ fn the_result_of_a_worker_that_opened_prs_starts_with_them_and_stays_in_the_limi
     t.bash("gh pr ready", "✓ Pull request o/r#21 is marked as \"ready for review\"\n");
     t.bash("glab mr create --fill", "https://gitlab.example.com/g/p/-/merge_requests/7\n");
     let long = "word ".repeat(200);
-    t.e.events.job_report("pr1", &long, false);
+    t.e.events.job_report("pr1", &long, false, false);
     let lines = t.e.bus_lines();
     assert_eq!(lines[0], "RESULT\tpr1\tfalse\tPR #21 https://github.com/o/r/pull/21 (draft) | half way");
     let last: Vec<&str> = lines.last().unwrap().split('\t').collect();

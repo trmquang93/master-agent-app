@@ -25,7 +25,7 @@ impl WorkerEvents for Rec {
     fn pane_ended(&self, name: &str, session: &str, status: Option<i32>) {
         self.ended.lock().unwrap().push((name.into(), session.into(), status));
     }
-    fn job_report(&self, name: &str, text: &str, interrupted: bool) {
+    fn job_report(&self, name: &str, text: &str, interrupted: bool, _: bool) {
         self.jobs.lock().unwrap().push((name.into(), text.into(), interrupted));
     }
     fn job_closed(&self, name: &str, session: &str) {

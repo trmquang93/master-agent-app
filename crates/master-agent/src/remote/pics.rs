@@ -31,17 +31,23 @@ pub const SOURCE_PIXELS: u64 = 40_000_000;
 /// A file an answer names is looked at full screen (a mockup sheet), so it is kept sharper than a tool's screenshot. The page takes less than 400 000 of base64.
 pub const LINKED_SIDE: u32 = 1600;
 pub const LINKED_BYTES: usize = 280_000;
+/// The picture the phone shows full screen, asked for by itself: the source's own pixels, up to these.
+pub const FULL_SIDE: u32 = 8192;
+pub const FULL_PIXELS: u64 = 16_000_000;
+/// ... and at most this many bytes encoded: the sealed reply (base64 twice) has to fit the relay's 2 MiB message.
+pub const FULL_BYTES: usize = 1_000_000;
 const IMAGE_EXT: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Clone)]
 pub struct Pic {
+    pub t: &'static str,
     pub w: u32,
     pub h: u32,
     pub d: String,
 }
 impl Pic {
     fn value(&self) -> Value {
-        json!({"t": "image/jpeg", "w": self.w, "h": self.h, "d": self.d})
+        json!({"t": self.t, "w": self.w, "h": self.h, "d": self.d})
     }
 }
 
@@ -61,17 +67,14 @@ fn dims(bytes: &[u8]) -> Option<(u32, u32)> {
     (w > 0 && h > 0 && u64::from(w) * u64::from(h) <= SOURCE_PIXELS).then_some((w, h))
 }
 
-fn shrink_to(bytes: &[u8], side: u32, most: usize) -> Option<Pic> {
+/// The pixels of a source, a see-through part laid on white.
+fn pixels(bytes: &[u8]) -> Option<image::DynamicImage> {
     dims(bytes)?;
     let mut rd = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(512 << 20);
     rd.limits(limits);
-    let mut img = rd.decode().ok()?;
-    if img.width().max(img.height()) > side {
-        img = img.resize(side, side, image::imageops::FilterType::Triangle);
-    }
-    // a picture with a see-through part is laid on white
+    let img = rd.decode().ok()?;
     let rgba = img.to_rgba8();
     let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
     for (x, y, p) in rgba.enumerate_pixels() {
@@ -79,24 +82,63 @@ fn shrink_to(bytes: &[u8], side: u32, most: usize) -> Option<Pic> {
         let on = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
         rgb.put_pixel(x, y, image::Rgb([on(p[0]), on(p[1]), on(p[2])]));
     }
-    let mut cur = image::DynamicImage::ImageRgb8(rgb);
+    Some(image::DynamicImage::ImageRgb8(rgb))
+}
+
+/// The next size down when a picture does not fit its bytes; None: too small to be worth it.
+fn smaller(img: &image::DynamicImage) -> Option<image::DynamicImage> {
+    let (w, h) = ((img.width() * 3 / 4).max(1), (img.height() * 3 / 4).max(1));
+    (w.max(h) >= 64).then(|| img.resize_exact(w, h, image::imageops::FilterType::Triangle))
+}
+
+fn jpeg(img: &image::DynamicImage, quality: u8) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)).ok()?;
+    Some(out)
+}
+
+fn shrink_to(bytes: &[u8], side: u32, most: usize) -> Option<Pic> {
+    let mut cur = pixels(bytes)?;
+    if cur.width().max(cur.height()) > side {
+        cur = cur.resize(side, side, image::imageops::FilterType::Triangle);
+    }
     for _ in 0..4 {
         for q in [80u8, 65, 50, 38] {
-            let mut out = Vec::new();
-            if cur.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q)).is_err() {
-                return None;
-            }
+            let out = jpeg(&cur, q)?;
             if out.len() <= most {
-                return Some(Pic { w: cur.width(), h: cur.height(), d: B64.encode(&out) });
+                return Some(Pic { t: "image/jpeg", w: cur.width(), h: cur.height(), d: B64.encode(&out) });
             }
         }
-        let (nw, nh) = ((cur.width() * 3 / 4).max(1), (cur.height() * 3 / 4).max(1));
-        if nw.max(nh) < 64 {
-            return None;
-        }
-        cur = cur.resize_exact(nw, nh, image::imageops::FilterType::Triangle);
+        cur = smaller(&cur)?;
     }
     None
+}
+
+/// The picture for the full screen: lossless when that fits `most` (text on a screenshot stays as it was), else a JPEG of high quality at the
+/// same size, and only then fewer pixels.
+fn full_to(bytes: &[u8], most: usize) -> Option<Pic> {
+    let mut cur = pixels(bytes)?;
+    let (w, h) = (u64::from(cur.width()), u64::from(cur.height()));
+    let cut = (f64::from(FULL_SIDE) / w.max(h) as f64).min((FULL_PIXELS as f64 / (w * h) as f64).sqrt());
+    if cut < 1.0 {
+        cur = cur.resize_exact(((w as f64 * cut) as u32).max(1), ((h as f64 * cut) as u32).max(1), image::imageops::FilterType::Lanczos3);
+    }
+    loop {
+        let done = |t, out: Vec<u8>| Some(Pic { t, w: cur.width(), h: cur.height(), d: B64.encode(&out) });
+        let mut png = Vec::new();
+        // not the crate's default (its fastest, twice the bytes on text): these bytes cross the relay
+        cur.write_with_encoder(image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Default, image::codecs::png::FilterType::Adaptive)).ok()?;
+        if png.len() <= most {
+            return done("image/png", png);
+        }
+        for q in [92u8, 85, 75] {
+            let out = jpeg(&cur, q)?;
+            if out.len() <= most {
+                return done("image/jpeg", out);
+            }
+        }
+        cur = smaller(&cur)?;
+    }
 }
 
 /// One run of a decode cache: the same screenshot is asked for again each time a phone opens the chat.
@@ -143,6 +185,10 @@ impl Source {
     }
     fn shrink(&self) -> Option<Pic> {
         cached(key_of(&[&self.side.to_le_bytes(), &self.bytes]), || shrink_to(&self.bytes, self.side, self.most))
+    }
+    /// Not cached: large, and asked for once by a phone that then keeps it.
+    fn full(&self) -> Option<Pic> {
+        full_to(&self.bytes, FULL_BYTES)
     }
     /// The picture left for later: the size it will have, and nothing of its pixels.
     fn later(&self) -> Value {
@@ -334,13 +380,15 @@ pub struct Pics {
     left: usize,
     /// only the picture of this id is made (the answer to one request); without it, all are listed
     want: Option<String>,
+    /// that one picture with the source's own pixels, for the full screen
+    full: bool,
 }
 
 impl Pics {
     /// The home folder is the user's, resolved once; with none (or "/") no file is ever read.
     pub fn new() -> Pics {
         let home = std::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok()).filter(|h| h.components().count() > 1).unwrap_or_default();
-        Pics { home, left: FEED_BYTES, want: None }
+        Pics { home, left: FEED_BYTES, want: None, full: false }
     }
 
     /// For the one picture `id`.
@@ -348,9 +396,13 @@ impl Pics {
         Pics { want: Some(id.to_string()), ..Pics::new() }
     }
 
+    pub fn full(self, full: bool) -> Pics {
+        Pics { full, ..self }
+    }
+
     #[cfg(test)]
     pub fn with(home: &Path, left: usize) -> Pics {
-        Pics { home: std::fs::canonicalize(home).unwrap(), left, want: None }
+        Pics { home: std::fs::canonicalize(home).unwrap(), left, want: None, full: false }
     }
 
     /// Adds the source's picture to `out`, once: itself while the budget lasts, else its size. Each has its `id`.
@@ -363,7 +415,7 @@ impl Pics {
         let mut v = if out.iter().any(|v| v["id"] == id.as_str()) || (self.want.is_none() && self.left == 0) {
             s.later()
         } else {
-            let Some(p) = s.shrink() else { return };
+            let Some(p) = (if self.full && self.want.is_some() { s.full() } else { s.shrink() }) else { return };
             if self.want.is_none() && p.d.len() > self.left {
                 // the older ones are not made at all
                 self.left = 0;
@@ -749,6 +801,47 @@ mod tests {
         // and one of them is made when its id is asked for
         let one = Pics { want: Some(later[11]["id"].as_str().unwrap().into()), ..Pics::with(&h, FEED_BYTES) }.of_answer(&text, None);
         assert_eq!((one.len(), one[0]["d"] == got[11]["d"], one[0]["p"] == got[11]["p"]), (1, true, true));
+    }
+
+    /// Small text: one-pixel strokes on white, in lines.
+    fn text_png(w: u32, h: u32) -> Vec<u8> {
+        let mut x = 0x2545_f491u32;
+        let img = image::RgbImage::from_fn(w, h, |_, y| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            image::Rgb([if y % 20 < 12 && x & 1 == 0 { 0 } else { 255 }; 3])
+        });
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn the_full_screen_gets_every_pixel_of_a_text_screenshot_and_the_reply_fits_the_relay() {
+        let shot = text_png(1206, 2622);
+        let block = block("image/png", &shot);
+        let light = Pics::new().block(&block).unwrap();
+        assert!(light["w"].as_u64().unwrap() <= u64::from(SIDE / 2), "the chat stays light: {}", light["w"]);
+        let id = light["id"].as_str().unwrap();
+        let full = Pics::only(id).full(true).block(&block).unwrap();
+        assert_eq!((full["t"].as_str(), full["w"].as_u64(), full["h"].as_u64(), full["id"].as_str()), (Some("image/png"), Some(1206), Some(2622), Some(id)));
+        let got = image::load_from_memory(&B64.decode(full["d"].as_str().unwrap()).unwrap()).unwrap().to_rgb8();
+        assert!(got == image::load_from_memory(&shot).unwrap().to_rgb8(), "not the pixels of the file");
+        assert!(full["d"].as_str().unwrap().len() * 4 / 3 + 1024 < 2 << 20, "too big for the relay");
+        // an older phone says nothing about it and gets what it got before
+        assert_eq!(Pics::only(id).block(&block).unwrap(), light);
+    }
+
+    #[test]
+    fn a_full_picture_that_does_not_fit_is_a_jpeg_and_only_then_smaller() {
+        let noise = text_png(2000, 2000);
+        let jpeg = full_to(&noise, 1_500_000).unwrap();
+        assert_eq!((jpeg.t, jpeg.w, jpeg.h), ("image/png", 2000, 2000));
+        let tight = full_to(&noise, 100_000).unwrap();
+        assert!(tight.d.len() <= 100_000 * 4 / 3 + 4 && tight.w < 2000);
+        let tall = full_to(&text_png(100, 9000), FULL_BYTES).unwrap();
+        assert_eq!(tall.h, FULL_SIDE);
     }
 
     #[test]

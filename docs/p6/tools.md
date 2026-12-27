@@ -39,7 +39,7 @@ Callable by: master.
 
 ## master_status
 
-Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items, pending events. Read-only.
+Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items, pending events. Stopped workers are one STOPPED_WORKERS line (count, latest names). Read-only.
 
 Callable by: master.
 
@@ -47,7 +47,7 @@ No parameters.
 
 ## worker_start
 
-Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR.
+Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR.
 
 Callable by: master.
 
@@ -66,7 +66,7 @@ Callable by: master.
 
 ## worker_send
 
-Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft.
+Type a message into a worker. Refused while the worker is busy, dead, in a dialog or has a typed draft. Only for the worker's own task: new work is a new worker_start, never a send to an old worker.
 
 Callable by: master.
 

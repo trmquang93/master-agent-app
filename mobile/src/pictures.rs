@@ -9,6 +9,8 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 /// More base64 than this is not one picture of the Mac's (it sends at most 150 kB of JPEG; a photo of the sample is smaller).
 const MAX_BASE64: usize = 2_000_000;
 const MAX_SIDE: usize = 4096;
+/// The longest side of the full-screen picture the Mac sends.
+const FULL_SIDE: usize = 8192;
 
 /// One picture of an entry, as the Mac listed it.
 pub struct Listed<'a> {
@@ -69,6 +71,14 @@ pub fn fill(items: &mut [Entry], id: &str, got: Option<&Value>) {
     }
 }
 
+/// The picture last looked at full screen, with the source's own pixels: the chat holds only a light copy of each.
+pub struct Full {
+    pub key: crate::Key,
+    pub id: String,
+    /// the name it is drawn by
+    pub name: String,
+}
+
 /// The entry stands for a picture: one the phone has, or one the Mac did not send.
 pub fn stands_for_one(e: &Entry) -> bool {
     e.pic.is_object() || e.pics.as_array().is_some_and(|a| !a.is_empty()) || ((e.k == "note" || e.k == "result") && e.text == "[image]")
@@ -89,7 +99,7 @@ fn rgb_of(jpeg: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     if !jpeg.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB).set_max_width(MAX_SIDE).set_max_height(MAX_SIDE);
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB).set_max_width(FULL_SIDE).set_max_height(FULL_SIDE);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
     let pixels = decoder.decode().ok()?;
     let (w, h) = decoder.dimensions()?;

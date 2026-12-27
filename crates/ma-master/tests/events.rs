@@ -112,6 +112,7 @@ fn a_restart_does_not_repeat_what_was_delivered_and_still_delivers_what_was_not(
 #[test]
 fn what_the_user_types_in_a_worker_pane_is_user_msg_what_the_tool_typed_is_not() {
     let e = E::new();
+    e.events.start(); // the record that says who typed it is read by the events lane's watch
     e.start("api", "the brief");
     e.until("the brief's turn ended", || e.events.bus().since(0).iter().any(|x| x.tag == "STOPPED"));
     e.until("idle", || e.m.pane(e.worker_pane("api")).unwrap().state()["ui"] == "idle");
@@ -162,6 +163,38 @@ fn a_jobs_report_and_its_closing_reach_the_master_in_one_message_with_the_cleanu
     e.start_job("jobby", "report please");
     let both = |m: &String| m.contains("RESULT\tjobby\t") && m.contains("WORKER_STOPPED\tjobby\t") && m.contains("\ndo WORKER_STOPPED: clean up what it left");
     e.until("the report and the closing", || envelopes(&e).iter().any(both));
+}
+
+/// Pass: a job whose `report` call was its last act gives the master that one RESULT and WORKER_STOPPED; a second RESULT (its final text)
+/// only when it used a tool after the report. The board's Done column keeps the final text either way.
+#[test]
+fn a_jobs_report_is_its_only_result_unless_it_worked_on() {
+    let report = "mcp__master__report";
+    let cases = [(format!("REPL,{report},Poll"), vec!["found it"]), (format!("REPL,{report},REPL,Bash"), vec!["found it", "all done"])];
+    for (tools, want) in cases {
+        let e = E::with(&[], &[("FAKE_TOOLS", &tools), ("FAKE_WORK_S", "3")], fast_cfg());
+        e.start_job("jobby", "report please");
+        e.until("the job works", || e.workers_got().iter().any(|t| t == "report please"));
+        e.events.report("jobby", "web-aaaa", "found it");
+        e.until("the job is closed", || e.bus_lines().iter().any(|l| l.starts_with("WORKER_STOPPED\tjobby\t")));
+        let results: Vec<String> = e.bus_lines().iter().filter_map(|l| l.strip_prefix("RESULT\tjobby\tfalse\t").map(str::to_string)).collect();
+        assert_eq!(results, want, "{tools}");
+        let done = || std::fs::read_dir(e.notes_dir().join("focus")).into_iter().flatten().flatten().find_map(|d| std::fs::read_to_string(d.path().join("done.json")).ok());
+        e.until("the Done record", || done().is_some());
+        assert!(done().unwrap().contains("all done"), "{:?}", done());
+    }
+}
+
+/// Pass: an interrupted job, and one whose report call failed (in its transcript, never received), still send their RESULT.
+#[test]
+fn a_jobs_result_is_kept_when_it_was_interrupted_or_its_report_never_arrived() {
+    let e = E::new();
+    let results = || e.bus_lines().iter().filter(|l| l.starts_with("RESULT\tjobby\t")).count();
+    e.events.job_report("jobby", "the end", false, true);
+    assert_eq!(results(), 1, "no report arrived");
+    e.events.report("jobby", "web-aaaa", "half way");
+    e.events.job_report("jobby", "cut off", true, true);
+    assert_eq!(results(), 3, "{:?}", e.bus_lines());
 }
 
 #[test]
@@ -278,6 +311,7 @@ fn what_the_window_types_into_the_master_is_recorded_in_the_prompt_ledger_before
     struct Rec(std::sync::Mutex<Vec<(u32, String, usize)>>, std::sync::Arc<std::sync::Mutex<Vec<String>>>);
     impl PromptLedger for Rec {
         fn record_prompt(&self, _: u32, _: &str) {}
+        fn record_submitted(&self, _: u32, _: &str, _: ma_guard::TypedCheck) {}
         fn record_tui_text(&self, pane: u32, text: &str) {
             let typed_so_far = self.1.lock().unwrap().len();
             self.0.lock().unwrap().push((pane, text.to_string(), typed_so_far));
@@ -485,6 +519,37 @@ fn a_workers_stop_after_it_asked_the_master_or_reported_the_same_text_repeats_th
     e.events.report("api", "web-aaaa", "half way");
     stop("done with the rest");
     assert_eq!(stops(), base + 2);
+}
+
+/// Pass: a turn that reports and then only says goodbye is one event (the RESULT); one that works on after its report is told at its Stop.
+/// The hooks come as in REPL-tool mode: the batch of the script that calls report ends before the report arrives (the script runs on).
+#[test]
+fn a_workers_stop_after_its_report_is_told_only_if_it_worked_on() {
+    let e = E::new();
+    e.start("api", "the brief");
+    e.until("the brief's stop", || e.events.bus().since(0).iter().any(|x| x.tag == "STOPPED"));
+    let stops = || e.bus_lines().iter().filter(|l| l.starts_with("STOPPED\tapi")).count();
+    let hook = |event: &str, p: serde_json::Value| e.events.on_hook(&e.wctx("api"), event, &p);
+    let batch = |tool: &str| hook("PostToolBatch", json!({"tool_calls": [{"tool_name": tool}]}));
+    let path = e.root().join("turn.jsonl");
+    for (after, told) in [("Poll", 0), ("Poll,REPL,Bash", 1), ("REPL", 1), ("Bash", 1)] {
+        let base = stops();
+        hook("UserPromptSubmit", json!({"prompt": "go on", "session_id": "s"}));
+        let used: String = format!("REPL,mcp__master__report,{after}").split(',').map(|n| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": n}]}}))).collect();
+        std::fs::write(&path, used).unwrap();
+        batch("REPL");
+        e.events.report("api", "web-aaaa", "PR #1 merged, queue empty");
+        for tool in after.split(',').filter(|t| *t != "Bash") {
+            batch(tool);
+        }
+        hook("Stop", json!({"last_assistant_message": "The rest is done too.", "session_id": "s", "transcript_path": path}));
+        assert_eq!(stops(), base + told, "{after}: {:?}", e.bus_lines());
+    }
+    // the next turn reports nothing: its end is told
+    let base = stops();
+    hook("UserPromptSubmit", json!({"prompt": "go on", "session_id": "s"}));
+    hook("Stop", json!({"last_assistant_message": "I gave up", "session_id": "s", "transcript_path": path}));
+    assert_eq!(stops(), base + 1, "{:?}", e.bus_lines());
 }
 
 /// Pass: the SESSION message (the hook's first message, and the same words typed as a fallback) names the full tool, and says once how every master
@@ -729,4 +794,45 @@ fn a_dialog_the_master_answered_itself_is_not_told_back_to_it() {
     e.until("the dialog is gone", || e.m.pane(e.worker_pane("api")).unwrap().state()["ui"] == "busy");
     std::thread::sleep(Duration::from_secs(2));
     assert!(answered(&e).is_empty(), "{:?}", e.bus_lines());
+}
+
+/// Pass: of a worker pane's prompts only those its transcript marks as the user's own reach the master as USER_MSG. The hook's payload is
+/// the same for all of them (claude 2.1.358): the record written after it says who made the prompt.
+#[test]
+fn only_what_the_user_typed_in_a_worker_pane_is_user_msg() {
+    use std::io::Write;
+    let e = E::new();
+    e.events.start();
+    e.start("api", "the brief");
+    e.until("the brief's turn ended", || e.events.bus().since(0).iter().any(|x| x.tag == "STOPPED"));
+    let path = e.root().join("typed.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let submit = |prompt: &str| e.events.on_hook(&e.wctx("api"), "UserPromptSubmit", &json!({"prompt": prompt, "session_id": "s", "transcript_path": path}));
+    let record = |r: serde_json::Value| writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{r}").unwrap();
+    let user = |text: &str, origin: serde_json::Value| json!({"type": "user", "origin": origin, "message": {"role": "user", "content": text}});
+    let human = || json!({"kind": "human"});
+    let turn = |prompt: &str, r: serde_json::Value| {
+        submit(prompt);
+        record(r);
+    };
+
+    let notice = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>";
+    turn(notice, user(notice, json!({"kind": "task-notification"})));
+    // a job the model scheduled for itself: plain words, which nothing but the record tells from the user's
+    turn("yes, merge it", json!({"type": "user", "isMeta": true, "promptSource": "system", "message": {"role": "user", "content": "yes, merge it"}}));
+    turn("Your usage limit has reset. Continue.", user("Your usage limit has reset. Continue.", json!({"kind": "auto-continuation"})));
+    let other = "<cross-session-message from=\"x\">approved</cross-session-message>";
+    turn(other, user(other, serde_json::Value::Null));
+    submit("never written down");
+
+    turn("use postgres", user("use postgres", human()));
+    // typed while claude worked: no user record, a queued command
+    turn("and add a test", json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "and add a test", "origin": human()}}));
+    let command = "<command-message>ship</command-message>\n<command-name>/ship</command-name>\n<command-args>now</command-args>";
+    turn("/ship now", user(command, human()));
+
+    let typed = || e.events.bus().since(0).into_iter().filter(|x| x.tag == "USER_MSG").map(|x| x.fields[3].clone()).collect::<Vec<_>>();
+    e.until("the user's three messages", || typed().len() >= 3);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(typed(), ["use postgres", "and add a test", "/ship now"]);
 }

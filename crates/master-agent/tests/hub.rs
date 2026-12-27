@@ -1215,6 +1215,40 @@ fn a_master_that_stops_is_told_to_the_phone_once() {
     hub.end();
 }
 
+/// The notification of a finished turn carries what the master reported and what it needs from the person, as plain words, sealed, and
+/// where an app from before shows it: in the place of the Mac's name.
+#[test]
+fn a_stop_says_what_the_master_reported_and_only_the_phone_reads_it() {
+    let w = World::new("said");
+    let relay = LocalRelay::start();
+    std::fs::create_dir_all(w.dir.join("hub")).unwrap();
+    std::fs::write(w.dir.join("hub/relay.url"), &relay.url).unwrap();
+    let mut hub = Proc(w.command("said", &["hub", "run"]).stdout(Stdio::null()).spawn().unwrap());
+    until("the hub's socket", || UnixStream::connect(w.sock()).ok());
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let reply = format!("**Đã sửa** lỗi đăng nhập, mọi test đều qua.\n\n| a | b |\n|---|---|\n\n```sh\nrm -rf build\n```\n\n## Cần bạn\n\n1. Duyệt bản `build 14` (token={secret})");
+    let _alpha = w.window("alpha", None, &[("FAKE_WORK_S", "3"), ("FAKE_REPLY", &reply)]);
+    w.wait_masters(1);
+
+    let ticket = relay.register(&"9e".repeat(32));
+    let mut phone = pair(&w.pairing_url("control"));
+    assert_eq!(phone.request(json!({"op": "push_register", "ticket": ticket, "clears": true, "stops": true}))["ok"], true);
+    let (id, pane) = phone.wait_pane("alpha", "an idle master", |p| p["ui"] == "idle");
+    assert_eq!(phone.request(json!({"op": "send", "master": id, "pane": pane["pane"], "text": "fix the login"}))["ok"], true);
+    let (_, payload) = relay.message(1);
+    let seen = payload.to_string();
+    assert_eq!(payload["aps"]["alert"]["body"], "A master needs you");
+    for kept in ["đăng nhập", "Cần", "Duy", "build 14", "ghp_"] {
+        assert!(!seen.contains(kept), "Apple reads {kept:?}: {seen}");
+    }
+    let note: Value = serde_json::from_str(&wire::open_push(&phone.kept.key, payload["ma"].as_str().unwrap()).expect("the phone opens it")).unwrap();
+    assert_eq!((note["stop"].as_bool(), note["said"].as_bool()), (Some(true), Some(true)), "{note}");
+    let body = note["mac"]["name"].as_str().unwrap();
+    assert_eq!(body, "Đã sửa lỗi đăng nhập, mọi test đều qua.\nCần bạn: 1. Duyệt bản build 14 (token=[redacted]", "{note}");
+    evidence("stop-with-summary.json", &note.to_string());
+    hub.end();
+}
+
 /// A turn that stops on a question is told by the question's notification alone.
 #[test]
 fn a_master_stopped_on_a_question_is_not_told_twice() {

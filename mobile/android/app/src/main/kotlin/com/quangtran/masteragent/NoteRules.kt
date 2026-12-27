@@ -69,7 +69,8 @@ data class Wording(val title: String, val body: String, val master: Boolean) {
             }
             val isMaster = note.text("role") == "master"
             return when {
-                note.opt("stop") == true -> Wording("$window finished", "The master stopped: read its reply · $mac", isMaster)
+                // `said`: the Mac put what the master reported where its name goes
+                note.opt("stop") == true -> Wording("$window finished", if (note.opt("said") == true) mac else "The master stopped: read its reply · $mac", isMaster)
                 worker.isNotEmpty() && !isMaster -> Wording("$window needs you", "$worker is waiting for an answer · $mac", isMaster)
                 else -> Wording("$window needs you", "The master has a question for you · $mac", isMaster)
             }

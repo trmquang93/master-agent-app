@@ -39,7 +39,8 @@ pub trait WorkerEvents: Send + Sync {
     /// A worker's pane ended on its own (not stopped by a tool): `status` is its exit status.
     fn pane_ended(&self, _name: &str, _session: &str, _status: Option<i32>) {}
     /// A `job` worker finished its turn: its report (redacted, whole). Then its pane is stopped unless it was started with keep.
-    fn job_report(&self, _name: &str, _text: &str, _interrupted: bool) {}
+    /// `ends_on_report`: its `report` call was the last thing it did (see [`crate::worker_transcript::ends_on_report`]).
+    fn job_report(&self, _name: &str, _text: &str, _interrupted: bool, _ends_on_report: bool) {}
     /// A `job` worker was closed after its report (nobody calls worker_stop for it).
     fn job_closed(&self, _name: &str, _session: &str) {}
     /// A tool result told the master that this worker's pane waits on a dialog (its NEEDS_USER line): the window need not say it again.

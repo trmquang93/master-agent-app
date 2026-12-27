@@ -1079,6 +1079,55 @@ fn real_interactive_claude_master_reacts_to_the_worker_stop_envelope_and_is_not_
 }
 
 
+/// A real claude (haiku) is the master pane. Pass: words it was given by a job it scheduled for itself are no user_quote; words the user typed,
+/// idle or while claude worked, are.
+/// Opt-in: cargo test -p master-agent --test mcp -- --ignored real_claude_only_the_users_typing
+#[test]
+#[ignore]
+fn real_claude_only_the_users_typing_passes_the_quote_gate() {
+    // a folder of this run's own: a claude left over from an earlier run would report to the same socket
+    let name = &format!("real-quote-{}", std::process::id());
+    let repo = PathBuf::from(format!("/tmp/ma-mcp-{name}"));
+    // a clean environment: this test may itself run inside a claude session or a window
+    let env: Vec<(String, String)> = ["CLAUDE_CONFIG_DIR", "LANG", "LC_ALL", "USER", "LOGNAME"].iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let args = ["claude", "--model", "haiku", "--permission-mode", "default", "--setting-sources", "project", "--allowedTools", "CronCreate", "Bash(sleep 25)"];
+    let d = Daemon::start_with(name, &args, &env, false);
+    let mut c = d.ctl();
+    let master = 1;
+    past_the_trust_question(&d, &mut c, master);
+    assert!(repo.exists());
+
+    // the scheduled words never stand joined in what is typed
+    let scheduled = "deploys may run on weekends";
+    type_as_the_user(&mut c, master, "Call CronCreate with cron '* * * * *', recurring false, and as its prompt these words joined by single spaces: deploys, may, run, on, weekends. Then end your turn. When the job fires later, reply noted and call no tool.");
+    let transcript = wait_for("the master's transcript path", 60, || c.req("state", json!({"pane": master}))["transcript"].as_str().map(PathBuf::from));
+    let fired = wait_for("the scheduled prompt in the transcript", 200, || transcript_records(&transcript).into_iter().find(|r| user_text(r).is_some_and(|t| t.trim() == scheduled)));
+    wait_for("the master is idle", 90, || (c.req("state", json!({"pane": master}))["ui"] == "idle").then_some(()));
+    let start = c.req("tool", json!({"name": "master_start", "args": {"title": "quote gate"}}));
+    assert_eq!(start["is_error"], false, "{start}");
+    let add = |c: &mut Conn, words: &str| c.req("tool", json!({"name": "memory", "args": {"action": "add", "user_quote": words}}));
+    let flags: Vec<String> = ["isMeta", "promptSource", "origin", "turnOrigin"].iter().map(|k| format!("{k}={}", fired[*k])).collect();
+    eprintln!("the scheduled prompt's record: {}", flags.join(" "));
+    let bad = add(&mut c, scheduled);
+    eprintln!("quote of the scheduled words: {}", bad["text"]);
+    assert!(bad["text"].as_str().unwrap().contains("user_quote refused"), "a scheduled job's words passed as the user's: {bad}");
+    let good = add(&mut c, "When the job fires later");
+    eprintln!("quote of the typed words: {}", good["text"]);
+    assert_eq!(good["is_error"], false, "{good}");
+
+    // typed while claude works
+    type_as_the_user(&mut c, master, "Run the Bash command 'sleep 25' in the foreground, then reply done.");
+    wait_for("claude runs the sleep", 60, || tool_uses(&transcript_records(&transcript)).iter().any(|u| u.1 == "Bash").then_some(()));
+    let queued = "prices wait for the owner";
+    type_as_the_user(&mut c, master, queued);
+    let record = wait_for("the queued prompt's record", 90, || transcript_records(&transcript).into_iter().find(|r| r["type"] == "attachment" && r["attachment"]["type"] == "queued_command" && r["attachment"]["prompt"].to_string().contains(queued)));
+    eprintln!("the queued prompt's record: {}", record["attachment"]);
+    let good = add(&mut c, queued);
+    eprintln!("quote of the queued words: {}", good["text"]);
+    assert_eq!(good["is_error"], false, "{good}");
+}
+
 /// worker_view offers grid and dashboard (rail is only an alias, kept out of the schema): each call reaches the window (no window here: it says so, it does not say "unknown action")
 #[test]
 fn worker_view_grid_and_dashboard() {
@@ -1506,4 +1555,81 @@ fn real_claude_trust_dialog_of_a_worker_is_answered_through_worker_keys() {
     )
     .unwrap();
     eprintln!("EVIDENCE: {}", io.join("EVIDENCE.txt").display());
+}
+
+/// Real claude workers in REPL-tool mode, which call report from inside a script. Pass: a job that reports and then only says goodbye gives
+/// the master one RESULT plus WORKER_STOPPED, one that works on gives a second RESULT with its final text; a worker that is no job gives its
+/// RESULT and nothing more after a goodbye, and a STOPPED with its final text after more work.
+/// Opt-in (real claude, its login): cargo test -p master-agent --test mcp -- --ignored real_claude_job_worker
+#[test]
+#[ignore]
+fn real_claude_job_worker_reaches_the_master_once() {
+    let name = "real-job";
+    let io = PathBuf::from(format!("/tmp/ma-mcp-fx-{name}"));
+    let _ = std::fs::remove_dir_all(&io);
+    // a folder of this test's own: the worker is asked to trust it
+    let project = io.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ma-master/tests/fake_claude_tui.py");
+    let py = std::env::var("MA_FAKE_PYTHON").unwrap_or_else(|_| "python3".into());
+    let hooks = ma_core::Manager::new(ma_core::Config { exe: PathBuf::from(bin()), ..ma_core::Config::default() }).hook_settings();
+    let (fake_s, claude) = (fake.display().to_string(), real_claude());
+    let mut env: Vec<(String, String)> = vec![
+        ("BRIDGE_CLAUDE".into(), claude.clone()),
+        ("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE".into(), "1".into()),
+        ("FAKE_HOOKS".into(), "1".into()),
+        ("FAKE_FULL_PROMPT".into(), "1".into()),
+        ("FAKE_LOG".into(), io.join("master-typed.jsonl").display().to_string()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+    ];
+    for k in ["CLAUDE_CONFIG_DIR", "LANG", "LC_ALL", "USER", "LOGNAME"] {
+        if let Ok(v) = std::env::var(k) {
+            env.push((k.into(), v));
+        }
+    }
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let d = Daemon::start_with(name, &[&py, "-I", &fake_s, "--settings", &hooks], &env, false);
+    let mut c = d.ctl();
+    c.r.get_ref().set_read_timeout(Some(Duration::from_secs(120))).unwrap();
+    let tool = |c: &mut Conn, n: &str, args: Value| c.req("tool", json!({"name": n, "args": args}));
+    wait_for("the fake master's input box", 30, || (c.req("state", json!({"pane": 1}))["ui"] == "idle").then_some(()));
+    assert_eq!(tool(&mut c, "master_start", json!({"title": "job e2e"}))["is_error"], false);
+    let goodbye = "This is a test of the tools. Do exactly this and nothing else. Step 1: run one script with the REPL tool whose whole code is: await tools.mcp__master__report({text: 'ALPHA report'}) . Step 2: when you have its result, end your turn with the one sentence: Goodbye from alpha.";
+    let more = "This is a test of the tools. Do exactly this and nothing else. Step 1: run one script with the REPL tool whose whole code is: await tools.mcp__master__report({text: 'BRAVO report'}) . Step 2: when you have its result, run a second, separate REPL script whose whole code is: (await $`sleep 2; echo more work`.text()) . Step 3: when you have that result, end your turn with the one sentence: Bravo finished the rest.";
+    let bus = || std::fs::read_to_string(d.dir.join(".claude/session-bridge-notes/state/events.jsonl")).unwrap_or_default();
+    let mut evidence = format!("binary: {}\nclaude: {claude}\n", bin());
+    let mut results = vec![];
+    for (worker, brief, job) in [("job-bye", goodbye, true), ("job-more", more, true), ("w-bye", goodbye, false), ("w-more", more, false)] {
+        let started = tool(&mut c, "worker_start", json!({"name": worker, "cwd": project, "brief": brief, "job": job, "model": "sonnet"}));
+        assert_eq!(started["is_error"], false, "{started}");
+        if started["text"].as_str().unwrap().contains("NEEDS_USER") {
+            // the test's own temp folder: trusted as the user would, once; the window then types the brief it held
+            let pane = c.req("list", json!({}))["panes"].as_array().unwrap().iter().find(|p| p["name"] == worker).unwrap()["pane"].as_u64().unwrap() as u32;
+            past_the_trust_question(&d, &mut c, pane);
+        }
+        let events = || -> Vec<Value> { bus().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["f"][0] == worker).collect() };
+        let sid = started["text"].as_str().unwrap().lines().find_map(|l| l.strip_prefix(&format!("STARTED\t{worker}\t"))).unwrap().split('\t').next().unwrap().to_string();
+        let config = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| format!("{}/.claude", std::env::var("HOME").unwrap()));
+        let find = || std::fs::read_dir(Path::new(&config).join("projects")).unwrap().filter_map(|e| Some(e.ok()?.path().join(format!("{sid}.jsonl")))).find(|p| p.is_file());
+        if job {
+            wait_for("the worker is closed", 180, || events().iter().any(|v| v["tag"] == "WORKER_STOPPED").then_some(()));
+        } else {
+            wait_for("the worker's turn ended", 180, || transcript_records(&find()?).iter().any(|r| r["message"]["stop_reason"] == "end_turn").then_some(()));
+        }
+        std::thread::sleep(Duration::from_secs(5)); // the Stop hook and what it pushes
+        let transcript = find().expect("the worker's transcript");
+        let used: Vec<String> = tool_uses(&transcript_records(&transcript)).iter().map(|u| u.1.clone()).collect();
+        let lines: Vec<String> = events().iter().map(Value::to_string).collect();
+        evidence += &format!("\n--- {worker}: tools used {used:?}\n{}\n", lines.join("\n"));
+        assert!(used.iter().any(|u| u == "REPL"), "not in REPL-tool mode: {used:?}");
+        let count = |tag: &str| events().iter().filter(|v| v["tag"] == tag).count();
+        results.push((count("RESULT"), count("STOPPED")));
+        if !job {
+            tool(&mut c, "worker_stop", json!({"name": worker, "summary": "test done"}));
+        }
+    }
+    evidence += &format!("\n--- events.jsonl\n{}", bus());
+    std::fs::write(io.join("EVIDENCE.txt"), &evidence).unwrap();
+    eprintln!("{evidence}");
+    assert_eq!(results, [(1, 0), (2, 0), (1, 0), (1, 1)], "(RESULT, STOPPED) per worker (job-bye, job-more, w-bye, w-more)");
 }

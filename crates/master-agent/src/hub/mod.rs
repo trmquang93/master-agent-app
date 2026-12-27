@@ -13,6 +13,7 @@ mod secret;
 mod server;
 mod status;
 mod store;
+mod summary;
 mod unlock;
 mod usage;
 mod wire;

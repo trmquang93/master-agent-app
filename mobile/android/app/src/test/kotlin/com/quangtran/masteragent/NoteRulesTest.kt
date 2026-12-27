@@ -60,6 +60,9 @@ class NoteRulesTest {
     fun theWordsOfANotification() {
         assertEquals(Wording("shop needs you", "api is waiting for an answer · Mac", false), Wording.of(JSONObject(new.toString()).put("worker", "api")))
         assertEquals("shop finished", Wording.of(JSONObject(new.toString()).put("stop", true)).title)
+        assertEquals("The master stopped: read its reply · Mac", Wording.of(JSONObject(new.toString()).put("stop", true)).body)
+        // what the master reported comes where the Mac's name goes, and stands alone
+        assertEquals("Done. Need: approve", Wording.of(json("""{"stop":true,"said":true,"mac":{"name":"Done. Need: approve"}}""")).body)
         assertEquals("A password or code is needed", Wording.of(json("""{"role":"secret"}""")).title)
     }
 }
