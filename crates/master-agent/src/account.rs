@@ -190,23 +190,145 @@ fn command_name(line: &str) -> Option<String> {
     store().entries.into_iter().find(|e| e.line == line).map(|e| e.name)
 }
 
-/// The account box of this window (`Manager::account_action`). `home`: the master pane runs the home screen's script, which can be
-/// given another command.
-pub fn install(m: &Arc<Manager>, home: bool) {
+/// The account box of this window (`Manager::account_action`), for the window's own box and for a device. `shim`: the home screen's
+/// folder, when the master pane runs its script (which can be given another command).
+pub fn install(m: &Arc<Manager>, shim: Option<&std::path::Path>) {
     let weak = Arc::downgrade(m);
-    let one = Mutex::new(());
+    let choice = shim.map(|s| s.join("home-choice"));
+    let one = Arc::new(Mutex::new(()));
+    let wait = Arc::new(Mutex::new(Waiting::default()));
     *m.account_hook.lock().unwrap() = Some(Arc::new(move |args: &Value| {
         let m = weak.upgrade().ok_or("the window is ending")?;
-        if !home {
+        let Some(choice) = &choice else {
             return Err("switching needs the home screen: this window was started with -- <cmd>".into());
-        }
-        let _one = one.lock().unwrap();
+        };
+        let name = || args["name"].as_str().unwrap_or("");
         match args["action"].as_str() {
-            Some("list") => Ok(list(&m)),
-            Some("switch") => switch(&m, args["name"].as_str().unwrap_or("")),
-            _ => Err("account: list or switch".into()),
+            // looked at twice a second: it must not wait for a switch in progress
+            Some("state") => Ok(state(&m, choice, &wait.lock().unwrap())),
+            Some("cancel") => {
+                wait.lock().unwrap().end(&m);
+                Ok(json!({}))
+            }
+            Some("list") => {
+                let _one = one.lock().unwrap();
+                Ok(list(&m))
+            }
+            Some("switch") => {
+                let _one = one.lock().unwrap();
+                switch(&m, name())
+            }
+            Some("ask") => ask(&m, &one, &wait, name(), args["running"].as_str().unwrap_or("")),
+            _ => Err("account: list, switch, ask, cancel or state".into()),
         }
     }));
+}
+
+/// A switch a device asked for that waits for the busy panes.
+#[derive(Default)]
+struct Waiting {
+    name: Option<String>,
+    /// why the last waited-for switch did nothing
+    note: String,
+    /// one wait's own number: a given-up wait's thread sees it changed and ends
+    turn: u64,
+    was_draining: bool,
+}
+
+impl Waiting {
+    /// The wait is over (or given up): sends go through again.
+    fn end(&mut self, m: &Manager) {
+        self.turn += 1;
+        if self.name.take().is_some() {
+            m.draining.store(self.was_draining, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The panes a switch would cut mid-turn (a cloud worker's turn goes on at claude.ai).
+fn busy(m: &Manager) -> Vec<String> {
+    let master = m.master.load(Ordering::SeqCst);
+    let mut panes = m.panes();
+    panes.sort_by_key(|p| p.id);
+    panes
+        .iter()
+        .filter(|p| {
+            let s = p.state();
+            s["ui"] == "busy" && s["cloud"] != true
+        })
+        .map(|p| if p.id == master { "master".to_string() } else { p.name.clone() })
+        .collect()
+}
+
+fn state(m: &Manager, choice: &std::path::Path, w: &Waiting) -> Value {
+    let line = std::fs::read_to_string(choice).ok().and_then(|t| t.lines().next().map(|l| l.trim().to_string()));
+    let mut v = json!({"name": line.and_then(|l| command_name(&l)).unwrap_or_default()});
+    if let Some(to) = &w.name {
+        v["waiting"] = to.as_str().into();
+        v["busy"] = busy(m).into();
+    }
+    if !w.note.is_empty() {
+        v["note"] = w.note.as_str().into();
+    }
+    v
+}
+
+/// A device's switch. With panes busy, `running` says what the user chose: "cut" them, "wait" for them, or "" (not asked yet).
+fn ask(m: &Arc<Manager>, one: &Arc<Mutex<()>>, wait: &Arc<Mutex<Waiting>>, name: &str, running: &str) -> Result<Value, String> {
+    let lock = one.lock().unwrap();
+    if let Some(to) = &wait.lock().unwrap().name {
+        return Err(format!("already waiting to switch to {to}: cancel that first"));
+    }
+    wait.lock().unwrap().note.clear();
+    // what would refuse the switch refuses it now, not after the wait
+    let target = target(m, name)?;
+    let busy_now = busy(m);
+    if busy_now.is_empty() || running == "cut" {
+        return go(m, target);
+    }
+    if running != "wait" {
+        return Ok(json!({"busy": busy_now}));
+    }
+    let turn = {
+        let mut w = wait.lock().unwrap();
+        w.turn += 1;
+        w.name = Some(name.to_string());
+        // nothing new is sent meanwhile, as the window's own box does
+        w.was_draining = m.draining.swap(true, Ordering::SeqCst);
+        w.turn
+    };
+    drop(lock);
+    let (weak, one, wait, name) = (Arc::downgrade(m), one.clone(), wait.clone(), name.to_string());
+    let cap = std::env::var("MASTER_AGENT_RESTART_WAIT_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(600.0);
+    std::thread::spawn(move || {
+        let since = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let Some(m) = weak.upgrade().filter(|m| !m.shutdown.load(Ordering::SeqCst)) else { return };
+            let _one = one.lock().unwrap();
+            let late = since.elapsed().as_secs_f64() >= cap;
+            {
+                let mut w = wait.lock().unwrap();
+                if w.turn != turn {
+                    return;
+                }
+                if !late && !busy(&m).is_empty() {
+                    continue;
+                }
+                w.end(&m);
+            }
+            let done = match late {
+                true => Err("gave up waiting for the busy panes".to_string()),
+                false => switch(&m, &name),
+            };
+            if let Err(e) = done {
+                m.notify(None, format!("not switched to {name}: {e}"), "error".into());
+                wait.lock().unwrap().note = format!("Not switched to {name}: {e}");
+            }
+            return;
+        }
+    });
+    Ok(json!({"waiting": true}))
 }
 
 /// The saved commands and who each is signed in to (asked at once, side by side).
@@ -234,21 +356,40 @@ fn list(m: &Manager) -> Value {
     json!({"rows": rows})
 }
 
-/// Open the master again with the saved command `name`. Everything that can refuse comes before anything changes.
-fn switch(m: &Arc<Manager>, name: &str) -> Result<Value, String> {
-    let mut store = store();
-    let i = store.entries.iter().position(|e| e.name == name).ok_or_else(|| format!("no saved command {name}"))?;
-    let line = store.entries[i].line.clone();
-    let tools = TOOLS.get().ok_or("this window has no tools")?;
+/// Where a switch goes: the saved command and the account it is signed in to.
+struct Target {
+    name: String,
+    line: String,
+    status: Status,
+    who: Who,
+}
+
+/// Everything that can refuse a switch, before anything changes.
+fn target(m: &Manager, name: &str) -> Result<Target, String> {
+    let line = store().entries.into_iter().find(|e| e.name == name).map(|e| e.line).ok_or_else(|| format!("no saved command {name}"))?;
     if m.asking_account.load(Ordering::SeqCst) {
         return Err("answer the account question first; nothing changed".into());
     }
-    let master = m.pane(m.master.load(Ordering::SeqCst)).map_err(|e| e.msg)?;
     let status = line_status(&line).ok_or_else(|| format!("{name} did not say which account it is signed in to; nothing changed"))?;
     let who: Who = status.who.clone().ok_or_else(|| format!("{name} is not logged in: run /login with that command first; nothing changed"))?;
     if m.master_who().is_some_and(|c| c.id == who.id) {
         return Err(format!("{name} is the account the master already uses; nothing changed"));
     }
+    Ok(Target { name: name.to_string(), line, status, who })
+}
+
+/// Open the master again with the saved command `name`.
+fn switch(m: &Arc<Manager>, name: &str) -> Result<Value, String> {
+    let t = target(m, name)?;
+    go(m, t)
+}
+
+fn go(m: &Arc<Manager>, Target { name, line, status, who }: Target) -> Result<Value, String> {
+    let name = name.as_str();
+    let mut store = store();
+    let i = store.entries.iter().position(|e| e.name == name).ok_or_else(|| format!("no saved command {name}"))?;
+    let tools = TOOLS.get().ok_or("this window has no tools")?;
+    let master = m.pane(m.master.load(Ordering::SeqCst)).map_err(|e| e.msg)?;
     let left = m.master_seen.lock().unwrap().clone().filter(|s| !s.sid.is_empty());
     let spec = master.st.lock().unwrap().spec.clone();
     let mv = Move { who: who.clone(), account: config_dir(&status), label: name.to_string(), email: status.email.clone(), left: left.clone(), saved: vec![] };

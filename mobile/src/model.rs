@@ -72,6 +72,30 @@ pub struct ModelChoice {
     pub more: bool,
 }
 
+/// The command the master runs, and a switch that waits for working panes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    /// "" when the Mac does not know it
+    pub name: String,
+    pub waiting: Option<String>,
+    pub busy: Vec<String>,
+    /// why a waited-for switch did nothing
+    pub note: String,
+}
+
+/// One saved command of the Mac with who it is signed in to.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AccountRow {
+    pub name: String,
+    pub plan: String,
+    /// masked by the Mac
+    pub email: String,
+    /// `current`, `other`, `signed_out`, `unsupported` or `no_answer`
+    pub state: String,
+}
+
 /// An effort level as claude writes it.
 pub fn effort_name(e: &str) -> &str {
     match e {
@@ -146,6 +170,8 @@ pub struct Master {
     pub panes: Vec<Pane>,
     pub items: Vec<Item>,
     pub done: Vec<Done>,
+    /// There when the window can be opened with another saved command; None from an older Mac: no switch is offered then.
+    pub account: Option<Account>,
     /// The phone's clock when this arrived.
     pub received: u64,
 }

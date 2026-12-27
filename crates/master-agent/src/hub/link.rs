@@ -210,7 +210,12 @@ pub fn state(m: &Manager) -> Value {
     let mut panes: Vec<Value> = m.panes().iter().map(|p| pane_of(p, master)).collect();
     panes.sort_by_key(|p| p["pane"].as_u64());
     let board = serde_json::to_value(m.board_items()).unwrap_or_default();
-    json!({"at": remote::unix_ms(), "master_pane": master, "panes": panes, "focus": board["focus"], "items": board["items"], "done": board["done"]})
+    let mut state = json!({"at": remote::unix_ms(), "master_pane": master, "panes": panes, "focus": board["focus"], "items": board["items"], "done": board["done"]});
+    // only a window that can be opened with another saved command says so: a device offers the switch then
+    if let Ok(account) = m.account_action(&json!({"action": "state"})) {
+        state["account"] = account;
+    }
+    state
 }
 
 /// The state without what grows by itself, to tell whether anything changed.

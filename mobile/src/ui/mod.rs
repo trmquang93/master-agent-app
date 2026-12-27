@@ -1,6 +1,7 @@
 //! The screens. Words of the interface are English; everything else is what the Mac says.
 // drawing calls take a place, a size and colours
 #![allow(clippy::too_many_arguments)]
+mod account;
 mod anywhere;
 mod cards;
 mod chat;
@@ -252,6 +253,7 @@ fn overlays(app: &Phone, p: &mut P) {
             p.button("Cancel", left + 16.0, by + 62.0, width - 32.0, 52.0, false, Action::CloseSheet);
         }
         Some(Sheet::Model(s)) => model::draw(p, s, left, width),
+        Some(Sheet::Account(s)) => account::draw(app, p, s, left, width),
         Some(Sheet::Subscribe) => anywhere::sheet(app, p, left, width),
         Some(Sheet::Usage { mac, master }) => usage::draw(app, p, mac, master, left, width),
         None => {}

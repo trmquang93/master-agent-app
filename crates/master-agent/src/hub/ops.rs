@@ -4,6 +4,7 @@ use super::link;
 use crate::hub::models;
 use crate::remote::{self, conn::BLIND, conn::CANCEL};
 use ma_core::Manager;
+use ma_master::account_resume::masked;
 use ma_master::worker_redact::redact;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -67,6 +68,28 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
         "usage" if !pane.agent().is_claude() => no("unavailable", "the plan limits shown here are Claude's: this is a Codex pane"),
         // the plan limits of the account this window runs under: the same for every pane of it
         "usage" => super::usage::read(m, &pane, req["refresh"] == true),
+        // the account box, for a device: the master's pane names the window
+        "accounts" => match m.account_action(&json!({"action": "list"})) {
+            // neither the command lines (they may hold anything) nor whole addresses leave the Mac
+            Ok(v) => {
+                let rows: Vec<Value> = v["rows"].as_array().into_iter().flatten().map(|r| json!({"name": r["name"], "plan": r["plan"], "state": r["state"], "email": masked(r["email"].as_str().unwrap_or(""))})).collect();
+                json!({"ok": true, "rows": rows})
+            }
+            Err(e) => no("unavailable", e),
+        },
+        "switch" => {
+            let args = match req["cancel"] == true {
+                true => json!({"action": "cancel"}),
+                false => json!({"action": "ask", "name": req["name"], "running": req["running"]}),
+            };
+            match m.account_action(&args) {
+                Ok(mut v) => {
+                    v["ok"] = true.into();
+                    v
+                }
+                Err(e) => no("refused", e),
+            }
+        }
         // the model and effort of this session only, through claude's own menu
         "model" => {
             let list = match models::list(&pane) {

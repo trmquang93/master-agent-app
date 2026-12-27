@@ -1855,7 +1855,7 @@ fn session(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream
 }
 
 /// The fields of a request that a window gets: nothing else of what the device wrote.
-const FORWARDED: [&str; 17] = ["pane", "after", "before", "lines", "text", "images", "queue", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "full", "refresh"];
+const FORWARDED: [&str; 20] = ["pane", "after", "before", "lines", "text", "images", "queue", "keys", "ask", "choice", "value", "effort", "o", "i", "pic", "full", "refresh", "name", "running", "cancel"];
 
 fn reply(ws: &mut Ws, rid: &Value, mut a: Value) -> bool {
     a["ev"] = "reply".into();
@@ -1875,7 +1875,7 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
     };
     let no = |code: &str, error: &str| json!({"ok": false, "code": code, "error": error});
     let done = json!({"ok": true});
-    let writes = matches!(op, "send" | "keys" | "answer" | "commands" | "models" | "model" | "secret");
+    let writes = matches!(op, "send" | "keys" | "answer" | "commands" | "models" | "model" | "secret" | "accounts" | "switch");
     match op {
         "ping" => return reply(ws, &rid, json!({"ok": true, "ts": v["ts"]})),
         "devices" => return reply(ws, &rid, json!({"ok": true, "devices": device_list(&st, Some(&me.device))})),
@@ -1914,7 +1914,7 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
             tell_watchers(&st);
             return ok && id != me.device;
         }
-        "feed" | "pic" | "screen" | "usage" | "send" | "keys" | "answer" | "commands" | "models" | "model" | "secret" => {}
+        "feed" | "pic" | "screen" | "usage" | "send" | "keys" | "answer" | "commands" | "models" | "model" | "secret" | "accounts" | "switch" => {}
         // hearing of questions is reading: a view-only device may, too
         "push_register" => {
             let ticket = match &v["ticket"] {

@@ -660,6 +660,11 @@ fn the_mac_enforces_view_only_refuses_a_changed_question_and_revokes() {
     assert_eq!(first["id"].as_str().map(str::len), Some(24), "{first}");
     assert!(first["body"].to_string().contains("first command") && first["options"].as_array().unwrap().len() == 4, "{first}");
 
+    // a window started with `-- <cmd>` cannot be opened with another command: no switch is offered, and one asked for is refused
+    assert!(a.masters[&id].get("account").is_none(), "{}", a.masters[&id]);
+    let r = a.request(to(json!({"op": "switch", "name": "other"})));
+    assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("refused")), "{r}");
+
     // pictures are for a device that may control: redaction cannot read pixels
     let picture = json!({"type": "user", "message": {"content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG_8X8}}]}});
     let mut t = std::fs::OpenOptions::new().append(true).open(w.dir.join("alpha.jsonl")).expect("the fake claude's transcript");
@@ -685,7 +690,7 @@ fn the_mac_enforces_view_only_refuses_a_changed_question_and_revokes() {
     // view only: it sees, it changes nothing
     let (_, seen) = b.wait_pane("alpha", "the question on the viewer", |p| p["ask"].is_object());
     assert_eq!(seen["ask"]["id"], first["id"]);
-    for v in [json!({"op": "answer", "ask": first["id"], "choice": 0}), json!({"op": "send", "text": "x"}), json!({"op": "keys", "keys": ["Enter"], "ask": first["id"]}), json!({"op": "commands"}), json!({"op": "models"}), json!({"op": "model", "value": "opus"}), json!({"op": "revoke", "device": a.kept.device})] {
+    for v in [json!({"op": "answer", "ask": first["id"], "choice": 0}), json!({"op": "send", "text": "x"}), json!({"op": "keys", "keys": ["Enter"], "ask": first["id"]}), json!({"op": "commands"}), json!({"op": "models"}), json!({"op": "model", "value": "opus"}), json!({"op": "accounts"}), json!({"op": "switch", "name": "other"}), json!({"op": "revoke", "device": a.kept.device})] {
         let r = b.request(to(v));
         assert_eq!(r["code"], "view_only", "{r}");
     }

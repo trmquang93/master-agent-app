@@ -123,7 +123,7 @@ fn thousands(n: u64) -> String {
 }
 
 /// `q•••@example.com`.
-fn masked(email: &str) -> String {
+pub fn masked(email: &str) -> String {
     match email.split_once('@') {
         Some((name, domain)) => format!("{}•••@{domain}", name.chars().take(1).collect::<String>()),
         None => String::new(),

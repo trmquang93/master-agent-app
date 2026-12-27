@@ -59,7 +59,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
         answer_block(app, &mut P { ui: p.ui, c, draw: false }, r, 0.0, key, mac, master, pane, chat)
     } else {
         // the "/" list takes the key row's place over the message box, and its room from the chat: a swipe on it moves only it
-        let above = slash_height(app, key, r.h - top).map_or(tool_height(pane), |h| h + 8.0);
+        let above = slash_height(app, key, r.h - top).map_or(tool_height(pane, switchable(mac, master, pane)), |h| h + 8.0);
         composer_height(app, p, key, cw + 24.0) + above + 12.0 + bottom_inset
     };
     if let Some(ask) = pane.ask.as_ref().filter(|_| height > r.h - top) {
@@ -83,7 +83,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
             }
             None => {
                 tool_row(app, p, key, cx, y + 4.0, cw);
-                tool_height(pane)
+                tool_height(pane, switchable(mac, master, pane))
             }
         };
         composer(app, p, key, cx, y + above, cw, "Message");
@@ -1015,8 +1015,10 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
             }
         }
     } else {
+        // the one Enter would take on the Mac: a question whose safe answer is not the first says so here too
+        let at_cursor = ask.options.iter().position(|o| o.cursor).unwrap_or(0);
         for (i, (o, h)) in ask.options.iter().zip(&option_h).enumerate() {
-            let first = i == 0 && can;
+            let first = i == at_cursor && can;
             if first {
                 p.boxed(x + 12.0, at, w - 24.0, *h, 12.0, mix(c.idle, c.answer, 0.16), mix(c.idle, c.answer, 0.7));
             } else {
@@ -1058,21 +1060,33 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
 const LINE_H: f32 = 21.0;
 
 /// The room over the message box: the model pill and Stop, else only a gap.
-pub fn tool_height(pane: &Pane) -> f32 {
+pub fn tool_height(pane: &Pane, account: bool) -> f32 {
     if pane.busy() {
         46.0
-    } else if pane.alive() && pane.model.is_some() {
+    } else if pane.alive() && (pane.model.is_some() || account) {
         42.0
     } else {
         8.0
     }
 }
 
-/// Right above the message box: what the session runs on at the left, and Stop while this agent is working.
+/// The account pill is there: the master's pane of a window that can be opened with another saved command, on a phone that may
+/// control. A question on screen is answered first.
+pub fn switchable(mac: &Mac, master: &Master, pane: &Pane) -> bool {
+    mac.can_control() && pane.pane == master.master_pane && pane.alive() && pane.ask.is_none() && master.account.is_some()
+}
+
+/// Right above the message box: what the session runs on at the left, the account beside it for a master, and Stop while this agent
+/// is working.
 pub fn tool_row(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32) {
-    let Some((mac, _, pane)) = app.pane(key) else { return };
+    let Some((mac, master, pane)) = app.pane(key) else { return };
     let c = p.c;
     let on = mac.can_control() && mac.net == Net::Online;
+    let word = if app.stopping(key) { "Stopping…" } else { "Stop" };
+    let stop_w = if pane.busy() { measure(word, 14.0, true) + 48.0 } else { 0.0 };
+    let account = switchable(mac, master, pane).then(|| master.account.as_ref()).flatten();
+    // where the next pill starts
+    let mut at = x;
     if let Some(m) = pane.model.as_ref().filter(|_| pane.alive()) {
         let switching = app.switching.as_ref() == Some(key);
         let name = if switching { "Switching…" } else { m.name.as_str() };
@@ -1090,12 +1104,23 @@ pub fn tool_row(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32) {
             let spoken = format!("Model: {name} {effort}");
             p.hit(x, y - 4.0, pw, 44.0, spoken.trim_end(), Action::Models(key.clone()));
         }
+        at = x + pw + 8.0;
+    }
+    if let Some(a) = account {
+        let name = if a.waiting.is_some() { "Waiting…" } else if a.name.is_empty() { "Account" } else { a.name.as_str() };
+        let room = x + w - at - if stop_w > 0.0 { stop_w + 8.0 } else { 0.0 };
+        let pw = (measure(name, 14.0, true) + 46.0).min(room);
+        p.boxed(at, y, pw, 36.0, 18.0, c.surface, c.line2);
+        p.t(name, at + 15.0, y + 9.0, pw - 42.0, 14.0, true, if on { c.fg } else { c.faint }, L);
+        p.ic("down", at + pw - 27.0, y + 11.0, 15.0, c.dim);
+        if on {
+            p.hit(at, y - 4.0, pw, 44.0, &format!("Account: {name}"), Action::Accounts(key.clone()));
+        }
     }
     if !pane.busy() {
         return;
     }
-    let word = if app.stopping(key) { "Stopping…" } else { "Stop" };
-    let bw = measure(word, 14.0, true) + 48.0;
+    let bw = stop_w;
     let bx = x + w - bw;
     p.boxed(bx, y, bw, 36.0, 18.0, c.surface, c.line2);
     p.fill(bx + 14.0, y + 12.5, 11.0, 11.0, 2.5, if on { c.bad } else { c.faint });

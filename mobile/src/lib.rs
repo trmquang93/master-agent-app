@@ -173,6 +173,13 @@ pub enum Action {
     MoreModels,
     /// Use the picked model and effort, for that session only.
     UseModel,
+    /// The account pill by the master's model: the Mac's saved commands and who each is signed in to.
+    Accounts(Key),
+    PickAccount(usize),
+    /// Switch to the picked one; with panes working, `cut` or `wait` says what the user chose.
+    SwitchAccount(String),
+    /// Give up a switch that waits for working panes.
+    CancelSwitch,
     Expand(String),
     LoadOlder,
     Retry(String),
@@ -280,6 +287,8 @@ enum Pending {
     Commands(Key),
     Models(Key),
     Model(Key),
+    Accounts(Key),
+    Switch(Key),
     /// (mac, master)
     Usage(String, String),
     Send(Key),
@@ -374,7 +383,22 @@ pub enum Sheet {
     Subscribe,
     Confirm { title: String, body: String, button: String, action: Action },
     Model(ModelSheet),
+    Account(AccountSheet),
     Usage { mac: String, master: String },
+}
+
+/// The account switch of one master.
+pub struct AccountSheet {
+    /// the master's pane
+    pub key: Key,
+    /// None while the Mac is asked
+    pub list: Option<Vec<model::AccountRow>>,
+    pub error: Option<String>,
+    pub pick: Option<usize>,
+    /// panes working now: the user chooses to wait for them or cut them
+    pub busy: Vec<String>,
+    /// the switch is on its way
+    pub sending: bool,
 }
 
 /// The model picker of one pane.
@@ -823,6 +847,10 @@ impl App for Phone {
             A::PickEffort(e) => format!("effort:{e}"),
             A::MoreModels => "more-models".into(),
             A::UseModel => "use-model".into(),
+            A::Accounts(k) => format!("accounts:{}", k.id()),
+            A::PickAccount(n) => format!("account:{n}"),
+            A::SwitchAccount(running) => format!("switch-account:{running}"),
+            A::CancelSwitch => "cancel-switch".into(),
             A::Expand(id) => format!("expand:{id}"),
             A::LoadOlder => "older".into(),
             A::Retry(m) => format!("retry:{m}"),
@@ -910,6 +938,10 @@ impl App for Phone {
             "effort" => A::PickEffort(arg.into()),
             "more-models" => A::MoreModels,
             "use-model" => A::UseModel,
+            "accounts" => A::Accounts(Key::parse(arg)?),
+            "account" => A::PickAccount(arg.parse().ok()?),
+            "switch-account" => A::SwitchAccount(arg_s()),
+            "cancel-switch" => A::CancelSwitch,
             "expand" => A::Expand(arg_s()),
             "older" => A::LoadOlder,
             "retry" => A::Retry(arg_s()),
@@ -1350,7 +1382,7 @@ impl Phone {
         self.focus = match action {
             A::Tab(_) => 0,
             A::OpenMaster(..) | A::OpenDone(..) => 1,
-            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Send | A::Attach | A::Commands | A::AskMaster(..) | A::Models(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
+            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Send | A::Attach | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
             _ => self.focus,
         };
         if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::AskMaster(..) | A::Back) {
@@ -1563,6 +1595,23 @@ impl Phone {
                 }
             }
             Action::UseModel => self.use_model(cx),
+            Action::Accounts(key) => self.open_accounts(key, cx),
+            Action::PickAccount(n) => {
+                if let Some(Sheet::Account(s)) = &mut self.sheet {
+                    if !s.sending && s.list.as_ref().and_then(|l| l.get(n)).is_some_and(|r| r.state == "other") {
+                        (s.pick, s.error) = (Some(n), None);
+                        s.busy.clear();
+                    }
+                }
+            }
+            Action::SwitchAccount(running) => self.switch_account(&running, cx),
+            Action::CancelSwitch => {
+                let Some(Sheet::Account(s)) = &self.sheet else { return };
+                let key = s.key.clone();
+                self.sheet = None;
+                let req = json!({"op": "switch", "master": key.master, "pane": key.pane, "cancel": true});
+                self.request(&key.mac, req, Pending::Other, cx);
+            }
             Action::AddPhoto => {
                 self.sheet = None;
                 photos::pick(cx, 4usize.saturating_sub(self.photos.len()));
@@ -2144,6 +2193,35 @@ impl Phone {
         self.request(&id, req, Pending::Model(key), cx);
     }
 
+    fn open_accounts(&mut self, key: Key, cx: &mut Cx) {
+        if self.locked(&key) {
+            return self.ask_face(Guarded::Open(key), "Open the session", cx);
+        }
+        let Some((_, master, _)) = self.pane(&key).filter(|(m, ..)| m.can_control() && m.net == Net::Online) else { return };
+        let Some(account) = &master.account else { return };
+        // a switch that waits is shown as it is: nothing to ask the Mac for
+        let waiting = account.waiting.is_some();
+        cx.dismiss_keyboard();
+        self.sheet = Some(Sheet::Account(AccountSheet { key: key.clone(), list: None, error: None, pick: None, busy: Vec::new(), sending: false }));
+        if !waiting {
+            let req = json!({"op": "accounts", "master": key.master, "pane": key.pane});
+            self.request(&key.mac.clone(), req, Pending::Accounts(key), cx);
+        }
+    }
+
+    fn switch_account(&mut self, running: &str, cx: &mut Cx) {
+        let Some(Sheet::Account(s)) = &mut self.sheet else { return };
+        let Some(row) = s.pick.and_then(|n| s.list.as_ref().and_then(|l| l.get(n))).filter(|_| !s.sending) else { return };
+        let mut req = json!({"op": "switch", "master": s.key.master, "pane": s.key.pane, "name": row.name});
+        if !running.is_empty() {
+            req["running"] = running.into();
+        }
+        let key = s.key.clone();
+        (s.sending, s.error) = (true, None);
+        cx.haptic(Haptic::Light);
+        self.request(&key.mac.clone(), req, Pending::Switch(key), cx);
+    }
+
     /// The Mac took nothing: the words go back to the message box, before anything typed since. False: nothing was on its way any more.
     fn unsend(&mut self, rid: u64) -> bool {
         let Some(n) = self.outbox.iter().position(|o| o.rid == rid) else { return false };
@@ -2534,6 +2612,11 @@ impl Phone {
                             (u.loading, u.error) = (false, Some("The connection dropped.".into()));
                         }
                     }
+                    if matches!(lost, Some((_, Pending::Switch(_) | Pending::Accounts(_)))) {
+                        if let Some(Sheet::Account(s)) = &mut self.sheet {
+                            (s.sending, s.error) = (false, Some("The connection dropped.".into()));
+                        }
+                    }
                     if matches!(lost, Some((_, Pending::Model(_)))) {
                         self.switching = None;
                         self.say("The connection dropped. The model was not changed.", cx);
@@ -2571,6 +2654,11 @@ impl Phone {
         }
         self.answering = self.answering.take().filter(|(k, _)| k.mac != id);
         self.switching = self.switching.take().filter(|k| k.mac != id);
+        if let Some(Sheet::Account(s)) = &mut self.sheet {
+            if s.key.mac == id && (s.sending || s.list.is_none()) {
+                (s.sending, s.error) = (false, Some("The connection dropped.".into()));
+            }
+        }
         // asked again once it is back: its Mac may have been updated
         for (_, u) in self.usage.iter_mut().filter(|(k, _)| k.0 == id) {
             (u.loading, u.asked) = (false, 0);
@@ -2723,9 +2811,19 @@ impl Phone {
             "master" => {
                 let Ok(mut master) = serde_json::from_value::<Master>(msg["master"].clone()) else { return };
                 master.received = now;
+                // a switch that waited for working panes and then did nothing says why, once
+                let note = master.account.as_ref().map(|a| a.note.clone()).filter(|n| !n.is_empty() && mac.master(&master.id).and_then(|w| w.account.as_ref()).is_some_and(|a| a.note != *n));
+                // the wait is over while its sheet is up: the sheet has nothing left to say, and its list of accounts is old
+                let waited = mac.master(&master.id).and_then(|w| w.account.as_ref()).is_some_and(|a| a.waiting.is_some()) && master.account.as_ref().is_none_or(|a| a.waiting.is_none());
+                if waited && matches!(&self.sheet, Some(Sheet::Account(s)) if s.key.mac == mac_id && s.key.master == master.id) {
+                    self.sheet = None;
+                }
                 mac.take(master);
                 if mac.ready {
                     self.save();
+                }
+                if let Some(note) = note {
+                    self.say(&note, cx);
                 }
                 self.open_waiting(cx);
                 cx.animate(50.0);
@@ -2889,6 +2987,48 @@ impl Phone {
                 s.effort = pane.effort.clone().filter(|e| list[s.pick].efforts.contains(e));
                 s.more = list[s.pick].more;
                 s.list = Some(list);
+            }
+            Pending::Accounts(key) => {
+                let Some(Sheet::Account(s)) = &mut self.sheet else { return };
+                if s.key != key {
+                    return;
+                }
+                if !ok {
+                    s.error = Some(refusal(code, &msg));
+                    return;
+                }
+                let list: Vec<model::AccountRow> = serde_json::from_value(msg["rows"].clone()).unwrap_or_default();
+                // only one to go to: it is picked already
+                let others: Vec<usize> = (0..list.len()).filter(|i| list[*i].state == "other").collect();
+                s.pick = (others.len() == 1).then(|| others[0]);
+                s.list = Some(list);
+            }
+            Pending::Switch(key) => {
+                let shown = matches!(&self.sheet, Some(Sheet::Account(s)) if s.key == key);
+                if let Some(Sheet::Account(s)) = self.sheet.as_mut().filter(|_| shown) {
+                    s.sending = false;
+                    s.busy = msg["busy"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect();
+                    if !ok {
+                        s.error = Some(refusal(code, &msg));
+                    }
+                    if !ok || !s.busy.is_empty() {
+                        return;
+                    }
+                }
+                if !ok {
+                    return self.say(&refusal(code, &msg), cx);
+                }
+                // `waiting`: the window's own state says it, and the sheet shows that
+                let Some(name) = msg["name"].as_str() else { return };
+                if shown {
+                    self.sheet = None;
+                }
+                if msg["asked"] == true {
+                    self.say("Your Mac asks whether to resume the conversations. Answer it here.", cx);
+                    self.show_chat(key, cx);
+                } else {
+                    self.say(&format!("The master opens with {name}. Nothing of the old account is resumed."), cx);
+                }
             }
             Pending::Model(key) => {
                 self.switching = None;

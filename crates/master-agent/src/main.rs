@@ -690,7 +690,7 @@ fn ui(cli: Cli) -> Result<()> {
     if let Some(a) = ask_account {
         a.run(&m);
     }
-    account::install(&m, shim.is_some());
+    account::install(&m, shim.as_deref());
     update::start(&m, cli.no_auto_update);
     hub::link::start(m.clone());
     if let Some(shim) = shim.clone() {
@@ -851,7 +851,7 @@ fn daemon(claude: Vec<String>, no_update: bool) -> Result<()> {
 /// came from, or what the window that handed its panes over still owed; `takeover`: that window's pid.
 pub(crate) fn daemon_loop(m: &std::sync::Arc<Manager>, sock: &std::path::Path, state: &std::path::Path, extra_state: Option<&std::path::Path>, shim: Option<PathBuf>, no_update: bool, seed: Option<restart::Manifest>, takeover: Option<u32>, restore: bool) {
     m.is_daemon.store(true, Ordering::SeqCst);
-    account::install(m, shim.is_some());
+    account::install(m, shim.as_deref());
     m.spawn_state_ticker();
     update::start(m, no_update);
     hub::link::start(m.clone());

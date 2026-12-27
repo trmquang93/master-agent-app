@@ -54,7 +54,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
     super::usage::ring(app, p, ring_x, r.y, mac, master_id);
     let slash = tablet.is_none().then(|| super::chat::slash_height(app, &session, r.h - top)).flatten();
     // the master's model pill and Stop over its message box, where the "/" list goes while one is typed
-    let tools = master.pane(master.master_pane).filter(|_| tablet.is_none() && slash.is_none()).map_or(0.0, |m| super::chat::tool_height(m) - 2.0);
+    let tools = master.pane(master.master_pane).filter(|_| tablet.is_none() && slash.is_none()).map_or(0.0, |m| super::chat::tool_height(m, super::chat::switchable(mac, master, m)) - 2.0);
     let tools = if tools > 10.0 { tools } else { 0.0 };
     let composer = if tablet.is_none() { super::chat::composer_height(app, p, &session, r.w) + 20.0 + p.ui.insets.bottom + slash.map_or(tools, |h| h + 8.0) } else { 0.0 };
     let area = Rect::new(r.x, r.y + top, r.w, r.h - top - composer);

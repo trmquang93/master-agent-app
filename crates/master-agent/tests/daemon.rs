@@ -1824,6 +1824,41 @@ fn start_on_a(w: &World, win: &mut Win, workers: &[(&str, u64)]) -> (Ctl, String
     (c, sid)
 }
 
+/// Pass: the switch a phone asks for. It names the panes mid-turn instead of cutting them; "wait" holds until they end and can be given up,
+/// one wait at a time; "cut" switches at once.
+#[test]
+fn a_switch_asked_for_from_a_device_never_cuts_a_turn_unasked() {
+    let w = World::new("acctask");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+    let (mut c, _) = start_on_a(&w, &mut win, &[("cy", 300)]);
+    let state = |c: &mut Ctl| account(c, json!({"action": "state"}));
+    assert_eq!(state(&mut c)["name"], "a");
+    let starts = started_argvs(&w).len();
+
+    let refused = account(&mut c, json!({"action": "ask", "name": "c", "running": "cut"}));
+    assert!(refused["ok"] == false && refused.to_string().contains("not logged in"), "{refused}");
+    let busy = account(&mut c, json!({"action": "ask", "name": "b"}));
+    assert_eq!(busy["busy"], json!(["cy"]), "{busy}");
+    assert!(state(&mut c)["waiting"].is_null() && pane_named(&mut c, "cy").is_some() && started_argvs(&w).len() == starts, "nothing changed");
+
+    let waits = account(&mut c, json!({"action": "ask", "name": "b", "running": "wait"}));
+    assert_eq!(waits["waiting"], true, "{waits}");
+    assert_eq!(state(&mut c)["waiting"], "b");
+    let second = account(&mut c, json!({"action": "ask", "name": "b", "running": "cut"}));
+    assert_eq!(second["ok"], false, "{second}");
+    assert_eq!(account(&mut c, json!({"action": "cancel"}))["ok"], true);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(state(&mut c)["waiting"].is_null() && started_argvs(&w).len() == starts, "a given-up wait switches nothing");
+
+    let cut = account(&mut c, json!({"action": "ask", "name": "b", "running": "cut"}));
+    assert_eq!(cut["ok"], true, "{cut}");
+    c.until("the old worker is closed", |c| pane_named(c, "cy").is_none());
+    c.until("the new master started", |_| started_argvs(&w).len() == starts + 1);
+    assert_eq!(state(&mut c)["name"], "b");
+}
+
 /// The messages the master got that open with an ACCOUNT line.
 fn account_messages(w: &World) -> Vec<String> {
     logged(w).into_iter().map(|t| t.1).filter(|t| t.lines().any(|l| l.split_whitespace().next() == Some("ACCOUNT"))).collect()
