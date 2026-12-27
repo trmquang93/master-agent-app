@@ -2,14 +2,27 @@
 
 # Master Agent
 
-**You talk to one Claude Code session. It starts, steers and stops a team of others, all live in one terminal window.**
+**Run a team of Claude Code sessions from one conversation, and answer them from your iPhone.**
+
+Tell the master what you need. It starts the others, each live in its own pane, and shows you which one is waiting for you.
 
 [![Release](https://img.shields.io/github/v/release/trmquang93/master-agent-app?color=5cc3d1&label=release)](https://github.com/trmquang93/master-agent-app/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-83cf7c)](LICENSE)
 ![Platform: macOS](https://img.shields.io/badge/platform-macOS-8d93a3)
 ![Made with Rust](https://img.shields.io/badge/made_with-Rust-e08f5e)
 
-[Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Dashboard](#the-dashboard) · [Phone and browser](#phone-and-browser) · [Keys](#keys) · [How it works](#how-it-works) · [FAQ](#faq)
+[Install](#install) · [Quick start](#quick-start) · [Dashboard](#the-dashboard) · [Phone and browser](#phone-and-browser) · [Features](#features) · [Keys](#keys) · [How it works](#how-it-works) · [FAQ](#faq)
+
+</div>
+
+```sh
+curl -fsSL https://master-agent-app.web.app | sh    # macOS, with Claude Code logged in
+cd your-project && master-agent
+```
+
+<div align="center">
+
+<sub>Phone: <a href="https://apps.apple.com/app/id6851216797">Master Agent Remote on the App Store</a>, free for iPhone and iPad. <a href="#install">Other ways to install</a>.</sub>
 
 <img src="docs/assets/demo.webp" alt="Animation of the dashboard: a worker moves to Needs you, its quick look is opened and answered, and it goes back to work" width="900">
 
@@ -34,6 +47,9 @@ Master Agent only manages sessions. How you plan, approve and verify work stays 
 
 ## Features
 
+<details>
+<summary><b>Full feature table</b></summary>
+
 | Area | What it does |
 | --- | --- |
 | **Team** | the master starts, briefs, reads, messages and stops workers; workers `report` back and `ask_master`; each has its own folder and model, and runs under the master's account (`CLAUDE_CONFIG_DIR`); after a change of [account](#another-account) the master starts new workers |
@@ -46,6 +62,8 @@ Master Agent only manages sessions. How you plan, approve and verify work stays 
 | **Attention** | [macOS notifications](#notifications), phone notifications, pictures an agent wants you to see |
 | **Phone and browser** | [an iPhone and iPad app and a web page](#phone-and-browser), unlock the Mac, type a password an agent needs |
 | **Upkeep** | [signed self-updates](#updating), detach and attach, restart without ending panes, `master-agent doctor` |
+
+</details>
 
 ### Tutorial video
 
@@ -204,6 +222,9 @@ An agent needs a password, one-time code or token: a hidden-input box opens on t
 
 ## Keys
 
+<details>
+<summary>Keyboard and mouse (prefix <code>Ctrl-]</code>)</summary>
+
 The prefix is `Ctrl-]` (change it with `--prefix` or `MASTER_AGENT_PREFIX`), then:
 
 | Key | Does |
@@ -228,6 +249,8 @@ The prefix is `Ctrl-]` (change it with `--prefix` or `MASTER_AGENT_PREFIX`), the
 | `?` | help |
 
 **Mouse:** click focuses, wheel scrolls, drag selects and copies, drag a divider to resize. A click on a link (an OSC 8 link the program printed, or a plain `http(s)://` URL, also one wrapped over rows) opens it in the browser, and the status bar says what was opened; when the program reads the mouse (claude does) hold Shift for it. Only http and https open. The status bar is the menu of the prefix key: every entry is clickable, and it wraps onto more rows in a narrow window. Under 100 columns the window becomes a tab bar.
+
+</details>
 
 ## How it works
 
