@@ -1,1 +1,5 @@
-First test build for Android: pairing by QR, chat, answering questions and notifications.
+• Send videos and files (PDF, code, zip, audio and more), and open the ones claude shows.
+• Home Screen widget: see whether your Mac is locked, lock it, or unlock it with your fingerprint or face.
+• Text typed but not sent in a Codex box no longer blocks your message. Where it cannot be kept, you can delete it and send.
+
+Videos, files, the widget and Codex sending need Master Agent 0.15.0 on your Mac. For the widget, run on the Mac: master-agent hub unlock on
