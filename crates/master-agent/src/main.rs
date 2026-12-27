@@ -296,10 +296,13 @@ pub(crate) fn send_hook(event: &str, payload: Value) -> i32 {
     .unwrap_or(0)
 }
 
+/// The claude this window started, set on the master's claude for its hooks: claude itself does not tell them which executable runs them.
+const ENV_CLAUDE: &str = "MASTER_AGENT_CLAUDE";
+
 /// Tell the window which account this claude is signed in to (the hook runs in claude's own environment). Silent when it cannot be told.
 fn account_check(sock: &str, pane: u32, event: &str, payload: &Value) {
-    // claude says which executable it is: without that nothing is asked
-    let Some(claude) = std::env::var_os("CLAUDE_CODE_EXECPATH").filter(|c| !c.is_empty()) else { return };
+    // the executable claude names (not every claude does), else the one the window started; with neither nothing is asked
+    let Some(claude) = ["CLAUDE_CODE_EXECPATH", ENV_CLAUDE].iter().find_map(|k| std::env::var_os(k).filter(|c| !c.is_empty())) else { return };
     let mut c = std::process::Command::new(claude);
     c.args(["auth", "status"]);
     let Some(who) = ma_core::account::run_status(c, Duration::from_secs(5)).and_then(|s| s.who) else { return };
@@ -585,10 +588,13 @@ fn claude_shim(real: &str, args: &[String]) -> ! {
         }
         Err(_) => args.to_vec(),
     };
-    let e = std::os::unix::process::CommandExt::exec(
-        // a claude that this one starts in its Bash is not the master: it must not get the master's hooks (it would take its events)
-        std::process::Command::new(real).args(&args).env_remove("MASTER_AGENT_SETTINGS"),
-    );
+    let mut claude = std::process::Command::new(real);
+    // a claude that this one starts in its Bash is not the master: it must not get the master's hooks (it would take its events)
+    claude.args(&args).env_remove("MASTER_AGENT_SETTINGS");
+    if hooks.is_some() {
+        claude.env(ENV_CLAUDE, real);
+    }
+    let e = std::os::unix::process::CommandExt::exec(&mut claude);
     eprintln!("claude: cannot start {real}: {e}");
     std::process::exit(127)
 }
@@ -621,6 +627,9 @@ fn spawn_master(m: &std::sync::Arc<Manager>, token: &str, claude: &[String], siz
     }
     let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     env.insert("MASTER_AGENT_TOKEN".into(), token.to_string());
+    if is_claude {
+        env.insert(ENV_CLAUDE.into(), argv[0].clone());
+    }
     if ask {
         make_shim(&shim, &m.cfg.exe)?;
         env.insert("PATH".into(), format!("{}:{}", shim.display(), env.get("PATH").cloned().unwrap_or_else(|| "/usr/bin:/bin".into())));
