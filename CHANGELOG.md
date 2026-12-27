@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- macOS releases are signed with a Developer ID instead of ad hoc, so the Accessibility permission of a hub started at login (`hub install`) stays across updates. Once, on the first update to such a release: remove `master-agent` from System Settings > Privacy & Security > Accessibility and add it again.
+
 ## [0.13.1] - 2026-12-27
 
 ### Fixed

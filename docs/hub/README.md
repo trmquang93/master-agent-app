@@ -55,7 +55,7 @@ Coming from the old per-window page (`--remote-web`): pair again. The live termi
 - The password comes sealed, is typed and wiped. It is in no file or log of the Mac and reaches no window.
 - Away from the Mac it works through the relay too: sealed end to end with that connection's key, the relay sees only ciphertext.
 - The Mac must be awake (the display may sleep) and you must be logged in: not after a restart, a logout or during system sleep.
-- **Accessibility belongs to the program macOS holds responsible.** A hub started at login (`hub install`) is its own program; one a window started counts as your terminal. A release or self-built binary is signed ad hoc, so for a hub started at login the permission is **lost at every update**: remove `master-agent` from the list and add it again.
+- **Accessibility belongs to the program macOS holds responsible.** A hub started at login (`hub install`) is its own program; one a window started counts as your terminal. Releases after 0.13.1 are signed with a Developer ID (team `WVYA86B7LC`), so macOS knows a new version as the same program and the permission stays. Coming from 0.13.1 or older with `hub install`: once, remove `master-agent` from the list and add it again. A binary you build yourself is signed ad hoc and **loses it at every rebuild**.
 - Any program running as you can read the hub's keys. While it could only read and steer panes before, with unlocking on it could also stand in for the hub and receive the password at your next tap.
 
 ## What it guarantees

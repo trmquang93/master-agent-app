@@ -10,11 +10,19 @@
 #   master-agent-<tag>-<target>.tar.gz.minisig   (the maintainer's signature, added by sign-release.sh)
 # Add targets, never rename. A binary built without MA_RELEASE_TARGET never updates itself.
 #
-# Env: CARGO_TARGET_DIR (default <repo>/target).
+# Env: CARGO_TARGET_DIR (default <repo>/target),
+#      MA_CODESIGN_IDENTITY (sign-release.sh sets it: the Developer ID in the Mac's keychain). Unset, as on CI: ad hoc.
+# With a Developer ID, macOS knows every version as the same program (identifier + team), so a permission given to it (Accessibility for
+# `hub install`) stays across updates. No hardened runtime and no notarization: install.sh and the updater fetch with curl, which sets no
+# quarantine flag, so Gatekeeper asks for neither.
 set -eu
 cd "$(dirname "$0")/.."
 
 VERSION_TAG=${1:?usage: scripts/package-release.sh vX.Y.Z}
+IDENTITY=${MA_CODESIGN_IDENTITY:--}
+# never change either: what a permission the user gave is tied to
+IDENTIFIER=io.github.trmquang93.master-agent
+TEAM=WVYA86B7LC
 TARGET_DIR=${CARGO_TARGET_DIR:-target}
 crate="$(cargo pkgid -p master-agent | sed 's/.*[#@]//')"
 [ "v$crate" = "$VERSION_TAG" ] || { echo "$VERSION_TAG does not match the crate version $crate" >&2; exit 1; }
@@ -24,8 +32,13 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   CARGO_TARGET_DIR="$TARGET_DIR" MA_RELEASE_TARGET="$target" cargo build --release --locked --target "$target" -p master-agent
   bin="$TARGET_DIR/$target/release/master-agent"
   # the linker signs arm64 output; a cross-built x86_64 binary is unsigned until here. The updater refuses a binary whose signature does not verify.
-  codesign --force --sign - "$bin"
-  codesign --verify --strict "$bin"
+  if [ "$IDENTITY" = - ]; then
+    codesign --force --sign - --identifier "$IDENTIFIER" "$bin"
+    codesign --verify --strict "$bin"
+  else
+    codesign --force --timestamp --sign "$IDENTITY" --identifier "$IDENTIFIER" "$bin"
+    codesign --verify --strict -R="identifier \"$IDENTIFIER\" and anchor apple generic and certificate leaf[subject.OU] = $TEAM" "$bin"
+  fi
   # the binary is the architecture of its name
   case "$target" in aarch64-*) arch=arm64 ;; *) arch=x86_64 ;; esac
   test "$(lipo -archs "$bin")" = "$arch"

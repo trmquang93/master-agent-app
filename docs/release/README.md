@@ -26,6 +26,10 @@ MA_SIGNING_PASSWORD="$MA_SIGNING_PASSWORD" scripts/sign-release.sh vX.Y.Z; unset
 
 The script takes `MA_SIGNING_PASSWORD` out of the environment before it runs anything and feeds it to `minisign` on stdin only: the build, `git` and `gh` never see it, and nothing prints or stores it. Without the variable `minisign` asks for the password itself. A forgotten password is a lost key (below).
 
+### Code signature
+
+The same script signs both binaries with `Developer ID Application: Quang Tran Minh (WVYA86B7LC)` from the login keychain (`MA_CODESIGN_IDENTITY` names another one) and stops before the build when it is not there. CI's binaries stay ad hoc: the certificate is not exported. `scripts/package-release.sh` gives every build the identifier `io.github.trmquang93.master-agent` and checks it and the team, so the designated requirement is the same for every version and macOS keeps a permission (Accessibility) across updates. Do not change the identifier or the team: every user would have to give it again. The signature has Apple's timestamp (needs the network), so it outlives the certificate. No hardened runtime and no notarization: every install path is `curl`, which sets no quarantine flag.
+
 It refuses: a tag that is not the same commit on origin; no successful Release run for that commit; a release that is already published; a key that is not the compiled-in one. It builds what `git archive` gives for the tag, so nothing uncommitted gets in, and publishes only after the draft's assets, downloaded again, are byte for byte what it signed.
 
 `scripts/sign-release.sh --build-only <ref> <dir>` is a rehearsal: build and sign into `<dir>`, nothing on GitHub is read or changed.
