@@ -60,6 +60,8 @@ impl S1Snap {
             last: self.last.map(|(e, ms)| (e, ago(ms))),
             work: self.work,
             cloud: self.cloud,
+            // not carried over a restart: a dialog too tall for its pane is then answered at the screen
+            ..Default::default()
         }
     }
 }

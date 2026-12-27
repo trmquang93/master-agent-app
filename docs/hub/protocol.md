@@ -99,6 +99,8 @@ After `welcome`: one `master` per window, then `ready`.
 
 "Needs you" = `ask` not null.
 
+A Bash permission dialog taller than the pane is still shown whole when claude's hooks told exactly which command it asks about (every unsettled call, from `PreToolUse` or `PermissionRequest`, whose command ends like the visible lines has the same command, one of them was asked about by `PermissionRequest`, and no other tool waits for a permission): `body` is then `Bash command`, the request's other fields, the whole command and claude's warnings, and `ask.id` names that request too.
+
 `blind` is there when the device cannot be shown exactly what an answer would approve: `cut` (the dialog is taller than the pane, claude says it leaves something out, or its choices cannot be read), `redacted` (something that looks like a secret was taken out), `unseen` (characters that are not seen or that reorder the text). `options` is then empty, `answer` and every key but `Esc` and `C-c` are refused (`code:"blind"`): show "answer on the Mac" and a way to cancel.
 
 ## Requests (device → hub)

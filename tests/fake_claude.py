@@ -11,6 +11,8 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      FAKE_WORK_S     seconds a turn takes (default 1)
      FAKE_MORE=x     a line under the permission dialog's choices (claude's "↑ 38 more lines")
      FAKE_STALL=s    with FAKE_MORE: the frame is flushed without that line and stalls s seconds before the rest
+     FAKE_CUT=rows   the permission dialog for FAKE_TOOL is taller than the pane, as claude draws it: the last `rows` lines of the command in its │ box,
+                     a dashed rule, the question, the choices and "↑ N more lines" (FAKE_CUT_SHOWS=x: the box shows the end of x, not of what the hook says)
      FAKE_NEXT=cmd   a second permission dialog, for cmd, as soon as the first is answered
      FAKE_UNREAD=1   instead of the input box, a screen the detector cannot name
      FAKE_ANIMATE=1  repaint twice a second while a turn runs (a silent busy pane is healed to idle after 2 s)
@@ -354,6 +356,21 @@ def draw():
         top = max(rows - len(lines), 4)
         for i, l in enumerate(lines):
             put(top + i, l)
+        out.append("\x1b[?2026l")
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+        return
+    if state["mode"] == "permission" and os.environ.get("FAKE_CUT"):
+        command = os.environ.get("FAKE_CUT_SHOWS") or os.environ["FAKE_TOOL"]
+        width = cols - 6
+        drawn = [l[i:i + width] for l in command.split("\n") for i in range(0, max(len(l), 1), width)]
+        shown = drawn[-int(os.environ["FAKE_CUT"]):]
+        lines = [" │ " + l for l in shown] + ["╌" * (cols - 1), "", " Do you want to proceed?"]
+        lines += [" " + ("❯ " if state["choice"] == i else "  ") + "%d. %s" % (i + 1, o[: cols - 8]) for i, o in enumerate(PERM_OPTS)]
+        lines += [" ↑ %d more lines" % (len(drawn) - len(shown) + 5), " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"]
+        del out[1:]  # a dialog taller than the pane leaves nothing else on it
+        for i, l in enumerate(lines):
+            put(rows - len(lines) + 1 + i, l)
         out.append("\x1b[?2026l")
         sys.stdout.write("".join(out))
         sys.stdout.flush()
