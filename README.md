@@ -2,16 +2,19 @@
 
 # Master Agent
 
-**Run a team of Claude Code sessions from one conversation, and answer them from your iPhone.**
+**A Claude Code bot you can text.**
 
-Tell the master what you need. It starts the others, each live in its own pane, and shows you which one is waiting for you.
+Always on, with memory, running on your own Mac.
+
+Text it from your iPhone. It runs a team of Claude Code sessions, answers their questions when it can, and remembers the work.<br>
+"Always on" means while your Mac is awake: a sleeping Mac answers nothing.
 
 [![Release](https://img.shields.io/github/v/release/trmquang93/master-agent-app?color=5cc3d1&label=release)](https://github.com/trmquang93/master-agent-app/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-83cf7c)](LICENSE)
 ![Platform: macOS](https://img.shields.io/badge/platform-macOS-8d93a3)
 ![Made with Rust](https://img.shields.io/badge/made_with-Rust-e08f5e)
 
-[Install](#install) · [Quick start](#quick-start) · [Dashboard](#the-dashboard) · [Phone and browser](#phone-and-browser) · [Features](#features) · [Keys](#keys) · [How it works](#how-it-works) · [FAQ](#faq)
+[Install](#install) · [Quick start](#quick-start) · [Free and paid](#free-and-paid) · [Dashboard](#the-dashboard) · [Phone and browser](#phone-and-browser) · [Features](#features) · [Keys](#keys) · [How it works](#how-it-works) · [FAQ](#faq)
 
 </div>
 
@@ -22,9 +25,11 @@ cd your-project && master-agent
 
 <div align="center">
 
-<sub>Phone: <a href="https://apps.apple.com/app/id6851216797">Master Agent Remote on the App Store</a>, free for iPhone and iPad. <a href="#install">Other ways to install</a>.</sub>
+**Safety:** permission prompts still wait for you, but workers run in Claude Code's bypass-permissions mode, so [most actions never prompt](#do-workers-ask-before-they-act).
 
-<img src="docs/assets/demo.webp" alt="Animation of the dashboard: a worker moves to Needs you, its quick look is opened and answered, and it goes back to work" width="900">
+<sub>Then text it: get <a href="https://apps.apple.com/app/id6851216797">Master Agent Remote</a> (free, iPhone and iPad) and pair it once with <code>Ctrl-]</code> <code>m</code>, then <code>s</code>. <a href="#install">Other ways to install</a>.</sub>
+
+<img src="docs/assets/hero.png" alt="The Mac window with a worker's permission prompt open, next to the iPhone app asking to approve a command" width="900">
 
 <sub>Screenshots on this page are the real window and the real phone screens, running on made-up demo data; what <code>claude</code> says and does is scripted.</sub>
 
@@ -37,6 +42,8 @@ Running several agents is easy. Knowing which one is waiting for you is not.
 | What you get | |
 | --- | --- |
 | 🧭 **One place to talk** | Tell the master what you need. It starts each worker in its own pane and folder, with a brief. |
+| 🙋 **It answers first** | A worker's question goes to the master. It answers what it can and asks you the rest. A dialog on a worker's screen it answers only with your own words. |
+| 🧠 **Memory** | Open items, path claims and your rules are plain files in the project; a new master picks them up. |
 | 🚦 **One column to watch** | A worker that stops at a question moves to **Needs you**. Open it, answer, go back. |
 | 📱 **Answer from your phone** | See every window, read the chats, approve a command, on your Wi-Fi, Tailscale or from anywhere. |
 | 🖥️ **Real sessions, not a wrapper** | Every worker is an ordinary Claude Code session. Click into any pane and type. |
@@ -44,6 +51,16 @@ Running several agents is easy. Knowing which one is waiting for you is not.
 | 🔒 **Hands off your config** | Nothing is written to `~/.claude`. Secrets are redacted in what workers send to the master. |
 
 Master Agent only manages sessions. How you plan, approve and verify work stays in your own `CLAUDE.md` and skills.
+
+## Free and paid
+
+| | |
+| --- | --- |
+| **Free** | the Mac app (MIT), the iPhone and iPad app, notifications, and the phone on the same Wi-Fi, over Tailscale or through [your own relay](relay/README.md) |
+| **Paid** | **Remote Access** in the app, to reach your Mac from any other network through the publisher's relay: $0.99 a month, 7 days free for new subscribers |
+| **Not included** | Claude Code itself: every session uses your own Claude account, and a team uses more of it than one session |
+
+While Remote Access is on and the Mac is plugged in, it is kept from sleeping.
 
 ## Features
 
@@ -64,12 +81,6 @@ Master Agent only manages sessions. How you plan, approve and verify work stays 
 | **Upkeep** | [signed self-updates](#updating), detach and attach, restart without ending panes, `master-agent doctor` |
 
 </details>
-
-### Tutorial video
-
-Four short chapters in 2:25: talking to the master, the dashboard, checking on progress, and remote control from a phone. Recorded on v0.7.0: the window has changed since, and the phone page in the last chapter is replaced by [the hub](#phone-and-browser).
-
-https://github.com/user-attachments/assets/46cb9bfe-959c-4635-ac3a-ddee23bca555
 
 ## Install
 
@@ -116,8 +127,6 @@ Use `install`, not `cp`: a `cp` over the running binary kills the re-exec of Res
 
 </details>
 
-Homebrew: `brew install trmquang93/tap/master-agent` (coming soon).
-
 ## Quick start
 
 ```sh
@@ -149,7 +158,7 @@ Every worker is a card in the wide **Workers** column, under the section of its 
 
 Click a card, or move with the arrow keys and press `Enter`, to open that worker in a **quick look**: a live pane over the board. Type your answer there. `[ full ]` makes it fullscreen, `[ x ]` or a click outside closes it. More in [docs/dashboard](docs/dashboard/README.md).
 
-<p align="center"><img src="docs/assets/quick-look.png" alt="The quick look: a worker's permission question opened over the board" width="900"></p>
+<p align="center"><img src="docs/assets/demo.webp" alt="Animation of the dashboard: a worker moves to Needs you, its quick look is opened and answered, and it goes back to work" width="900"></p>
 
 ### Or the grid
 
@@ -325,6 +334,10 @@ No. It writes nothing to `~/.claude`. Its own files: `~/.config/master-agent/` (
 The one of the master's `claude` (`CLAUDE_CONFIG_DIR`), also when it is set only by an alias. When the master moves to another account (`Ctrl-] a`, `/login`, another saved command), the old workers are closed, none is resumed, and the master starts new ones for what is unfinished: see [Another account](#another-account).
 
 </details>
+
+### Do workers ask before they act?
+
+Mostly no. A worker starts in Claude Code's `bypassPermissions` mode, so it runs commands and edits files without asking. What still waits for you: the folder trust dialog, a worker's multiple-choice question, the [few actions Claude Code never auto-approves](https://code.claude.com/docs/en/permission-modes#actions-no-mode-auto-approves), and anything matching an `ask` rule in your Claude settings (`deny` rules block as usual). To be asked before a command, such as a deploy, add an `ask` rule for it. The master runs in the mode of your own start command.
 
 <details>
 <summary><b>Can the master edit my files?</b></summary>
