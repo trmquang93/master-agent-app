@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-28
+
 ### Added
 - Phone app: send videos and files (PDF, text and code, zip, audio and others) from the **+** button, up to 4 attachments a message. Claude gets them as files on the Mac and is given their paths. A video or file that the master or a worker shows or links appears as a card that plays or opens on the phone. At most 100 MB a file, 50 MB through Remote Access; over that the app says so. Needs a window restart, a hub restart and an app update; with an older Mac the app says it needs an update.
 - Codex: a message from the phone, the browser or the master now goes through with text typed and not sent in its box. The window takes the text out, sends, and types it back (several lines, any language, long and wrapped). Codex sessions started before this update need a restart.
@@ -356,6 +358,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.15.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.0
 [0.14.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.1
 [0.14.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.0
 [0.13.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.1
