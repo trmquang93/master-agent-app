@@ -16,7 +16,7 @@ pub mod remote;
 pub mod sample;
 pub mod store;
 mod ui;
-pub use ui::{lines_cut, texts_laid};
+pub use ui::{lines_cut, share_text, texts_laid, GUIDE_URL, INSTALL};
 pub mod unlock;
 pub mod usage;
 pub mod wire;
@@ -198,6 +198,9 @@ pub enum Action {
     Restore,
     ManageSubscription,
     Diagnostics,
+    /// The first screen's install command: onto the clipboard, or with the other steps to the share sheet.
+    CopyInstall,
+    ShareInstall,
     Banner,
     /// "Unlock Mac": Face ID, then the password kept for that Mac goes to it.
     UnlockMac(String),
@@ -842,6 +845,8 @@ impl App for Phone {
             A::Restore => "restore".into(),
             A::ManageSubscription => "manage-subscription".into(),
             A::Diagnostics => "diagnostics".into(),
+            A::CopyInstall => "copy-install".into(),
+            A::ShareInstall => "share-install".into(),
             A::Banner => "banner".into(),
             A::UnlockMac(m) => format!("unlock-mac:{m}"),
             A::ForgetPassword(m) => format!("forget-password:{m}"),
@@ -933,6 +938,8 @@ impl App for Phone {
             "restore" => A::Restore,
             "manage-subscription" => A::ManageSubscription,
             "diagnostics" => A::Diagnostics,
+            "copy-install" => A::CopyInstall,
+            "share-install" => A::ShareInstall,
             "banner" => A::Banner,
             "unlock-mac" => A::UnlockMac(arg_s()),
             "forget-password" => A::ForgetPassword(arg_s()),
@@ -1674,6 +1681,11 @@ impl Phone {
             Action::Buy => remote::buy(cx),
             Action::Restore => remote::restore(cx),
             Action::ManageSubscription => remote::manage(cx),
+            Action::CopyInstall => {
+                cx.copy(ui::INSTALL);
+                self.say("Command copied. Paste it in a terminal on your Mac.", cx);
+            }
+            Action::ShareInstall => cx.share(&ui::share_text()),
             Action::Diagnostics => {
                 cx.copy(&self.diagnostics());
                 self.say("Diagnostics copied. They hold no chat content.", cx);
