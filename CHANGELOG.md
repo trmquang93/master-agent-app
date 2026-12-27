@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-27
+
 ### Fixed
 - Phone app and browser remote: a Bash permission question too long for its pane can be read whole and approved or refused. The Mac sends the command from claude's own permission hook, only when it is certain which request the dialog on screen is; otherwise it still says to answer on the Mac. Needs a window restart (no app update).
 
@@ -324,6 +326,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.13.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.1
 [0.13.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.0
 [0.12.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.12.1
 [0.12.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.12.0
