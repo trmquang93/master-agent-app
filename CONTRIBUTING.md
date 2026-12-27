@@ -43,7 +43,10 @@ Some tests compare against the original Python implementation and skip themselve
 | `ma-notes` | focus, claims, items, memory as files |
 | `ma-guard` | redaction, `user_quote` gate, master guard |
 | `ma-docs` | instructions and tool reference checks |
-| `master-agent` | the binary: CLI, home screen, restart |
+| `ma-update` | signed self-update |
+| `master-agent` | the binary: CLI, home screen, restart, the hub and its web page |
+| `mobile/` | the phone app: iPhone, iPad and Android |
+| `relay/` | the relay for notifications and remote access |
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for where help is most useful (Linux port, agent adapters).
 

@@ -77,7 +77,7 @@ Click a worker card: the quick look (below). Click an item: as Enter. Wheel over
 
 ## Quick look
 
-A click, Enter or Space on a worker's card (any lane, ended ones too) opens that session in a small window over the board: a pane in a frame, about four fifths of the body (at most 102 x 38 cells). It is a pane, not a preview:
+A click, Enter or Space on a worker's card (any lane, ended ones too) opens that session in a small window over the board: a pane in a frame, 70% of the window body in width and height (at least 80x24, never more than the body). It is a pane, not a preview:
 
 - The session is resized to the window's content while it is open and gets its old size back when you dismiss it (one SIGWINCH each way; going fullscreen from it resizes to the fullscreen instead). No other session is touched.
 - It is live, and it has the keyboard: every key, Esc included, goes to the session, and so do pastes and the mouse (wheel, drag to select and copy) as in any pane. The window's own keys are the prefix keys: `prefix x` dismisses, `prefix z` is fullscreen. `prefix Tab`, `o`, `n` and `1`-`9` leave it and move on; `l` and `c` leave it too (the layout changes).
