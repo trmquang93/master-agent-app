@@ -9,19 +9,13 @@
 ![Platform: macOS](https://img.shields.io/badge/platform-macOS-8d93a3)
 ![Made with Rust](https://img.shields.io/badge/made_with-Rust-e08f5e)
 
-[Tutorial](#tutorial) · [Install](#install) · [Quick start](#quick-start) · [Dashboard](#the-dashboard) · [Keys](#keys) · [How it works](#how-it-works) · [FAQ](#faq) · [Roadmap](docs/ROADMAP.md)
+[Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Dashboard](#the-dashboard) · [Phone and browser](#phone-and-browser) · [Keys](#keys) · [How it works](#how-it-works) · [FAQ](#faq)
 
-<img src="docs/assets/demo.webp" alt="Animation: six workers start on the board, the one that needs an answer moves to the Needs you column, and all six finish" width="900">
+<img src="docs/assets/demo.webp" alt="Animation of the dashboard: a worker moves to Needs you, its quick look is opened and answered, and it goes back to work" width="900">
 
-<sub>Animated illustration. The screenshots below are the real window, running a scripted mock of <code>claude</code>, so no real session or account data is shown.</sub>
+<sub>Screenshots on this page are the real window and the real phone screens, running on made-up demo data; what <code>claude</code> says and does is scripted.</sub>
 
 </div>
-
-## Tutorial
-
-Four short chapters in 2:25: talking to the master, the dashboard, checking on progress, and remote control from a phone. The window and phone page are real captures of v0.7.0 with demo data (that per-window phone page is now [the hub's](docs/hub/README.md)); what `claude` says and does is scripted.
-
-https://github.com/user-attachments/assets/46cb9bfe-959c-4635-ac3a-ddee23bca555
 
 ## Why
 
@@ -31,11 +25,33 @@ Running several agents is easy. Knowing which one is waiting for you is not.
 | --- | --- |
 | 🧭 **One place to talk** | Tell the master what you need. It starts each worker in its own pane and folder, with a brief. |
 | 🚦 **One column to watch** | A worker that stops at a question moves to **Needs you**. Open it, answer, go back. |
+| 📱 **Answer from your phone** | See every window, read the chats, approve a command, on your Wi-Fi, Tailscale or from anywhere. |
 | 🖥️ **Real sessions, not a wrapper** | Every worker is an ordinary Claude Code session. Click into any pane and type. |
 | 🔁 **Survives a restart** | Detach, restart or update: the panes keep running, or the master and its workers come back with their sessions. |
 | 🔒 **Hands off your config** | Nothing is written to `~/.claude`. Secrets are redacted in what workers send to the master. |
 
 Master Agent only manages sessions. How you plan, approve and verify work stays in your own `CLAUDE.md` and skills.
+
+## Features
+
+| Area | What it does |
+| --- | --- |
+| **Team** | the master starts, briefs, reads, messages and stops workers; workers `report` back and `ask_master`; each has its own folder and model, and runs under the master's account (`CLAUDE_CONFIG_DIR`) |
+| **Events** | a worker that finishes, asks or dies wakes the master without touching the draft in its input box |
+| **Views** | [dashboard](#the-dashboard) or [grid](#or-the-grid), quick look, fullscreen, master pane on any side, tab bar in narrow windows |
+| **Terminal** | mouse, clickable links, copy mode with search, clean transcript, Shift+Enter, clipboard over SSH |
+| **Memory** | focus, path claims, open items and your rules in plain files in the project; a new master picks them up |
+| **Home screen** | saved start commands, one per account, and **Resume the last work** |
+| **Safety** | secrets redacted, dialogs answered only with your own words, optional `--guard-master` (the master can only delegate) |
+| **Attention** | [macOS notifications](#notifications), phone notifications, pictures an agent wants you to see |
+| **Phone and browser** | [an iPhone and iPad app and a web page](#phone-and-browser), unlock the Mac, type a password an agent needs |
+| **Upkeep** | [signed self-updates](#updating), detach and attach, restart without ending panes, `master-agent doctor` |
+
+### Tutorial video
+
+Four short chapters in 2:25: talking to the master, the dashboard, checking on progress, and remote control from a phone. Recorded on v0.7.0: the window has changed since, and the phone page in the last chapter is replaced by [the hub](#phone-and-browser).
+
+https://github.com/user-attachments/assets/46cb9bfe-959c-4635-ac3a-ddee23bca555
 
 ## Install
 
@@ -102,13 +118,46 @@ Every worker is a card in the wide **Workers** column, under the section of its 
 | 🟣 **Workers** | 🔴 **Needs you** (a trust or permission dialog, or a crash), 🟠 **Working** (busy or starting), 🟢 **Idle** (waiting for a brief) |
 | ⚪ **Done** | the 10 workers that ended last; one the master stops keeps a card with its summary, and a click opens it |
 
-Click a card, or move with the arrow keys and press `Enter`, to open that worker in a **quick look**: a small live pane over the board. Type your answer there. `[ full ]` makes it fullscreen, `[ x ]` or a click outside closes it. More in [docs/dashboard](docs/dashboard/README.md).
+Click a card, or move with the arrow keys and press `Enter`, to open that worker in a **quick look**: a live pane over the board. Type your answer there. `[ full ]` makes it fullscreen, `[ x ]` or a click outside closes it. More in [docs/dashboard](docs/dashboard/README.md).
+
+<p align="center"><img src="docs/assets/quick-look.png" alt="The quick look: a worker's permission question opened over the board" width="900"></p>
 
 ### Or the grid
 
 <p align="center"><img src="docs/assets/grid.png" alt="The grid: the master and four workers in live panes" width="900"></p>
 
 Every worker live, side by side. More in [docs/grid](docs/grid/README.md).
+
+## Phone and browser
+
+<p align="center"><img src="docs/assets/phone.png" alt="The phone app on demo data: masters with Needs you, a master's workers, a chat with a permission question, open items" width="900"></p>
+
+> **iPhone and iPad app:** [Master Agent Remote on the App Store](https://apps.apple.com/app/id6851216797), free. It needs master-agent 0.12.0 or later on the Mac.
+
+One process on the Mac, the [hub](docs/hub/README.md), serves every window. Pair once:
+
+1. In a window: `Ctrl-]` then `m`, then `s` (control) or `v` (view only).
+2. Scan the code with the app, or press `w` for a link to open in a browser.
+
+| On the phone | |
+| --- | --- |
+| **Needs you** | every waiting question of every master, longest wait first |
+| **Chats** | the whole conversation: tool calls, diffs, checklists, tables, pictures |
+| **Answer** | permission, trust and multiple-choice questions; a question the phone cannot show whole can only be cancelled there |
+| **Send** | messages (read at once, even while claude works), photos, slash commands, **Stop** |
+| **Model** | change model or effort for one session |
+| **Open items** | across masters: asks you, waiting, later |
+| **Notifications** | sealed with your phone's key; removed once the question is over (app only) |
+| **Passwords and codes** | a tool that needs one (safari-mcp does) asks on the Mac and the phone; the agent never gets the value |
+| **Unlock Mac** | Face ID unlocks the Mac's screen; off until `master-agent hub unlock on` (app only) |
+| **No Mac at hand** | **Try the demo** shows the app on made-up data (app only) |
+
+| Where the phone is | What it takes |
+| --- | --- |
+| Same Wi-Fi, or Tailscale | free |
+| Any other network | the app's **Remote Access** subscription ($0.99 a month, 7 days free), or [your own relay](relay/README.md); sealed end to end |
+
+The web page is HTTPS only and needs Tailscale: run `master-agent hub https on` once. `master-agent hub install` starts the hub at login; `master-agent hub remote off` keeps it on your own network. Lost a phone? `Ctrl-] m`, `d`, revoke it. Details and limits: [docs/hub](docs/hub/README.md), [app](mobile/README.md), [privacy](mobile/PRIVACY.md).
 
 ## Keys
 
@@ -127,6 +176,8 @@ The prefix is `Ctrl-]` (change it with `--prefix` or `MASTER_AGENT_PREFIX`), the
 | `[` | copy mode (`j k h l`, `v` `V`, `y`, `/` search, `q`) |
 | `t` | clean transcript of the focused session |
 | `b` | notifications on this Mac: turn off / on, send a test |
+| `m` | phone or browser: pairing code, paired devices |
+| `u` | update: check now, restart to apply, auto-update on / off |
 | `d` | detach (attach mode) |
 | `R`, then `y` | restart the app, asks first. `y`: the new binary runs in this terminal and the panes keep running (turns, unsent text, tool processes; standalone hands them to a daemon, so closing the terminal then leaves them running); `e`: restart everything, the master and workers resume their sessions |
 | `q`, then `y` | quit: ends the master and every worker (sessions stay on disk) |
@@ -144,6 +195,8 @@ flowchart TB
     D <-- "report, ask_master,<br/>hooks" --> A["Worker<br/>claude session"]
     D <--> B["Worker<br/>claude session"]
     D <--> N[("Notes<br/>in your project")]
+    H["Hub<br/>one pairing"] <--> D
+    P([Phone app<br/>or browser]) <-- "sealed, direct<br/>or via relay" --> H
 ```
 
 1. `master-agent` runs a daemon that owns the pseudo-terminals of every pane and a control socket (`/tmp/master-agent-<uid>/`).
@@ -212,7 +265,7 @@ By default yes: it is a normal Claude Code session. `master-agent --guard-master
 <details>
 <summary><b>Does it send data anywhere?</b></summary>
 
-Two things. If you pair the phone app, the [hub](docs/hub/README.md) uses a [relay](relay/README.md): to send a note sealed with your phone's key when something waits for you (notifications on), and to pass on the sealed connection when the phone is away from your network (remote access; a switch on the QR panel). And the update check asks `api.github.com` for the latest release (GitHub sees your IP and `User-Agent: master-agent/<version>`; nothing else is sent) and downloads it from `github.com` when there is one. [Turn it off](#updating) if you do not want that. A build you compiled yourself never does it. The `claude` sessions it hosts talk to Anthropic as they always do.
+The update check, and what you pair. If you pair the phone app, the [hub](docs/hub/README.md) uses a [relay](relay/README.md): to send a note sealed with your phone's key when something waits for you (notifications on), and to pass on the sealed connection when the phone is away from your network (remote access, which a new pairing code turns on; `a` on the QR panel turns it off). The update check asks `api.github.com` for the latest release (GitHub sees your IP and `User-Agent: master-agent/<version>`; nothing else is sent) and downloads it from `github.com` when there is one. [Turn it off](#updating) if you do not want that. A build you compiled yourself never does it. The `claude` sessions it hosts talk to Anthropic as they always do.
 
 </details>
 
@@ -233,7 +286,7 @@ Not yet; see the [roadmap](docs/ROADMAP.md).
 <details>
 <summary><b>A pane shows a trust or permission dialog.</b></summary>
 
-Answer it in the pane; the card of that worker says `asks you` while it waits.
+Answer it in the pane or from your phone. On the dashboard the worker is under **Needs you**: open its card.
 
 </details>
 
@@ -243,7 +296,8 @@ Answer it in the pane; the card of that worker says `asks you` while it waits.
 | --- | --- |
 | [Dashboard](docs/dashboard/README.md) · [Grid](docs/grid/README.md) · [Home screen](docs/home/README.md) | the window, its layouts, keys and mouse |
 | [Restart](docs/restart/README.md) · [Update](docs/update/README.md) | how sessions come back, how releases are checked |
-| [Hub](docs/hub/README.md) | one pairing for every window: the phone app and the web page, and their [protocol](docs/hub/protocol.md) |
+| [Hub](docs/hub/README.md) · [Phone app](mobile/README.md) | one pairing for every window, its [protocol](docs/hub/protocol.md), the iPhone and iPad app |
+| [Relay](relay/README.md) · [Security](SECURITY.md) | what passes outside your network, release signing |
 | [MCP tools](docs/p6/tools.md) · [Master's instructions](instructions.md) | what the master and the workers can call, and what the master is told |
 | [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) | Linux, Windows and other agents; what changed |
 

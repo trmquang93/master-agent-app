@@ -11,7 +11,7 @@ app · browser ── encrypted WebSocket, one port ──> hub <── local so
 | | |
 |---|---|
 | Start at login (macOS) | `master-agent hub install` (undo: `hub uninstall`) |
-| Pair the phone app | `Ctrl-] m`, then `s` (control) or `v` (view only), scan the code; or `master-agent hub pair [--view]` |
+| Pair the [phone app](https://apps.apple.com/app/id6851216797) | `Ctrl-] m`, then `s` (control) or `v` (view only), scan the code; or `master-agent hub pair [--view]` |
 | Pair a web browser | the same, then `w`: open the link (`c` copies it, `h` shows the next address); or `master-agent hub pair --web [--view]` |
 | Devices | `Ctrl-] m`, `d`; or `master-agent hub status`, `hub revoke <id\|all>` |
 | Network | `1` Wi-Fi `2` Tailscale `3` both on the panel; or `hub net lan\|tailscale\|both` |
