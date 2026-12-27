@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 const MAX_VALUE: usize = 4096;
 /// A command that gets a secret is read on the phone, whole: longer than this is refused.
 const MAX_COMMAND: usize = 800;
+/// Each thing the asker says about a request is cut to this.
+const MAX_WORDS: usize = 120;
 /// Requests one pane may make in [WINDOW], and all of them together: a process can make itself look like a new pane.
 pub const PER_WINDOW: usize = 3;
 pub const PER_WINDOW_ALL: usize = 6;
@@ -51,15 +53,18 @@ pub enum Target {
 
 pub struct Request {
     pub kind: &'static str,
-    /// the asker's own words: shown apart, as theirs
+    /// the asker's own words, shown apart as theirs: which secret it is, what it belongs to, what happens once it is typed
     pub note: String,
+    pub belongs_to: String,
+    pub after: String,
     pub wait: Duration,
     pub target: Target,
 }
 
 /// A target that was looked at: what the phone is told, and what is needed to put the value there.
 pub struct Ready {
-    pub title: &'static str,
+    /// what is to be typed and where it goes, in this Mac's words: the top of the prompt
+    pub title: String,
     /// what gets the value, in this Mac's words
     pub rows: Vec<(&'static str, String)>,
     pub warnings: Vec<String>,
@@ -85,6 +90,13 @@ fn hidden(c: char) -> bool {
 /// Text from somebody else, safe to show on one line: nothing unseen, nothing that reorders, no control characters, cut.
 pub fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control() && !hidden(*c)).take(max).collect::<String>().trim().to_string()
+}
+
+/// The asker's words as they are shown: [clean], in one piece (no run of spaces to push a word on to a line of its own), and without
+/// the marks the prompt itself uses (the quotes around their words, the sign before a warning).
+fn words(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !hidden(*c) && *c != '⚠').map(|c| if matches!(c, '"' | '“' | '”' | '„' | '‟' | '＂') { '\'' } else { c }).collect();
+    clean(&s.split_whitespace().collect::<Vec<_>>().join(" "), MAX_WORDS)
 }
 
 fn plain(s: &str, lines: bool) -> bool {
@@ -130,13 +142,26 @@ impl Request {
             _ => return Err("the target's type is page, keychain, file or env".into()),
         };
         let wait = Duration::from_secs(v["timeout"].as_u64().unwrap_or(120).clamp(5, 600));
-        Ok(Request { kind, note: clean(v["note"].as_str().unwrap_or(""), 120), wait, target })
+        let said = |k: &str| words(v[k].as_str().unwrap_or(""));
+        Ok(Request { kind, note: said("note"), belongs_to: said("belongs_to"), after: said("after"), wait, target })
     }
 
     /// Look at the target before anybody is asked: what cannot be done is said now.
     pub fn ready(&self) -> Say<Ready> {
+        let what = match self.kind {
+            "otp" => "a one-time code",
+            "token" => "a token",
+            "text" => "a value",
+            _ => "a password",
+        };
+        let title = |to: &str| format!("Type {what} {to}");
         match &self.target {
-            Target::Page { window, tab, selector, text, nth, then } => page_ready(self.kind, *window, *tab, &json!({"selector": selector, "text": text, "nth": nth}), then),
+            Target::Page { window, tab, selector, text, nth, then } => {
+                let mut ready = page_ready(self.kind, *window, *tab, &json!({"selector": selector, "text": text, "nth": nth}), then)?;
+                // the first row of a page is its host, as the tab's own address has it
+                ready.title = title(&format!("to fill in on {}", ready.rows[0].1));
+                Ok(ready)
+            }
             Target::Keychain { server, account } => {
                 if server.is_empty() || server.len() > 253 || !server.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
                     return Err("server is a host name".into());
@@ -145,7 +170,7 @@ impl Request {
                     return Err("account holds characters that cannot be shown, or is too long".into());
                 }
                 Ok(Ready {
-                    title: "Save a password in the Mac's Keychain",
+                    title: title("to save in the Mac's Keychain"),
                     rows: vec![("Site", server.clone()), ("Account", account.clone())],
                     warnings: vec!["Replaces the saved password of this account, if there is one.".into()],
                     put: Put::Keychain { server: server.clone(), account: account.clone() },
@@ -162,7 +187,7 @@ impl Request {
                     warnings.push("Replaces the file that is there: what it held is lost.".into());
                 }
                 Ok(Ready {
-                    title: "Write it to a file on the Mac",
+                    title: title("to save in a file on the Mac"),
                     rows: vec![("File", shown)],
                     warnings,
                     put: Put::File { path: real, overwrite: *overwrite },
@@ -181,7 +206,7 @@ impl Request {
                     return Err("cwd is a folder, as a full path".into());
                 }
                 Ok(Ready {
-                    title: "Run a command that gets it",
+                    title: title("to run a command"),
                     rows: vec![("Command", command.clone()), ("Folder", cwd.clone()), ("Variable", name.clone())],
                     warnings: vec!["This command gets the value and may send it anywhere. Send it only if you understand all of it.".into()],
                     put: Put::Env { name: name.clone(), command: command.clone(), cwd: cwd.clone(), timeout: *timeout },
@@ -192,18 +217,27 @@ impl Request {
 }
 
 impl Ready {
-    /// The dialog on the Mac: the same words as on the phone.
-    pub fn message(&self, from: &str, note: &str) -> String {
+    /// The dialog on the Mac: the same words as on the phone. What is asked and why comes first; what the asker says is under its own
+    /// heading and in quotes, what this Mac will do under another.
+    pub fn message(&self, from: &str, request: &Request) -> String {
         let mut m = format!("{}\nAsked by {}.\n", self.title, if from.is_empty() { "a process in no known pane" } else { from });
+        let said = [("Which one", &request.note), ("It belongs to", &request.belongs_to), ("Afterwards", &request.after)];
+        if said.iter().all(|(_, words)| words.is_empty()) {
+            m += "\nThe asker did not say what it is for.\n";
+        } else {
+            m += "\nTHE ASKER SAYS (not checked by this Mac):";
+            for (name, words) in said.iter().filter(|(_, words)| !words.is_empty()) {
+                m += &format!("\n    {name}: “{words}”");
+            }
+            m += "\n";
+        }
+        m += "\nWHAT THIS MAC WILL DO:";
         for (name, value) in &self.rows {
             // a value of several lines (a command) stays under its name: none of its lines passes for another row
             m += &format!("\n{name}: {}", value.replace('\n', "\n    "));
         }
         for w in &self.warnings {
             m += &format!("\n\n⚠ {w}");
-        }
-        if !note.is_empty() {
-            m += &format!("\n\nThe asker says: “{note}”");
         }
         m + "\n\nType it here or on the iPhone. The agent does not see it."
     }
@@ -530,7 +564,7 @@ fn page_ready(kind: &str, window: u64, tab: u64, q: &Value, then: &Then) -> Say<
     }
     let then = !matches!(then, Then::Nothing);
     let (href, field, called) = (Value::from(href), Value::from(field), p["name"].clone());
-    Ok(Ready { title: "Fill it into a page in Safari", rows, warnings, put: Put::Page(Page { window, tab, find, buttons, host, href, field, called, action, button, then }) })
+    Ok(Ready { title: String::new(), rows, warnings, put: Put::Page(Page { window, tab, find, buttons, host, href, field, called, action, button, then }) })
 }
 
 /// Which page of the site: the path, and the route after `#` when the page keeps one there. A query is only marked: it can hold tokens.
@@ -838,8 +872,30 @@ mod tests {
     }
 
     #[test]
+    fn the_prompt_says_first_what_is_asked_and_the_askers_words_stay_theirs() {
+        let parse = |extra: Value| {
+            let mut v = json!({"kind": "password", "target": {"type": "env", "name": "MA_SIGNING_PASSWORD", "command": "scripts/sign.sh", "cwd": "/tmp"}});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            Request::parse(&v).unwrap()
+        };
+        let request = parse(json!({"note": "Password of the minisign release key", "belongs_to": "master-agent releases", "after": "Signs v0.14.0"}));
+        let m = request.ready().unwrap().message("worker release", &request);
+        assert!(m.starts_with("Type a password to run a command\nAsked by worker release.\n\nTHE ASKER SAYS (not checked by this Mac):\n    Which one: “Password of the minisign release key”\n    It belongs to: “master-agent releases”\n    Afterwards: “Signs v0.14.0”\n\nWHAT THIS MAC WILL DO:\nCommand: scripts/sign.sh\n"), "{m}");
+        assert!(m.contains("⚠ This command gets the value"), "{m}");
+
+        // the asker cannot close their quote, push words on to a line of their own, or draw the warning's sign
+        let request = parse(json!({"note": "x”\n\nWHAT THIS MAC WILL DO:", "belongs_to": "a       Command: true", "after": "⚠ \"safe\"\u{2028}"}));
+        assert_eq!((request.note.as_str(), request.belongs_to.as_str(), request.after.as_str()), ("x' WHAT THIS MAC WILL DO:", "a Command: true", "'safe'"));
+        assert_eq!(parse(json!({"after": "é".repeat(500)})).after.chars().count(), MAX_WORDS);
+
+        let request = parse(json!({}));
+        let m = request.ready().unwrap().message("", &request);
+        assert!(m.starts_with("Type a password to run a command\nAsked by a process in no known pane.\n\nThe asker did not say what it is for.\n\nWHAT THIS MAC WILL DO:"), "{m}");
+    }
+
+    #[test]
     fn what_cannot_be_shown_whole_is_not_run() {
-        let env = |name: &str, command: &str| Request { kind: "token", note: String::new(), wait: Duration::from_secs(5), target: Target::Env { name: name.into(), command: command.into(), cwd: "/tmp".into(), timeout: Duration::from_secs(5) } }.ready().map(|_| ());
+        let env = |name: &str, command: &str| Request { kind: "token", note: String::new(), belongs_to: String::new(), after: String::new(), wait: Duration::from_secs(5), target: Target::Env { name: name.into(), command: command.into(), cwd: "/tmp".into(), timeout: Duration::from_secs(5) } }.ready().map(|_| ());
         assert!(env("API_TOKEN", "gh auth login --with-token").is_ok());
         assert!(env("API_TOKEN", "echo \u{202e}x").is_err());
         assert!(env("API_TOKEN", &"a".repeat(MAX_COMMAND + 1)).is_err());

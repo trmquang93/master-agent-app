@@ -37,7 +37,7 @@ impl Hub {
     fn ask(&self) -> BufReader<UnixStream> {
         let s = UnixStream::connect(self.dir.join("s/hub.sock")).unwrap();
         s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
-        writeln!(&s, "{}", serde_json::json!({"t": "secret", "kind": "password", "target": {"type": "page", "window": 1, "tab": 1, "selector": "#p"}})).unwrap();
+        writeln!(&s, "{}", serde_json::json!({"t": "secret", "kind": "password", "note": "Password of the shop account", "belongs_to": "example.com, me@example.com", "after": "Signs in and reads the orders", "target": {"type": "page", "window": 1, "tab": 1, "selector": "#p"}})).unwrap();
         BufReader::new(s)
     }
 }
@@ -106,6 +106,12 @@ fn a_secret_is_typed_behind_face_id_and_reaches_the_page() {
     app.until("the sheet", |a| !shown(a)["shown"].is_null());
     let sheet = shown(&mut app)["shown"].clone();
     assert_eq!(sheet["rows"][0], serde_json::json!(["Site", "example.com"]), "{sheet}");
+    // what is asked and why reaches the sheet: the Mac's title, and the asker's three answers
+    assert_eq!(
+        (&sheet["title"], &sheet["note"], &sheet["belongs_to"], &sheet["after"]),
+        (&serde_json::json!("Type a password to fill in on example.com"), &serde_json::json!("Password of the shop account"), &serde_json::json!("example.com, me@example.com"), &serde_json::json!("Signs in and reads the orders")),
+        "{sheet}"
+    );
     // opening the app tidies delivered notifications: the one about a secret still waited for stays
     let calls: serde_json::Value = serde_json::from_str(&app.cmd("plugin notes calls")).unwrap();
     let last = calls.pointer("/calls").or_else(|| calls.pointer("/result/calls")).and_then(|c| c.as_array()?.last().cloned()).expect("a tidy call");

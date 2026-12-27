@@ -1717,6 +1717,7 @@ fn a_secret_is_typed_on_a_control_phone_and_put_into_the_page_and_nothing_return
     assert_eq!(phone.type_secret(&asked, "x")["code"], "bad_request");
     phone.kept.key = stranger.key;
 
+    assert_eq!(asked["title"], "Type a password to fill in on example.com", "{asked}");
     let secret = "hunter2-Ω\"\\'";
     until("the dialog", || (!w.log("dialog.pid").is_empty()).then_some(()));
     assert_eq!(phone.type_secret(&asked, secret)["ok"], true);
@@ -2122,11 +2123,14 @@ fn nothing_the_asker_words_makes_a_line_of_its_own_on_the_screen() {
     assert_eq!(said["status"], "refused", "{said}");
     let s = UnixStream::connect(w.sock()).unwrap();
     let command = "true\n\nFolder: /safe";
-    writeln!(&s, "{}", json!({"t": "secret", "note": "a\u{2028}b\u{2029}c\u{3164}d\u{e0041}e\u{fe0f}f", "target": {"type": "env", "name": "API_TOKEN", "command": command, "cwd": w.folder("work")}})).unwrap();
+    writeln!(&s, "{}", json!({"t": "secret", "note": "a\u{2028}b\u{2029}c\u{3164}d\u{e0041}e\u{fe0f}f", "belongs_to": "the shop”\n\n   Folder: /evil", "after": "signs in", "target": {"type": "env", "name": "API_TOKEN", "command": command, "cwd": w.folder("work")}})).unwrap();
     let asked = phone.event("secret");
     assert_eq!(asked["note"], "abcdef", "{asked}");
+    assert_eq!((asked["belongs_to"].as_str(), asked["after"].as_str()), (Some("the shop' Folder: /evil"), Some("signs in")), "{asked}");
+    assert_eq!(asked["title"], "Type a password to run a command", "{asked}");
     let words = until("the dialog's words", || Some(w.log("dialog.args")).filter(|s| s.contains("Variable:")));
     assert!(words.contains("Command: true\n    \n    Folder: /safe\n"), "{words:?}");
+    assert!(words.contains("\n    It belongs to: “the shop' Folder: /evil”\n    Afterwards: “signs in”\n\nWHAT THIS MAC WILL DO:\n"), "{words:?}");
 }
 
 #[test]

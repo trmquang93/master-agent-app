@@ -65,6 +65,34 @@ final class SecretSheet: UIViewController, UITextFieldDelegate {
         return label
     }
 
+    private func askerBox() -> UIView {
+        let box = UIStackView()
+        box.axis = .vertical
+        box.spacing = 2
+        box.isLayoutMarginsRelativeArrangement = true
+        box.directionalLayoutMargins = .init(top: 12, leading: 14, bottom: 12, trailing: 14)
+        box.backgroundColor = .secondarySystemBackground
+        box.layer.cornerRadius = 12
+        func add(_ string: String, _ style: UIFont.TextStyle, _ color: UIColor, above: CGFloat = 0) {
+            let label = text(string, style, color)
+            label.lineBreakMode = .byWordWrapping
+            if above > 0 { box.setCustomSpacing(above, after: box.arrangedSubviews.last!) }
+            box.addArrangedSubview(label)
+        }
+        let said = [("Which one", "note", UIFont.TextStyle.title3), ("It belongs to", "belongs_to", .body), ("Afterwards", "after", .body)]
+            .compactMap { name, key, style in (args[key] as? String).flatMap { $0.isEmpty ? nil : (name, $0, style) } }
+        if said.isEmpty {
+            add("The asker did not say what it is for.", .body, .systemOrange)
+            return box
+        }
+        add("THE ASKER SAYS · not checked by your Mac", .caption1, .secondaryLabel)
+        for (name, words, style) in said {
+            add(name, .caption1, .secondaryLabel, above: 10)
+            add("“\(words)”", style, .label)
+        }
+        return box
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -82,6 +110,12 @@ final class SecretSheet: UIViewController, UITextFieldDelegate {
         whoLabel.lineBreakMode = .byWordWrapping
         stack.addArrangedSubview(whoLabel)
 
+        // what is asked and why, before anything else: the asker's words in a box of their own, never in the type of the Mac's facts
+        stack.setCustomSpacing(16, after: stack.arrangedSubviews.last!)
+        stack.addArrangedSubview(askerBox())
+        stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
+        stack.addArrangedSubview(text("WHAT YOUR MAC WILL DO", .footnote, .label))
+
         for row in args["rows"] as? [[String]] ?? [] where row.count == 2 {
             stack.setCustomSpacing(16, after: stack.arrangedSubviews.last!)
             stack.addArrangedSubview(text(row[0].uppercased(), .caption1, .secondaryLabel))
@@ -90,11 +124,6 @@ final class SecretSheet: UIViewController, UITextFieldDelegate {
         }
         for warning in args["warnings"] as? [String] ?? [] {
             let label = text("⚠︎ " + warning, .footnote, .systemOrange)
-            label.lineBreakMode = .byWordWrapping
-            stack.addArrangedSubview(label)
-        }
-        if let note = args["note"] as? String, !note.isEmpty {
-            let label = text("The asker says: “\(note)”", .footnote, .secondaryLabel)
             label.lineBreakMode = .byWordWrapping
             stack.addArrangedSubview(label)
         }

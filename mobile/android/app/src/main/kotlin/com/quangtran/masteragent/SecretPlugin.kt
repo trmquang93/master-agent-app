@@ -1,8 +1,10 @@
 package com.quangtran.masteragent
 
 import android.app.Dialog
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -55,20 +57,52 @@ class SecretPlugin : RustCanvasPlugin {
         sheet = null
     }
 
+    /** The theme's strongest text colour: a TextView's own default is the pale one. */
+    private fun ink(context: Context) = context.obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary)).run { getColor(0, Color.GRAY).also { recycle() } }
+
+    private fun askerBox(context: Context, args: JSONObject, dp: Float): View {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val side = (14 * dp).toInt()
+            setPadding(side, (12 * dp).toInt(), side, (12 * dp).toInt())
+            // a tint of grey: seen on a light and on a dark sheet
+            background = GradientDrawable().apply { setColor(0x22888888); cornerRadius = 12 * dp }
+        }
+        fun add(text: String, size: Float, color: Int? = null, above: Int = 0) = box.addView(TextView(context).apply {
+            this.text = text
+            textSize = size
+            if (color == null) setTextColor(ink(context)) else setTextColor(color)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = (above * dp).toInt() })
+        val said = listOf(Triple("Which one", "note", 19f), Triple("It belongs to", "belongs_to", 16f), Triple("Afterwards", "after", 16f))
+            .filter { args.optString(it.second).isNotEmpty() }
+        if (said.isEmpty()) {
+            add("The asker did not say what it is for.", 16f, Color.parseColor("#F76B15"))
+            return box
+        }
+        add("THE ASKER SAYS · not checked by your Mac", 12f, Color.GRAY)
+        for ((name, key, size) in said) {
+            add(name, 12f, Color.GRAY, 10)
+            add("“${args.optString(key)}”", size)
+        }
+        return box
+    }
+
     private fun build(args: JSONObject): Dialog {
-        val context = env.activity
-        val dp = context.resources.displayMetrics.density
-        val dialog = Dialog(context, R.style.Sheet)
+        val dp = env.activity.resources.displayMetrics.density
+        val dialog = Dialog(env.activity, R.style.Sheet)
+        // the sheet's own theme: with the activity's, the words and the field were pale on their background
+        val context = dialog.context
         val stack = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val side = (20 * dp).toInt()
             setPadding(side, side, side, side)
         }
         fun add(view: View, above: Int = 10) = stack.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = (above * dp).toInt() })
+        val ink = ink(context)
         fun label(text: String, size: Float, color: Int? = null, mono: Boolean = false) = TextView(context).apply {
             this.text = text
             textSize = size
-            color?.let { setTextColor(it) }
+            if (color == null) setTextColor(ink) else setTextColor(color)
             if (mono) typeface = Typeface.MONOSPACE
         }
         val grey = Color.GRAY
@@ -77,6 +111,9 @@ class SecretPlugin : RustCanvasPlugin {
         val from = args.optString("from")
         val mac = args.optString("mac").ifEmpty { "your Mac" }
         add(label(if (from.isEmpty()) "Asked by a process on $mac that is in no known pane" else "Asked by $from, on $mac", 15f, if (from.isEmpty()) red else grey))
+        // what is asked and why, before anything else: the asker's words in a box of their own, never in the type of the Mac's facts
+        add(askerBox(context, args, dp), 16)
+        add(label("WHAT YOUR MAC WILL DO", 13f).apply { setTypeface(typeface, Typeface.BOLD) }, 20)
         args.optJSONArray("rows")?.let { rows ->
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONArray(i)?.takeIf { it.length() == 2 } ?: continue
@@ -87,7 +124,6 @@ class SecretPlugin : RustCanvasPlugin {
         args.optJSONArray("warnings")?.let { list ->
             for (i in 0 until list.length()) add(label("⚠︎ " + list.optString(i), 13f, Color.parseColor("#F76B15")))
         }
-        args.optString("note").takeIf { it.isNotEmpty() }?.let { add(label("The asker says: “$it”", 13f, grey)) }
 
         val kind = args.optString("kind").ifEmpty { "password" }
         val field = EditText(context).apply {

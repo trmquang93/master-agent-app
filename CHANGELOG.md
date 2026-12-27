@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- The prompt for a secret says what is asked and why, on the Mac, iPhone and Android: a title such as "Type a password to run a command", then the asker's own words (which one, what it belongs to, what happens afterwards) in a marked box, then what the Mac will do. The request on `hub.sock` takes `belongs_to` and `after` beside `note`; safari-mcp has to send them. Needs a hub restart and an app update.
+
 ### Fixed
 - Phone app: with text typed and not sent in the Mac's input box, only the first message went through; while claude worked on it every other one was refused. They now go into claude's queue one after the other and the text stays in the box, a slash command or a shell-mode (`!`) line included. A message can no longer be run as part of a shell-mode line, and keys typed at the Mac during a send wait for it. Needs a window restart.
 

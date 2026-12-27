@@ -1337,7 +1337,7 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
         st.asks.entry(key).or_default().push(Instant::now());
         let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*one_time));
         let event = json!({"ev": "secret", "id": id, "kind": request.kind, "from": from, "title": ready.title, "rows": ready.rows,
-                           "warnings": ready.warnings, "note": request.note, "key": B64.encode(public.as_bytes())});
+                           "warnings": ready.warnings, "note": request.note, "belongs_to": request.belongs_to, "after": request.after, "key": B64.encode(public.as_bytes())});
         let asked = Asked { id: id.clone(), event, key: one_time, until: Instant::now() + request.wait, tx: Some(answer_tx) };
         tell_controls(&st, &asked.event());
         let devices = controls(&st);
@@ -1350,7 +1350,7 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
     // the person at the Mac is asked at the same time: whoever answers first is heard
     let dialog = {
         let (hub, id) = (hub.clone(), id.clone());
-        secret::Dialog::show(&ready.message(&from, &request.note), request.wait, move |typed| {
+        secret::Dialog::show(&ready.message(&from, &request), request.wait, move |typed| {
             let mut st = hub.st.lock().unwrap();
             let phones = !controls(&st).is_empty();
             let Some(a) = st.secret.as_mut().filter(|a| a.id == id) else { return };

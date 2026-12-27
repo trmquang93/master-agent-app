@@ -159,7 +159,7 @@ A process on the Mac (safari-mcp) needs a password or code it must not see. It a
 Request, one line on `hub.sock`, answered by one line when it is over:
 
 ```json
-{"t":"secret","kind":"password|otp|token|text","note":"the asker's words","timeout":120,"target":{...}}
+{"t":"secret","kind":"password|otp|token|text","note":"which secret","belongs_to":"what it belongs to","after":"what happens once it is typed","timeout":120,"target":{...}}
 {"t":"secret","ok":true,"status":"done|cancelled|timed_out|refused|busy|failed","error":"…", …}
 ```
 
@@ -172,7 +172,8 @@ Request, one line on `hub.sock`, answered by one line when it is over:
 
 - The target is checked before anybody is asked: https page, form and button posting to the same site, no GET form submitted, a button with a name that can be shown as it is, a regular file or none at a path that git will not commit (git is asked with the folder's fsmonitor and hooks off, for 10 s at most).
 - The person is shown the site, the page's path and the kind of field. Only kind `text` is filled into a textarea or an editable block; anything but a password field is warned about. The value is typed only if the page's whole address, the field's kind and name and the form are still those.
-- `from`, `title`, `rows` and `warnings` are built by the hub. `from` comes from the asking process's parents, never from what it says.
+- `from`, `title`, `rows` and `warnings` are built by the hub. `from` comes from the asking process's parents, never from what it says. `title` says what is to be typed and where it goes.
+- `note`, `belongs_to` and `after` are the asker's words: each is cut to 120 characters, brought to one line with single spaces, and stripped of double quotes and `⚠`. The prompt shows them first, in quotes, under a heading that says the Mac has not checked them; with none of the three it says that the asker did not say what it is for.
 - No text or address of the page is in the answer: a page can spell the value so that no search finds it. It says only whether the page moved, shows an error, or asks for a code or a password.
 - A command runs with the hub's `PATH` in the folder the asker named: a program of that name planted in either is what runs. Send the value only for an asker you trust with it.
 - A selector that reads values is refused, and ten requests refused after a look at the target, in 10 minutes, end the looking.
@@ -183,7 +184,7 @@ Request, one line on `hub.sock`, answered by one line when it is over:
 Hub → device (control only; sent again to a device that connects while it is open):
 
 ```json
-{"ev":"secret","id","kind","from","title","rows":[["Site","github.com"],…],"warnings":[],"note","key":<the request's one-time X25519 public key, b64>,"left_ms"}
+{"ev":"secret","id","kind","from","title","rows":[["Site","github.com"],…],"warnings":[],"note","belongs_to","after","key":<the request's one-time X25519 public key, b64>,"left_ms"}
 {"ev":"secret_done","id","status","error"}
 ```
 
