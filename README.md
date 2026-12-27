@@ -98,7 +98,7 @@ curl -fsSL https://master-agent-app.web.app | sh
 <summary><b>By hand</b></summary>
 
 ```sh
-V=v0.14.0; A=$(uname -m | sed s/arm64/aarch64/); N=master-agent-$V-$A-apple-darwin
+V=v0.14.1; A=$(uname -m | sed s/arm64/aarch64/); N=master-agent-$V-$A-apple-darwin
 curl -fsSL https://github.com/trmquang93/master-agent-app/releases/download/$V/$N.tar.gz | tar xz
 mkdir -p ~/.local/bin && install -m 755 $N/master-agent ~/.local/bin/   # any directory on PATH
 ```

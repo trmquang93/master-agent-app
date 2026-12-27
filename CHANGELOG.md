@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-27
+
 ### Changed
 - The prompt for a secret says what is asked and why, on the Mac, iPhone and Android: a title such as "Type a password to run a command", then the asker's own words (which one, what it belongs to, what happens afterwards) in a marked box, then what the Mac will do. The request on `hub.sock` takes `belongs_to` and `after` beside `note`; safari-mcp has to send them. Needs a hub restart and an app update.
 
@@ -343,6 +345,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.14.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.1
 [0.14.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.0
 [0.13.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.1
 [0.13.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.13.0
