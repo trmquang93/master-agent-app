@@ -892,6 +892,7 @@ impl Pane {
 
     /// The screen changed: an answered question that gave way to the input box or to another question is forgotten.
     fn moved_on(&self) {
+        note_screen(&mut self.st.lock().unwrap());
         let now = self.note_question();
         if self.answered.lock().unwrap().is_none() || self.st.lock().unwrap().screen.drawing() {
             return;
@@ -1288,6 +1289,14 @@ impl Pane {
         while Instant::now() < end && self.st.lock().unwrap().proc == Proc::Alive {
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+}
+
+/// Tell the hooks' side what the screen shows now, once a frame is complete.
+fn note_screen(st: &mut PaneState) {
+    if st.s1.pending() && !st.screen.drawing() {
+        let rows = st.screen.rows();
+        st.s1.screen_shows(&rows);
     }
 }
 

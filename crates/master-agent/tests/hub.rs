@@ -1395,6 +1395,64 @@ fn a_question_still_being_drawn_is_not_offered_to_a_phone() {
     only_cancels(&w, &mut a, &id, &p, "cut");
 }
 
+// ---- a Bash dialog taller than the pane ---------------------------------------------------------------------------
+
+/// Sixty lines, of which the pane shows the last few: only the hook can tell the rest.
+fn tall_command() -> String {
+    let mut lines = vec!["cd /tmp && rm -rf ./first-line-only-the-hook-knows".to_string()];
+    lines.extend((1..60).map(|n| format!("echo step-{n:02} of the release checklist")));
+    lines.join("\n")
+}
+
+/// The question once it has stopped changing: the window may still resize the pane, and a dialog that fills it is then another picture.
+fn stood(a: &mut Phone, mut p: Value) -> Value {
+    loop {
+        std::thread::sleep(Duration::from_millis(1200));
+        a.request(json!({"op": "ping", "ts": 1}));
+        let now = a.master_pane("alpha").expect("alpha").1;
+        if now["ask"]["id"] == p["ask"]["id"] {
+            return now;
+        }
+        p = now;
+    }
+}
+
+#[test]
+fn a_question_taller_than_the_pane_is_shown_whole_from_its_hook_and_approved() {
+    let w = World::new("tall");
+    let _hub = w.hub();
+    let command = tall_command();
+    let (_alpha, mut a, id, p) = asked(&w, "go", &[("FAKE_HOOKS", "1"), ("FAKE_TOOL", &command), ("FAKE_CUT", "8")]);
+    let p = stood(&mut a, p);
+    let ask = &p["ask"];
+    let body: Vec<&str> = ask["body"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+    assert!(body.join("\n").contains(&command), "every line of the command: {ask}");
+    assert_eq!(ask["options"].as_array().unwrap().len(), 4, "{ask}");
+    let r = a.request(json!({"op": "answer", "master": id, "pane": p["pane"], "ask": ask["id"], "choice": 0}));
+    assert_eq!(r["ok"], true, "{r}");
+    until("the command is approved", || approvals(&w).first().filter(|l| l.contains("\"choice\": 1")).map(drop));
+}
+
+/// The hook told of another command than the one on screen: nothing to approve but what the screen shows, which is not all of it.
+#[test]
+fn a_tall_question_the_hooks_request_does_not_end_like_stays_cut() {
+    let w = World::new("other");
+    let _hub = w.hub();
+    let shows = tall_command().replace("step-59", "step-XX");
+    let (_alpha, mut a, id, p) = asked(&w, "go", &[("FAKE_HOOKS", "1"), ("FAKE_TOOL", &tall_command()), ("FAKE_CUT", "8"), ("FAKE_CUT_SHOWS", &shows)]);
+    let p = stood(&mut a, p);
+    only_cancels(&w, &mut a, &id, &p, "cut");
+}
+
+#[test]
+fn a_tall_question_with_no_hook_stays_cut() {
+    let w = World::new("nohook");
+    let _hub = w.hub();
+    let (_alpha, mut a, id, p) = asked(&w, "go", &[("FAKE_HOOKS", ""), ("FAKE_TOOL", &tall_command()), ("FAKE_CUT", "8")]);
+    let p = stood(&mut a, p);
+    only_cancels(&w, &mut a, &id, &p, "cut");
+}
+
 #[test]
 fn one_question_is_answered_once() {
     let w = World::new("twice");

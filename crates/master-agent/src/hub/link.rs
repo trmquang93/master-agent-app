@@ -163,7 +163,8 @@ fn pane_of(p: &ma_core::pane::Pane, master: u32) -> Value {
         let blind = blind(&a);
         // no choices to tap on a question that cannot be approved
         let options: Vec<Value> = a.options.iter().filter(|_| blind.is_none()).map(|o| json!({"n": o.n, "text": text(&o.text), "cursor": o.cursor})).collect();
-        let body = body_lines(&a.body);
+        // a request told by its hook is not a picture of the screen: nothing in it is a border
+        let body = if a.exact { redact(&a.body.join("\n")).lines().map(String::from).collect() } else { body_lines(&a.body) };
         let mut ask = json!({"id": a.id, "kind": a.kind, "title": text(&a.title), "body": body, "options": options});
         if let Some(why) = blind {
             ask["blind"] = why.into();
@@ -338,7 +339,7 @@ mod tests {
 
     #[test]
     fn a_question_with_characters_nobody_sees_is_blind() {
-        let ask = |body: &str, whole| ma_core::detect::Ask { id: "1".into(), kind: ma_proto::Ui::Permission, title: "Do you want to proceed?".into(), body: vec![body.into()], options: vec![], whole };
+        let ask = |body: &str, whole| ma_core::detect::Ask { id: "1".into(), kind: ma_proto::Ui::Permission, title: "Do you want to proceed?".into(), body: vec![body.into()], options: vec![], whole, exact: false };
         assert_eq!(super::blind(&ask("echo ok", true)), None);
         assert_eq!(super::blind(&ask("echo ok", false)), Some("cut"));
         assert_eq!(super::blind(&ask("rm \u{202e}txt.exe", true)), Some("unseen"));

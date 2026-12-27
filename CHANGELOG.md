@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Phone app and browser remote: a Bash permission question too long for its pane can be read whole and approved or refused. The Mac sends the command from claude's own permission hook, only when it is certain which request the dialog on screen is; otherwise it still says to answer on the Mac. Needs a window restart (no app update).
+
 ### Added
 - `install.sh`: the latest release is installed with one line, `curl -fsSL https://master-agent-app.web.app | sh`. The README and the phone app's first screen show it, and that screen's steps are shorter.
 

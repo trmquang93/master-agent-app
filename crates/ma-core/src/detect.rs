@@ -235,6 +235,8 @@ pub struct Ask {
     /// Everything that would be approved is in here: the dialog is on screen from its first line, claude says nothing is left out, and its
     /// choices could be read. false: somebody away from the screen cannot be shown the question, and must not approve it.
     pub whole: bool,
+    /// `body` is not the screen's lines but the request the dialog asks about, told by its hook (see [`from_request`])
+    pub exact: bool,
 }
 
 /// Characters that are not seen, or that reorder what is: with one of them a screen need not say what the command does.
@@ -303,7 +305,125 @@ fn still(lines: &[String]) -> Vec<String> {
 
 pub fn ask(rows: &[String], s1: &S1) -> Option<Ask> {
     let kind = dialog_kind(rows).or_else(|| question_shown(rows, s1).then_some(Ui::Dialog))?;
-    Some(ask_as(rows, kind))
+    let mut ask = ask_as(rows, kind);
+    if !ask.whole {
+        from_request(&mut ask, rows, s1);
+    }
+    Some(ask)
+}
+
+// ---- a Bash dialog that is taller than the pane ---------------------------------------------------------------------------------------
+
+/// The longest command that is sent to somebody away from the screen to approve.
+const MAX_COMMAND: usize = 32 * 1024;
+/// Less of the command than this on screen (blanks not counted) does not say whose dialog it is.
+const MIN_TAIL: usize = 20;
+/// Requests kept at once. More than this and none is trusted until the turn's batch ends.
+const MAX_REQUESTS: usize = 32;
+
+/// A tool call nothing has settled yet: a Bash call its PreToolUse hook told of, or any call a PermissionRequest hook asked about.
+#[derive(Clone, Debug)]
+pub struct Request {
+    tool: String,
+    input: Value,
+    /// a PermissionRequest hook asked about it: only such a one is ever shown as a question
+    asked: bool,
+    /// its dialog was on screen: once the screen shows something else, it is answered
+    on_screen: bool,
+}
+
+/// What is left of a Bash permission dialog whose top has scrolled off the pane.
+struct CutBash<'a> {
+    /// the visible end of the command, without blanks: claude wraps and indents it as the pane is wide
+    tail: String,
+    /// the lines between the command and the question (claude's warnings): all on screen
+    below: &'a [String],
+}
+
+fn squeeze(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The screen as the end of a Bash permission dialog: claude's own "↑ N more lines" under the choices, the command in its │ box, closed by a
+/// dashed rule. None for anything else, or when claude leaves out something that is not above the pane's top edge.
+fn cut_bash(rows: &[String]) -> Option<CutBash<'_>> {
+    static ABOVE: OnceLock<Regex> = OnceLock::new();
+    let above = re(&ABOVE, r"^↑\s*\d+ more lines?$");
+    let title = permission_title(rows);
+    if title != "Do you want to proceed?" || dialog_options(rows, Ui::Permission).is_empty() {
+        return None;
+    }
+    let at = rows.iter().rposition(|l| strip_box(l) == title)?;
+    let after = &rows[at + 1..];
+    if !after.iter().any(|l| above.is_match(l.trim())) || after.iter().any(|l| l.trim_start().starts_with('↓')) {
+        return None;
+    }
+    let body = &rows[..at];
+    if body.iter().any(|l| is_rule(l) || (!l.trim_start().starts_with('│') && cut_mark().is_match(l.trim()))) {
+        return None;
+    }
+    let dashed = |l: &String| !l.trim().is_empty() && l.trim().chars().all(|c| c == '╌');
+    let mut start = 0;
+    for (end, _) in body.iter().enumerate().filter(|(_, l)| dashed(l)) {
+        let said: Vec<&str> = body[start..end].iter().map(|l| l.trim_start()).filter(|l| !l.is_empty()).collect();
+        if !said.is_empty() && said.iter().all(|l| l.starts_with('│')) {
+            let tail: String = said.iter().map(|l| squeeze(&l['│'.len_utf8()..])).collect();
+            return (tail.chars().count() >= MIN_TAIL).then(|| CutBash { tail, below: &body[end + 1..] });
+        }
+        start = end + 1;
+    }
+    None
+}
+
+impl Request {
+    fn drawn(&self, cut: &CutBash) -> bool {
+        self.tool == "Bash" && self.input["command"].as_str().is_some_and(|c| squeeze(c).ends_with(&cut.tail))
+    }
+}
+
+/// A cut Bash dialog becomes a whole question when the hook told exactly which command it asks about: every pending call that ends like the
+/// screen is the same command (claude waits for PreToolUse before it asks, so the call of the dialog drawn is among them even while its
+/// PermissionRequest is still on the way), one of them was asked about, and no other tool waits for a permission (its dialog could be the one drawn). The id then names the request too, so
+/// an answer is taken only for the very text that was shown. Otherwise the question stays cut.
+fn from_request(ask: &mut Ask, rows: &[String], s1: &S1) {
+    let Some(cut) = cut_bash(rows) else { return };
+    if s1.requests_lost || s1.requests.iter().any(|r| r.tool != "Bash") {
+        return;
+    }
+    let fits: Vec<&Request> = s1.requests.iter().filter(|r| r.drawn(&cut)).collect();
+    let Some(Request { input, .. }) = fits.iter().copied().find(|r| r.asked) else { return };
+    if fits.iter().any(|r| r.input["command"] != input["command"] || (r.asked && r.input != *input)) {
+        return;
+    }
+    let (Some(command), Some(fields)) = (input["command"].as_str(), input.as_object()) else { return };
+    // a control character (a return, an escape) would be dropped or obeyed on the way to a device: it would not read what runs
+    let hidden = |s: &str| s.chars().any(|c| c.is_control() && c != '\n' && c != '\t');
+    let mut body = vec!["Bash command".to_string()];
+    let mut add = |text: &str| body.extend(text.split('\n').map(|l| l.replace('\t', "    ")));
+    for (key, value) in fields.iter().filter(|(k, _)| *k != "command") {
+        let value = value.as_str().map_or_else(|| value.to_string(), String::from);
+        if hidden(&value) {
+            return;
+        }
+        add(&if key == "description" { value } else { format!("{key}: {value}") });
+    }
+    if command.len() > MAX_COMMAND || hidden(command) {
+        return;
+    }
+    if fields.len() > 1 {
+        add("");
+    }
+    add(command);
+    let said: Vec<&str> = cut.below.iter().map(|l| l.trim()).map(|l| l.strip_prefix('│').map_or(l, str::trim_start)).filter(|l| !l.is_empty()).collect();
+    if !said.is_empty() {
+        add("");
+        add(&said.join("\n"));
+    }
+    let mut h = Sha256::new();
+    h.update(ask.id.as_bytes());
+    h.update(input.to_string().as_bytes());
+    ask.id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    (ask.body, ask.whole, ask.exact) = (body, true, true);
 }
 
 /// `ask` for a caller that already knows the pane waits, and how (a window's copy of a daemon's pane has no hooks to tell it).
@@ -344,7 +464,7 @@ pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
         .filter(|(i, l)| Some(top + i) != at && !l.trim().chars().all(|c| matches!(c, '╌' | '─' | '╭' | '╮' | '╰' | '╯')))
         .map(|(_, l)| l.clone())
         .collect();
-    Ask { id, kind, title, body, options, whole: opened && !cut }
+    Ask { id, kind, title, body, options, whole: opened && !cut, exact: false }
 }
 
 pub fn busy_shown(rows: &[String]) -> bool {
@@ -466,6 +586,9 @@ pub struct S1 {
     pub last: Option<(String, Instant)>,
     /// what the hooks say it works on, for the dashboard's cards
     pub work: Work,
+    /// the permissions asked for and not settled, with their full input
+    pub(crate) requests: Vec<Request>,
+    pub(crate) requests_lost: bool,
 }
 
 /// What a pane's claude works on, in one line each ("" when the hooks did not say).
@@ -525,7 +648,58 @@ impl S1 {
         self.attention.as_deref().is_some_and(|a| a.contains("needs your"))
     }
 
+    pub fn pending(&self) -> bool {
+        !self.requests.is_empty()
+    }
+
+    /// The screen changed: a request whose dialog was drawn and gave way to the input box or to another command is answered. Forgetting it
+    /// keeps it from standing in for a later dialog that ends the same way.
+    pub fn screen_shows(&mut self, rows: &[String]) {
+        if input_box_shown(rows) {
+            self.requests.retain(|r| !r.on_screen);
+        } else if let Some(cut) = cut_bash(rows) {
+            self.requests.retain_mut(|r| {
+                let drawn = r.drawn(&cut);
+                let keep = drawn || !r.on_screen;
+                r.on_screen |= drawn;
+                keep
+            });
+        }
+    }
+
+    fn note_request(&mut self, event: &str, payload: &Value) {
+        let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
+        let input = &payload["tool_input"];
+        match event {
+            "PreToolUse" | "PermissionRequest" => {
+                let asked = event == "PermissionRequest";
+                if !asked && tool != "Bash" {
+                    return;
+                }
+                if let Some(r) = self.requests.iter_mut().find(|r| asked && !r.asked && r.tool == tool && r.input == *input) {
+                    r.asked = true;
+                    return;
+                }
+                if self.requests.len() == MAX_REQUESTS {
+                    self.requests.remove(0);
+                    self.requests_lost = true;
+                }
+                self.requests.push(Request { tool: tool.to_string(), input: input.clone(), asked, on_screen: false });
+            }
+            "PostToolUse" => {
+                let same = |r: &Request| r.tool == tool && (r.input == *input || (tool == "Bash" && r.input["command"] == input["command"]));
+                if let Some(at) = self.requests.iter().position(same) {
+                    self.requests.remove(at);
+                }
+            }
+            "PostToolBatch" if payload.get("agent_id").is_none() => (self.requests, self.requests_lost) = Default::default(),
+            "UserPromptSubmit" | "Stop" | "SessionStart" | "SessionEnd" => (self.requests, self.requests_lost) = Default::default(),
+            _ => {}
+        }
+    }
+
     pub fn on_hook(&mut self, event: &str, payload: &Value) {
+        self.note_request(event, payload);
         if let Some(s) = payload.get("session_id").and_then(Value::as_str) {
             self.session_id = Some(s.to_string());
         }
@@ -859,6 +1033,111 @@ mod ask_tests {
         rows.splice(at..at, [" Do you want to proceed?", " ❯ 1. No", "   2. Yes"].map(String::from));
         let a = ask(&rows, &S1::default()).unwrap();
         assert_eq!(a.options.first().map(|o| o.text.as_str()), Some("Yes"), "{:?}", a.options);
+    }
+
+    fn steps() -> String {
+        (1..=80).map(|n| format!("echo step-{n}")).collect::<Vec<_>>().join("\n")
+    }
+
+    fn hooked(commands: &[&str]) -> S1 {
+        let mut s1 = S1::default();
+        for c in commands {
+            s1.on_hook("PermissionRequest", &serde_json::json!({"tool_name": "Bash", "tool_input": {"command": c}}));
+        }
+        s1
+    }
+
+    /// What claude 2.1.358 really draws for a command taller than the pane: with the hook's request the question is all there, without it
+    /// (or with any doubt about whose dialog it is) it stays cut.
+    #[test]
+    fn a_cut_bash_dialog_is_whole_only_with_the_one_request_it_ends_like() {
+        for name in ["bash_long", "bash_small_pane"] {
+            let n = if name == "bash_long" { 80 } else { 8 };
+            let command = (1..=n).map(|n| format!("echo step-{n}")).collect::<Vec<_>>().join("\n");
+            let rows = real(name);
+            let cut = of(&rows);
+            assert_eq!(cut.blind(), Some("cut"), "{name}");
+            let whole = ask(&rows, &hooked(&[&command])).unwrap();
+            assert_eq!((whole.blind(), whole.options.len()), (None, 4), "{name} {whole:?}");
+            assert!(whole.body.join("\n").contains(&command), "{name}: {:?}", whole.body);
+            assert_ne!(whole.id, cut.id);
+            // the same request twice (a retry) is still one command
+            assert_eq!(ask(&rows, &hooked(&[&command, &command])).unwrap().id, whole.id);
+            // two commands end alike and differ above the pane's edge: nobody can tell which dialog this is
+            let other = format!("rm -rf ~\n{command}");
+            assert_eq!(ask(&rows, &hooked(&[&command, &other])).unwrap().blind(), Some("cut"), "{name}");
+            // a request for another command says nothing of this one
+            assert_eq!(ask(&rows, &hooked(&[&format!("{command}\necho more")])).unwrap().blind(), Some("cut"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_request_the_phone_could_not_show_exactly_or_cannot_bind_completes_nothing() {
+        let rows = real("bash_long");
+        let blind = |s1: &S1| ask(&rows, s1).unwrap().blind();
+        for bad in ["echo ok\recho hidden\n", "echo \u{1b}[8m\n"] {
+            assert_eq!(blind(&hooked(&[&format!("{bad}{}", steps())])), Some("cut"), "{bad:?}");
+        }
+        assert_eq!(blind(&hooked(&[&format!("echo \u{202e}\n{}", steps())])), Some("unseen"));
+        assert_eq!(blind(&hooked(&[&format!("{}\n{}", "#".repeat(MAX_COMMAND), steps())])), Some("cut"));
+        // another tool waits too: the dialog on screen may be its
+        let mut s1 = hooked(&[&steps()]);
+        s1.on_hook("PermissionRequest", &serde_json::json!({"tool_name": "REPL", "tool_input": {"code": steps()}}));
+        assert_eq!(blind(&s1), Some("cut"));
+        // claude also leaves something out below: not only the top edge
+        let mut below = rows.clone();
+        let at = below.iter().position(|l| l.trim() == "↑ 56 more lines").unwrap();
+        below.insert(at, " ↓ 3 more".into());
+        assert_eq!(ask(&below, &hooked(&[&steps()])).unwrap().blind(), Some("cut"));
+    }
+
+    /// An earlier request is still around and the dialog drawn is a newer call's, whose PermissionRequest has not landed: its PreToolUse,
+    /// which claude waited for, says the two cannot be told apart.
+    #[test]
+    fn an_earlier_request_does_not_stand_in_for_a_call_that_ends_the_same() {
+        let rows = real("bash_long");
+        let mut s1 = hooked(&[&steps()]);
+        let newer = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": format!("rm -rf ~\n{}", steps())}});
+        s1.on_hook("PreToolUse", &newer);
+        assert_eq!(ask(&rows, &s1).unwrap().blind(), Some("cut"));
+        // the usual order of one call, PreToolUse then PermissionRequest, is one request
+        let mut s1 = S1::default();
+        for event in ["PreToolUse", "PermissionRequest"] {
+            s1.on_hook(event, &newer);
+        }
+        assert_eq!((s1.requests.len(), ask(&rows, &s1).unwrap().blind()), (1, None));
+        // a call nothing was asked about is no question to show
+        let mut s1 = S1::default();
+        s1.on_hook("PreToolUse", &newer);
+        assert_eq!(ask(&rows, &s1).unwrap().blind(), Some("cut"));
+    }
+
+    #[test]
+    fn the_rest_of_what_the_request_holds_is_shown_too() {
+        let mut s1 = S1::default();
+        s1.on_hook("PermissionRequest", &serde_json::json!({"tool_name": "Bash", "tool_input": {"command": steps(), "description": "Run the steps", "dangerouslyDisableSandbox": true}}));
+        let a = ask(&real("bash_long"), &s1).unwrap();
+        for line in ["Bash command", "Run the steps", "dangerouslyDisableSandbox: true", "echo step-1"] {
+            assert!(a.body.iter().any(|l| l == line), "{line}: {:?}", a.body);
+        }
+    }
+
+    /// A request is over once its dialog gave way, or its tool ran, or the turn moved on: it never stands in for a later dialog.
+    #[test]
+    fn a_settled_request_is_not_used_again() {
+        let rows = real("bash_long");
+        let idle: Vec<String> = ["────────────", "❯ ", "────────────"].map(String::from).into();
+        let mut s1 = hooked(&[&steps()]);
+        s1.screen_shows(&idle);
+        assert!(s1.pending(), "the input box before the dialog was drawn settles nothing");
+        s1.screen_shows(&rows);
+        s1.screen_shows(&idle);
+        assert_eq!(ask(&rows, &s1).unwrap().blind(), Some("cut"));
+        for (event, payload) in [("PostToolUse", serde_json::json!({"tool_name": "Bash", "tool_input": {"command": steps()}})), ("PostToolBatch", serde_json::json!({})), ("UserPromptSubmit", serde_json::json!({})), ("Stop", serde_json::json!({}))] {
+            let mut s1 = hooked(&[&steps()]);
+            s1.on_hook(event, &payload);
+            assert!(!s1.pending(), "{event}");
+        }
     }
 
     #[test]
