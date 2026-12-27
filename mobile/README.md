@@ -1,10 +1,12 @@
 # Master Agent for iPhone
 
+[Master Agent Remote on the App Store](https://apps.apple.com/app/id6851216797), for iPhone and iPad.
+
 Watch your masters and workers, answer their questions and send them messages from your phone. An independent companion app for [master-agent](../README.md); not made by or affiliated with Anthropic.
 
 ## Use it
 
-1. On the Mac: `Ctrl-]` then `m`, `a`, `s` (control) or `v` (view only). A QR code appears.
+1. On the Mac: `Ctrl-]` then `m`, then `s` (control) or `v` (view only). A QR code appears.
 2. In the app: **Pair a Mac**, point the camera at the code.
 
 On an iPad or a wide screen the columns follow the window: masters, workers and chat from 1100 pt wide; workers and chat, with the masters in a sidebar, from 700 pt; one screen at a time below that.

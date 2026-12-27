@@ -82,4 +82,4 @@ Order of work:
 
 ## Not planned
 
-A GUI, a hosted service, any telemetry.
+A desktop GUI, hosted agents or accounts, any telemetry. (The [phone app](../mobile/README.md) reaches your own Mac; the [relay](../relay/README.md) only passes sealed messages.)
