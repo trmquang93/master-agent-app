@@ -9,8 +9,8 @@ pub fn draw(app: &Phone, p: &mut P, mac: &str, master: &str) {
     panel(app, p, r, mac, master, None);
 }
 
-/// `tablet`: the pane whose chat is beside it; the panel then has no back and no composer.
-pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tablet: Option<Option<u64>>) {
+/// `tablet`: the column beside the chat, as the pane whose chat that is and the header to draw; it has no back and no composer.
+pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tablet: Option<(Option<u64>, Head)>) {
     let c = p.c;
     let Some(mac) = app.mac(mac_id) else { return gone(p, r, tablet.is_none()) };
     let Some(master) = mac.master(master_id) else { return gone(p, r, tablet.is_none()) };
@@ -26,15 +26,32 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
         Net::Unpaired => "Not paired",
         Net::Offline => "Offline",
     };
-    let pill_w = measure(word, 12.0, true) + if ms.is_empty() { 0.0 } else { measure(&ms, 12.0, false) + 5.0 } + 34.0;
-    let sub = format!("{} · {}", mac.saved.name, master.path);
-    let top = nav(p, r, &master.name, &sub, c.dim, tablet.is_none(), pill_w + 8.0);
-    p.conn(word, &ms, state, r.right() - 14.0, r.y + 13.0);
+    // a column of a wide window has no room for the ring and the round trip both: the path under the name comes first
+    let rtt = if r.w < 360.0 { "" } else { ms.as_str() };
+    let pill_w = measure(word, 12.0, true) + if rtt.is_empty() { 0.0 } else { measure(rtt, 12.0, false) + 5.0 } + 34.0;
+    let sub = format!("{} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0));
+    // beside the window's buttons a narrow bar has no room for the pill: the line under the name says it
+    let narrow = matches!(tablet, Some((_, Head::Toggle(_)))) && p.ui.insets.left > 0.0 && r.w < 330.0;
+    // the end of the bar: the usage ring, then the pill
+    let right = if narrow { super::usage::RING_W } else { pill_w + 8.0 + super::usage::RING_W };
+    let top = match tablet {
+        Some((_, Head::Toggle(badge))) if narrow => {
+            let said = [word, &mac.saved.name, &ms].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            toggle_bar(p, r, &master.name, &format!("● {said}"), badge, right)
+        }
+        Some((_, Head::Toggle(badge))) => toggle_bar(p, r, &master.name, &mac.saved.name, badge, right),
+        _ => nav(p, r, &master.name, &sub, c.dim, tablet.is_none(), right),
+    };
+    if !narrow {
+        p.conn(word, rtt, state, r.right() - 14.0, r.y + 13.0);
+    }
+    let ring_x = if narrow { r.right() - 8.0 - super::usage::RING_W } else { r.right() - 14.0 - pill_w - super::usage::RING_W };
 
     let session = crate::Key::new(mac_id, master_id, master.master_pane);
     if tablet.is_none() && app.locked(&session) {
-        return super::chat::locked(p, r, &session);
+        return super::chat::locked(p, r, &session, app.android);
     }
+    super::usage::ring(app, p, ring_x, r.y, mac, master_id);
     let slash = tablet.is_none().then(|| super::chat::slash_height(app, &session, r.h - top)).flatten();
     // the master's model pill and Stop over its message box, where the "/" list goes while one is typed
     let tools = master.pane(master.master_pane).filter(|_| tablet.is_none() && slash.is_none()).map_or(0.0, |m| super::chat::tool_height(m) - 2.0);
@@ -52,7 +69,12 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
             let who = if mac.upgrade.as_deref() == Some("mac") { "master-agent on this Mac" } else { "This app" };
             y += p.para(&format!("{who} is too old: you can read, not answer."), x + 4.0, y, w - 8.0, 13.0, false, c.busy_t, 3, L) + 10.0;
         }
-        let sel = tablet.flatten();
+        // a Done worker beside the list is what is shown: its row is marked, no pane's
+        let done_sel = match app.nav.top() {
+            crate::Screen::Done(m, w, n) if tablet.is_some() && m == mac_id && w == master_id => Some(n.as_str()),
+            _ => None,
+        };
+        let sel = tablet.and_then(|t| t.0).filter(|_| done_sel.is_none());
         if let Some(m) = master.pane(master.master_pane) {
             y += card(app, p, x, y, w, mac, master, m, sel) + 16.0;
         }
@@ -82,14 +104,17 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
                 y += card(app, p, x, y, w, mac, master, pane, sel) + 8.0;
             }
             for d in &master.done {
-                p.boxed(x, y, w, 64.0, 14.0, c.surface, c.line);
-                p.avatar(&d.name, x + 13.0, y + 12.0, 40.0, c.raised, c.surface, "done");
+                let (bg, line) = if done_sel == Some(d.name.as_str()) { (mix(c.accent, c.surface, 0.18), mix(c.accent, c.line, 0.6)) } else { (c.surface, c.line) };
+                p.boxed(x, y, w, 64.0, 14.0, bg, line);
+                p.avatar(&d.name, x + 13.0, y + 12.0, 40.0, c.raised, bg, "done");
                 let m = p.ui.snapshot();
                 p.t(&d.name, x + 66.0, y + 11.0, w - 130.0, 15.0, true, c.dim, L);
-                p.t(&d.summary, x + 66.0, y + 34.0, w - 80.0, 13.0, false, c.faint, L);
+                p.t(&d.summary, x + 66.0, y + 34.0, w - 100.0, 13.0, false, c.faint, L);
                 if d.ended_ms > 0 {
                     p.t(&age(now_ms().saturating_sub(d.ended_ms)), x + w - 66.0, y + 12.5, 52.0, 12.0, false, c.faint, R);
                 }
+                p.ic("right", x + w - 27.0, y + 34.0, 15.0, c.faint);
+                p.hit(x, y, w, 64.0, &format!("{}: {}", d.name, d.summary.lines().next().unwrap_or("")), Action::OpenDone(mac.saved.id.clone(), master.id.clone(), d.name.clone()));
                 p.ui.selectable_since(m, &format!("done:{}", d.name), Rect::new(x, y, w, 64.0), "");
                 y += 72.0;
             }
@@ -98,7 +123,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
     };
     let content = body(&mut P { ui: p.ui, c, draw: false }, 0.0);
     let id = format!("workers:{mac_id}/{master_id}");
-    let pad = if tablet.is_some() { p.ui.insets.bottom + if app.sample_on() { 70.0 } else { 0.0 } } else { 0.0 };
+    let pad = if tablet.is_some() { p.ui.insets.bottom } else { 0.0 };
     p.ui.scroll_area_padded(&id, area, 0.0, pad, content, |ui, rect| {
         body(&mut P { ui, c, draw: true }, rect.y);
     });
@@ -132,9 +157,9 @@ pub fn offline(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac) -> f32 {
     let unpaired = mac.net == Net::Unpaired;
     let refused = !unpaired && mac.refused;
     let title = if unpaired {
-        format!("{} forgot this phone", mac.saved.name)
+        crate::native::worded(&format!("{} forgot this phone", mac.saved.name))
     } else if refused {
-        format!("{} did not accept this phone", mac.saved.name)
+        crate::native::worded(&format!("{} did not accept this phone", mac.saved.name))
     } else {
         format!("{} is not answering", mac.saved.name)
     };
@@ -145,7 +170,7 @@ pub fn offline(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac) -> f32 {
         "Removed there? Pair again. Another computer at its address says the same, so the pairing is kept and tried again.".to_string()
     } else {
         let when = if seen == "now" { "just now".to_string() } else { format!("{seen} ago") };
-        format!("Showing what it said {when}. It may be asleep, or this phone is on another network.")
+        crate::native::worded(&format!("Showing what it said {when}. It may be asleep, or this phone is on another network."))
     };
     let lines = wrap(&text, w - 62.0, 13.0, false).len().min(4) as f32;
     let h = 36.0 + lines * 18.2 + 46.0;

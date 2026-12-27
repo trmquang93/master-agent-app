@@ -418,6 +418,8 @@ pub fn draft_shown(s: &dyn Screen) -> bool {
 #[derive(Default, Clone, Debug)]
 pub struct S1 {
     pub busy: bool,
+    /// the pane of a cloud worker: its turns run on claude.ai and go on across a restart of this window
+    pub cloud: bool,
     pub submits: u64,
     pub stops: u64,
     pub session_id: Option<String>,
@@ -521,9 +523,12 @@ impl S1 {
                 self.work.answer = first_line(text("last_assistant_message"));
             }
             "SessionStart" if text("source") == "clear" => (self.work.task, self.work.answer) = Default::default(),
+            // the pane of a cloud worker (`master-agent cloud-view`): what runs is its session on claude.ai
+            "CloudState" if self.work.task.is_empty() => self.work.task = first_line(text("task")),
             _ => {}
         }
         match event {
+            "CloudState" => (self.busy, self.cloud) = (payload["busy"] == serde_json::json!(true), true),
             "SessionStart" => self.ended = false,
             "UserPromptSubmit" => {
                 self.busy = true;

@@ -62,6 +62,8 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
             Ok(models) => json!({"ok": true, "models": models}),
             Err(e) => no("unavailable", e),
         },
+        // the plan limits of the account this window runs under: the same for every pane of it
+        "usage" => super::usage::read(m, &pane, req["refresh"] == true),
         // the model and effort of this session only, through claude's own menu
         "model" => {
             let list = match models::list(&pane) {

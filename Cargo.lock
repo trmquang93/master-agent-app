@@ -1321,6 +1321,7 @@ dependencies = [
  "ma-core",
  "ma-proto",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

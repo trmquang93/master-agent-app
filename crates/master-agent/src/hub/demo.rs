@@ -46,6 +46,20 @@ fn models() -> Value {
     ])
 }
 
+/// Made-up plan limits: two accounts, and one window whose account has none.
+fn usage(window: &str) -> Value {
+    let (email, plan, session, weekly) = match window {
+        "shop" => ("alex@example.com", "pro", 86, 14),
+        "docs" => ("team@example.com", "max", 23, 41),
+        _ => return json!({"ok": false, "code": "no_limits", "error": "claude reported no plan limits for this account. An API key or a cloud provider has none; else try again."}),
+    };
+    let limit = |kind: &str, group: &str, percent: u64, ms: u64| {
+        json!({"kind": kind, "group": group, "percent": percent, "resets_at": remote::unix_ms() + ms, "model": null, "severity": if percent >= 80 { "warning" } else { "normal" }})
+    };
+    json!({"ok": true, "age_ms": 0, "usage": {"account": {"email": email, "plan": plan, "org": null, "folder": ""},
+        "limits": [limit("session", "session", session, 85 * MIN), limit("weekly_all", "weekly", weekly, 2 * 24 * 60 * MIN)]}})
+}
+
 fn permission(id: &str, body: &[&str], second: &str) -> Value {
     json!({"id": id, "kind": "permission", "title": "Do you want to proceed?", "body": body, "options": [
         {"n": 1, "text": "Yes", "cursor": true},
@@ -74,13 +88,19 @@ fn item(id: &str, kind: &str, text: &str, due: &str) -> Value {
     json!({"id": id, "kind": kind, "text": text, "session": "", "worker": "", "since": "2026-12-22", "due": due})
 }
 
+/// A master's pane with the last line of its latest answer.
+fn answered(mut p: Value, said: &str) -> Value {
+    p["said"] = said.into();
+    p
+}
+
 fn windows() -> Vec<Window> {
     vec![
         Window {
             id: "shop",
             name: "shop-app",
             panes: vec![
-                pane(1, "master", "busy", MIN, "Đang chờ 2 worker trả kết quả rồi mới gộp"),
+                answered(pane(1, "master", "busy", MIN, "Đang chờ 2 worker trả kết quả rồi mới gộp"), "Trả lời 2 worker đang chờ, phần còn lại tự chạy tiếp."),
                 asking(pane(2, "publish-build", "idle", 2 * MIN, ""), "shop"),
                 asking(pane(3, "schema-migrate", "idle", 6 * MIN, ""), "shop"),
                 pane(4, "checkout-tests", "busy", 1000, "Sửa làm tròn tiền trong cart.rs"),
@@ -94,7 +114,7 @@ fn windows() -> Vec<Window> {
         Window {
             id: "docs",
             name: "docs-site",
-            panes: vec![pane(1, "master", "busy", MIN, "Chờ 3 worker"), pane(2, "api-pages", "busy", MIN, "Viết trang API"), pane(3, "search", "busy", 2 * MIN, "Đánh chỉ mục tìm kiếm"), pane(4, "screenshots", "busy", 4 * MIN, "Chụp lại ảnh")],
+            panes: vec![answered(pane(1, "master", "busy", MIN, "Chờ 3 worker"), "Đã giao 3 việc, đang chờ báo cáo."), pane(2, "api-pages", "busy", MIN, "Viết trang API"), pane(3, "search", "busy", 2 * MIN, "Đánh chỉ mục tìm kiếm"), pane(4, "screenshots", "busy", 4 * MIN, "Chụp lại ảnh")],
             items: json!([item("i4", "wait", "Ảnh chụp màn hình bản mới", "2026-12-26")]),
             done: json!([]),
             refused: false,
@@ -102,7 +122,7 @@ fn windows() -> Vec<Window> {
         Window {
             id: "levels",
             name: "game-levels",
-            panes: vec![pane(1, "master", "idle", 14 * MIN, "Xong việc của hôm nay"), pane(2, "level-editor", "idle", 14 * MIN, "Đã thêm 4 màn"), pane(3, "balance", "idle", 31 * MIN, "Đã chỉnh độ khó")],
+            panes: vec![answered(pane(1, "master", "idle", 14 * MIN, "Xong việc của hôm nay"), "Xong việc của hôm nay: 4 màn mới, độ khó đã chỉnh."), pane(2, "level-editor", "idle", 14 * MIN, "Đã thêm 4 màn"), pane(3, "balance", "idle", 31 * MIN, "Đã chỉnh độ khó")],
             items: json!([]),
             done: json!([]),
             refused: false,
@@ -183,6 +203,7 @@ impl Window {
             "screen" => (json!({"ok": true, "rows": ["$ cargo test -p price", "running 48 tests", p["line"].clone()]}), None),
             "commands" => (json!({"ok": true, "items": [{"n": "compact", "d": "Summarise the conversation so far", "k": "builtin"}, {"n": "clear", "d": "Start a new conversation", "k": "builtin"}]}), None),
             "models" => (json!({"ok": true, "models": models()}), None),
+            "usage" => (usage(self.id), None),
             "model" => {
                 let list = models();
                 let Some(m) = list.as_array().into_iter().flatten().find(|m| m["value"] == req["value"]) else { return no("bad_request", "no such model") };

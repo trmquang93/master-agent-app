@@ -35,7 +35,7 @@ A message that starts with `{` is plain; anything else is sealed.
 | pairing | `"pair":true`, `"epk":<base64 X25519 public key>`, `"box"` | the QR secret |
 | paired | `"device":<id>`, `"box"`, `"epk":<base64 X25519 public key>` (optional on the Mac's network, **required through the relay**) | the device key |
 
-`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios"}`.
+`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios","parts":true}`. `parts`: the device takes [big messages in parts](#parts).
 
 `welcome`: `{"t":"welcome","proto":1,"upgrade":null|"mac"|"app","mode":"control"|"view","device":<id>,"mac":{"id","name"},"addrs":["host:port",...],"relay":<url>|null,"remote":{"url","room"}|null,"version":"0.9.1","epk":<base64, pairing and forward secrecy>}`
 
@@ -57,6 +57,10 @@ A message that starts with `{` is plain; anything else is sealed.
 **Forward secrecy.** A paired device that sends `epk` gets the hub's own in the `welcome` (sealed with the device key); **after `welcome`** both sides switch to the session key (counters back to 0), so a device key stolen later opens nothing recorded after it. A hub that predates this answers without `epk`: the device goes on with the device key, except through the relay, where it must end the connection.
 
 On pairing, `box` and `welcome` use the QR secret; **after `welcome`** both sides switch to the device key (same salt, counters back to 0). Store the device id, the device key and the addresses in the Keychain / Keystore. A message that does not open ends the connection.
+
+## Parts
+
+A device gives up a connection it has heard nothing on for 40 s, and a message is heard only when all of it is there: a reply with a photo does not get through a slow link in that time. To a device that said `"parts":true` in its `box`, the hub therefore sends a message of more than 64 KiB (of text, before sealing) as several: each is sealed and numbered like any message, its text is `+` and a piece of the JSON, and the last one's is `=` and the rest. No other message comes between them. A text that starts with neither is a whole message. A hub from before this ignores `parts`; a device that does not say it gets every message whole. Through the relay the hub sends at most 40 messages a second on one connection (the relay cuts one above 50).
 
 ## Events (hub → device)
 
@@ -88,6 +92,7 @@ After `welcome`: one `master` per window, then `ready`.
 | `since_ms` | how long `ui` has been so, **at `at`** (not re-sent as it grows) |
 | `ended_ms`, `exit_status` | for a pane that ended (`ended_ms` is an age, like `since_ms`) |
 | `line`, `title` | what the pane is doing, in one line: its question; in a turn the running tool or claude's latest sentence; else the first line of its report or last reply. Then the terminal title, without claude's spinner glyph (both redacted) |
+| `said` | the master only: the last line of claude's latest answer (redacted, 200 characters at most); null before one, absent from an older Mac |
 | `draft`, `held` | text is typed on the Mac and not sent; a message of another session waits |
 | `chat` | `feed` has a transcript; else show `screen` |
 | `ask` | null, or `{"id","kind","title","body":[line],"options":[{"n","text","cursor"}],"blind"?}` |
@@ -111,6 +116,7 @@ After `welcome`: one `master` per window, then `ready`.
 | `commands` | ✓ | `master`, `pane` | `items:[{"n","d","k","menu"?}]` |
 | `models` | ✓ | `master`, `pane` | `models:[{"value","id","name","desc","efforts":[…],"more"}]` |
 | `model` | ✓ | `master`, `pane`, `value` (of `models`), `effort`? | `model:{"id","name","effort"?}` |
+| `usage` | | `master`, `pane`, `refresh`? | `usage:{"account","limits"}`, `age_ms` ([below](#requests-device--hub)) |
 | `send` | ✓ | `master`, `pane`, `text`, `images` (≤ 4 base64, 5 MB each), `queue` | `result`, `images` |
 | `answer` | ✓ | `master`, `pane`, `ask` (id), `choice` (0-based index in `options`) | |
 | `keys` | ✓ | `master`, `pane`, `keys` (≤ 8), `ask` while there is one | |
@@ -125,6 +131,7 @@ After `welcome`: one `master` per window, then `ready`.
 - **Feed.** No `after`: the last turns. Keep `offset`, pass it as `after` for what is new (poll while the chat is open). `reset`: replace. `more`: pass `start` as `before` for older. Items, keyed by (`o`, `i`), by `k`: `user` (`text`, `from`), `assistant` (`text`, `end`), `tool` (`id`, `name`, `cat`, `target`, `input`, `diff`, `todos`, `ask`), `result` (`id`, `text`, `err`, `cut`, `diff`, `pics`), `note` (`text`, `err`, `pic`). Pictures only for `control`.
 - **Pictures.** An `assistant` or `result` item has `pics`, an image `note` has `pic`; every picture is listed, however many. Each is `{"t","w","h","id"}` (an answer's also `p`, the path as written). The newest also have `d`, the JPEG in base64, up to 640 kB of it in one reply; the rest come one by one with `pic`, naming the item (`o`, `i`) and the `id` when one comes into view. The Mac finds it in the transcript again by the rules of the feed: a device never names a file. `code:"image"`: it is not there any more. With `full:true` the reply is for the full screen: the source's own pixels (up to 8192 a side and 16 million), a lossless PNG when that is at most 1 MB, else a JPEG, smaller only if it must be; `t` says which. An older Mac ignores `full` and answers with the small one. Equal `id` is the same picture: show it once. An older app skips what has no `d`. A page is bounded by its words, not by the bytes of the pictures in the transcript.
 - **model.** A pane carries `model: {"id","name","effort"?}` as claude's transcript says it: the last answer's model and effort, or what `/model` or `/effort` wrote down since (the status line is the user's and is not touched). `null` until claude has answered, and absent from an older Mac: show nothing then. `id` is empty right after a command typed at the Mac (only the name is known), and `effort` is absent when the model has none or it is not known: after a resume, and after a command that changed the model without naming one. A resumed claude shows the last answer's model; `/clear` keeps what was there. `models` is what claude lists for that pane's account. `model` changes **that session only**, through claude's `/model` menu (`/model <name>` and `/effort <level>` would save a default for new sessions, so neither is used); it works while the pane is working, and is refused like a send at a dialog or over typed text.
+- **usage** is the plan limits of the account the window's claude runs under (the same for each of its panes), as claude reports them: `claude -p /usage --output-format stream-json`, field `usage_report` ([Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript)). No model is called, nothing is saved, no token is read, and the user's status line and settings stay as they are. `account`: `{"email","plan","org","folder"}` (`folder`: the `CLAUDE_CONFIG_DIR`, `""` for the default). `limits`: `[{"kind","group","percent","resets_at","model","severity"}]`: `kind` is `session` (the 5-hour window), `weekly_all` or `weekly_scoped` (then `model` names it); `percent` is what is used; `resets_at` is unix ms or `null`. `age_ms` says how long ago claude was asked: a read is told again for 60 s (`refresh`: 5 s). Never a made-up number: `ok:false` with `code` `no_claude`, `signed_out`, `no_limits` (an API key or a cloud provider), `old_claude` (before 2.1.273) or `unavailable`, and `account` when it is known. An older hub or window answers `unknown_op`.
 - **send** goes to a working pane at once (claude reads it at its next step; `queue` is only for older Macs, which refused a busy pane without it). It is refused at a dialog, a screen with no input box or a dead pane. Text typed on the Mac is set aside and comes back; in a working pane it refuses the message (`draft`).
 - **answer.** `ask.id` names the question *and what it asks about*. If the screen shows anything else, nothing is typed: `code:"dialog"`. Show "the question changed" with the new `ask`. A question is answered once: a second answer to it is refused the same way (for 5 s, or until the screen has moved on).
 - **keys**: `Up Down Left Right Enter Esc Tab Space Backspace C-c`. `Enter` and `Space` are refused (`blind`) on a screen that has neither the input box nor a question.

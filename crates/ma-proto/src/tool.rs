@@ -212,7 +212,7 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "worker_start",
             roles: M,
-            description: "Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task.",
+            description: "Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR.",
             schema: || {
                 obj(
                     vec![
@@ -223,6 +223,8 @@ pub fn defs() -> &'static [ToolDef] {
                         ("resume", b("resume the worker's earlier session")),
                         ("keep", b("keep the pane after the worker stops")),
                         ("job", b("stop the worker after its report")),
+                        ("cloud", b("run it in a cloud session, from a clean clone of the pushed branch of cwd's GitHub origin")),
+                        ("branch", s("with cloud: the pushed branch it starts from (default: cwd's current branch)")),
                         ("claim", arr("paths or areas this worker owns (overlap with another worker is refused)")),
                     ],
                     &["name", "cwd", "brief"],
@@ -314,7 +316,7 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "memory",
             roles: M,
-            description: "The shared plain-text notes of the project: add a line, read them, or edit (replace old by new).",
+            description: "The master's plain-text notes of the project: add a line, read them, or edit (replace old by new). Rules kept here are for managing workers: workers never see them. For a rule about the project, suggest saving it in the project's CLAUDE.md (if it has one) or AGENTS.md; write that file only after the user's yes.",
             schema: || {
                 obj(
                     vec![

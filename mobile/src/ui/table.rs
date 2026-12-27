@@ -94,11 +94,11 @@ pub fn draw(p: &mut P, head: &str, align: &[TextAlign], body: &[&str], x: f32, y
     let total = sum.max(inner);
 
     // every row: the wrapped lines of its cells, and its height
-    let laid: Vec<(Vec<Vec<Vec<Run>>>, f32)> = std::iter::once((&head_cells, true))
+    let laid: Vec<(Vec<std::rc::Rc<Vec<Vec<Run>>>>, f32)> = std::iter::once((&head_cells, true))
         .chain(rows.iter().map(|r| (r, false)))
         .map(|(r, bold)| {
-            let lines: Vec<Vec<Vec<Run>>> = r.iter().zip(&cols).map(|(cell, col)| rich_lines(cell, col - 2.0 * PX, SIZE, bold)).collect();
-            let tall = lines.iter().map(Vec::len).max().unwrap_or(1);
+            let lines: Vec<std::rc::Rc<Vec<Vec<Run>>>> = r.iter().zip(&cols).map(|(cell, col)| rich_lines(cell, col - 2.0 * PX, SIZE, bold)).collect();
+            let tall = lines.iter().map(|l| l.len()).max().unwrap_or(1);
             (lines, tall as f32 * LH + 2.0 * PY + 1.0)
         })
         .collect();

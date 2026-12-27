@@ -2,7 +2,48 @@
 //! carries none of its own), HTTPS requests (to the relay) and the WebSocket through the relay (the system's TLS). The host installs it with
 //! `set_native` before the app starts; off the phone a Rust implementation stands in.
 use std::collections::HashMap;
+use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
+
+thread_local! {
+    // the thread that draws: the host sets both on it, and tests run side by side
+    static PAD: Cell<bool> = const { Cell::new(false) };
+    static LEAD: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// The device is an iPad.
+#[uniffi::export]
+pub fn set_pad(pad: bool) {
+    PAD.set(pad);
+}
+
+/// The width the window's own buttons cover at the leading end of its top edge: 0 in full screen and on an iPhone.
+#[uniffi::export]
+pub fn set_window_lead(points: f32) {
+    LEAD.set(points.max(0.0));
+}
+
+pub fn window_lead() -> f32 {
+    LEAD.get()
+}
+
+/// What this device is called.
+pub fn device() -> &'static str {
+    if PAD.get() {
+        "iPad"
+    } else {
+        "iPhone"
+    }
+}
+
+/// A sentence about "this phone", said of the device it runs on.
+pub fn worded(text: &str) -> String {
+    if PAD.get() {
+        text.replace("iPhone", "iPad").replace("phone", "iPad")
+    } else {
+        text.to_string()
+    }
+}
 
 /// A WebSocket that opened (`id` > 0), or the HTTP status that refused it (0: nobody answered).
 #[derive(uniffi::Record)]
@@ -26,7 +67,9 @@ pub struct Fetched {
     pub body: String,
 }
 
-#[uniffi::export(callback_interface)]
+/// Android implements this in Rust (`android`) and exports `Host` instead: the Kotlin bindings cannot carry a type of this name
+/// (it collides with JNA's `com.sun.jna.Native`).
+#[cfg_attr(not(feature = "android"), uniffi::export(callback_interface))]
 pub trait Native: Send + Sync {
     /// `n` bytes from the system's random source.
     fn random(&self, n: u32) -> Vec<u8>;
@@ -55,10 +98,13 @@ pub trait Native: Send + Sync {
     fn utc_offset(&self) -> i32;
 }
 
+#[cfg(feature = "android")]
+pub mod android;
+
 static NATIVE: OnceLock<Arc<dyn Native>> = OnceLock::new();
 
 /// The first one wins.
-#[uniffi::export]
+#[cfg_attr(not(feature = "android"), uniffi::export)]
 pub fn set_native(native: Box<dyn Native>) {
     let _ = NATIVE.set(Arc::from(native));
 }

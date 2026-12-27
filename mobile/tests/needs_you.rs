@@ -30,11 +30,17 @@ fn demo(name: &str, w: f32, h: f32) -> App {
 fn who_waits_is_listed_under_the_masters_the_longest_first() {
     for (name, w, h) in SIZES {
         let mut app = demo(&format!("needs-{name}"), w, h);
+        // beside the columns the masters are lower: the pinned row brings the card into view
+        if name == "tablet" {
+            app.tap("needs");
+        }
         let t = texts(&mut app);
         let head = y_of(&t, "NEEDS YOU");
         assert!(head > y_of(&t, "Mac Studio") && head > y_of(&t, "infra"), "{name}: not under the masters: {t:?}");
         // api's master 11 minutes, schema-migrate 6, publish-build 2
-        let rows: Vec<f32> = ["Merge PR #218", "Edit db/migrations", "Deploy the web build"].iter().map(|q| y_of(&t, q)).collect();
+        // the masters' cards say their questions too: these are the list's own
+        let under: Vec<(String, f32)> = t.iter().filter(|x| x.1 > head).cloned().collect();
+        let rows: Vec<f32> = ["Merge PR #218", "Edit db/migrations", "Deploy the web build"].iter().map(|q| y_of(&under, q)).collect();
         assert!(head < rows[0] && rows.is_sorted(), "{name}: {rows:?} {t:?}");
         for waited in ["11m", "6m", "2m"] {
             assert!(t.iter().any(|x| x.0 == waited && x.1 > head), "{name}: no {waited}: {t:?}");

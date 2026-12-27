@@ -1,6 +1,7 @@
 //! Two of the tabs: every master, and the settings.
 use super::*;
 use super::anywhere;
+use crate::native::worded;
 use crate::model::Master;
 use crate::store::Look;
 use crate::{now_ms, Mac, Net, Switch};
@@ -10,16 +11,20 @@ pub fn draw(app: &Phone, p: &mut P) {
     let r = Rect::new(0.0, p.ui.insets.top, v.w, v.h - p.ui.insets.top);
     let bottom = TABS_H + p.ui.insets.bottom + if app.sample_on() { 70.0 } else { 0.0 };
     match app.tab {
-        Tab::Masters => masters(app, p, r, bottom, None),
-        Tab::Items => super::items::draw(app, p, r, bottom),
-        Tab::Settings => settings(app, p, r, bottom),
+        Tab::Masters => {
+            masters(app, p, r, bottom, None, 0.0);
+        }
+        Tab::Items => super::items::draw(app, p, r, bottom, Head::Large, None),
+        Tab::Settings => settings(app, p, r, bottom, Head::Large, None),
     }
     tabs(p, app.tab, app.asks().len());
 }
 
 pub(super) fn title(p: &mut P, r: Rect, s: &str, sub: &str, right: f32) {
     let c = p.c;
-    p.t(s, r.x + 16.0, r.y + 4.0, r.w - right - 16.0, 25.0, true, c.fg, L);
+    let x = r.x + lead(p, 16.0);
+    p.t(s, x, r.y + 4.0, r.right() - x - right, 25.0, true, c.fg, L);
+    // the second line is under the window's buttons
     p.t(sub, r.x + 16.0, r.y + 38.0, r.w - 32.0, 13.0, false, c.dim, L);
 }
 
@@ -29,33 +34,35 @@ pub(super) fn count(n: usize, one: &str) -> String {
 
 // ---- masters ---------------------------------------------------------------------------------------------------------------------------
 
-/// The list of masters. `selected` marks one (tablet).
-pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&str, &str)>) {
+/// The list of masters. `selected` marks one, beside its workers. `pinned`: the height of the row the caller puts under the
+/// list while the questions are out of sight, which the answer says.
+pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&str, &str)>, pinned: f32) -> bool {
     let c = p.c;
-    let tablet = p.ui.viewport.w >= TABLET_W;
     let masters: usize = app.macs.iter().map(|m| m.saved.masters.len()).sum();
     let working: usize = app.macs.iter().filter(|m| m.net == Net::Online).flat_map(|m| &m.saved.masters).flat_map(|w| w.workers()).filter(|x| x.busy()).count();
     let sub = if app.macs.is_empty() {
         "No Mac paired yet".to_string()
     } else {
-        format!("{} on {} · {} working", count(masters, "master"), count(app.macs.len(), "Mac"), count(working, "worker"))
+        let full = format!("{} on {} · {} working", count(masters, "master"), count(app.macs.len(), "Mac"), count(working, "worker"));
+        // a narrow column: the + button reaches down to this line
+        if rustcanvas::text::wrap(&full, r.w - 72.0, 13.0, false).len() > 1 {
+            format!("{} · {} · {working} working", count(masters, "master"), count(app.macs.len(), "Mac"))
+        } else {
+            full
+        }
     };
-    title(p, r, "Masters", &sub, if tablet { 140.0 } else { 60.0 });
+    title(p, r, "Masters", &sub, 60.0);
     if app.macs.is_empty() {
-        return empty(p, r);
+        empty(p, r);
+        return false;
     }
     p.fill(r.right() - 56.0, r.y + 6.0, 40.0, 40.0, 12.0, c.raised);
     p.ic("plus", r.right() - 47.0, r.y + 15.0, 22.0, c.fg);
     p.hit(r.right() - 58.0, r.y + 4.0, 44.0, 44.0, "Pair a Mac", Action::Pair);
-    if tablet {
-        for (i, (icon, label, tab)) in [("gear", "Settings", Tab::Settings), ("items", "Open items", Tab::Items)].into_iter().enumerate() {
-            let x = r.right() - 98.0 - 40.0 * i as f32;
-            p.ic(icon, x, r.y + 15.0, 22.0, c.dim);
-            p.hit(x - 9.0, r.y + 4.0, 40.0, 44.0, label, Action::Tab(tab));
-        }
-    }
-    let area = Rect::new(r.x, r.y + 62.0, r.w, r.h - 62.0);
+    let mut area = Rect::new(r.x, r.y + 62.0, r.w, r.h - 62.0);
     let (x, w) = (r.x + 16.0, r.w - 32.0);
+    // where the questions begin in the list
+    let questions = std::cell::Cell::new(None);
     let body = |p: &mut P, mut y: f32| -> f32 {
         let start = y;
         y += 8.0;
@@ -65,7 +72,7 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
             if mac.can_unlock() {
                 y += unlock_button(p, x, y, w, mac);
             }
-            let offered = anywhere::offered(mac);
+            let offered = anywhere::offered(mac) && !app.android;
             if offered {
                 y += anywhere::card(app, p, x, y, w);
                 y += if mac.saved.masters.is_empty() { 0.0 } else { 8.0 };
@@ -75,7 +82,7 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
                 let text = match mac.net {
                     Net::Offline | Net::Connecting if mac.refused => "Refused, still trying. Removed on the Mac? Tap to pair.",
                     Net::Online => "No master-agent window is open on this Mac.",
-                    Net::Unpaired => "This Mac forgot this phone. Tap to pair again.",
+                    Net::Unpaired => "This Mac forgot this device. Tap to pair again.",
                     Net::Connecting => "Connecting…",
                     Net::Offline => "Mac not answering, trying again.",
                 };
@@ -87,12 +94,17 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
                 }
                 y += 48.0;
             } else {
-                y += master_rows(p, x, y, w, mac, selected);
+                for (i, m) in mac.saved.masters.iter().enumerate() {
+                    y += if i > 0 { 10.0 } else { 0.0 };
+                    let sel = selected == Some((mac.saved.id.as_str(), m.id.as_str()));
+                    y += super::cards::draw(app, p, x, y, w, mac, m, sel);
+                }
             }
             y += 18.0;
         }
         let asks = app.asks();
         if !asks.is_empty() {
+            questions.set(Some(y - start));
             p.lane("Needs you", &asks.len().to_string(), x, y, w, true);
             y += 23.0;
             y += ask_list(app, p, x, y, w, &asks) + 20.0;
@@ -100,9 +112,15 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
         y - start
     };
     let content = body(&mut P { ui: p.ui, c, draw: false }, 0.0);
+    // out of sight: not even its title and the first row's text
+    let hidden = pinned > 0.0 && questions.get().is_some_and(|at| at + 63.0 - p.ui.scroll_offsets.get("masters").copied().unwrap_or(0.0) > area.h);
+    if hidden {
+        area.h -= pinned;
+    }
     p.ui.scroll_area_padded("masters", area, 0.0, bottom, content, |ui, rect| {
         body(&mut P { ui, c, draw: true }, rect.y);
     });
+    hidden
 }
 
 fn ask_list(app: &Phone, p: &mut P, x: f32, y: f32, w: f32, asks: &[(Key, &Mac, &Master, &crate::model::Pane)]) -> f32 {
@@ -182,7 +200,7 @@ pub(crate) fn unlock_button(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac) -> f32
     58.0
 }
 
-pub(crate) fn master_rows(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac, selected: Option<(&str, &str)>) -> f32 {
+pub(crate) fn master_rows(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac) -> f32 {
     let c = p.c;
     let rows = &mac.saved.masters;
     // a line more for the folder; a hub that says none keeps the shorter card
@@ -191,21 +209,15 @@ pub(crate) fn master_rows(p: &mut P, x: f32, y: f32, w: f32, mac: &Mac, selected
     p.boxed(x, y, w, total, 14.0, c.surface, c.line);
     let off = mac.net != Net::Online;
     let now = now_ms();
-    let mut marked = false;
     let mut ry = y;
     for (i, m) in rows.iter().enumerate() {
         let rh = height(m);
         // where the line under the name (and the folder) starts
         let below = ry + rh - 29.0;
-        let sel = selected == Some((mac.saved.id.as_str(), m.id.as_str()));
-        let mut under = c.surface;
-        if sel {
-            under = mix(c.accent, c.surface, 0.18);
-            p.fill(x + 4.0, ry + 4.0, w - 8.0, rh - 8.0, 10.0, under);
-        } else if i > 0 && !marked {
+        let under = c.surface;
+        if i > 0 {
             p.fill(x + 64.0, ry, w - 78.0, 1.0, 0.0, c.line);
         }
-        marked = sel;
         let asks = m.panes.iter().filter(|x| x.ask.is_some()).count();
         let state = if off {
             "off"
@@ -252,15 +264,22 @@ fn empty(p: &mut P, r: Rect) {
     p.button("Pair a Mac", x + 16.0, by, w - 32.0, 52.0, true, Action::Pair);
     p.button("Try the demo", x + 16.0, by + 62.0, w - 32.0, 52.0, false, Action::Sample);
     p.ic("lock", x + 40.0, by + 144.0, 18.0, c.faint);
-    p.para("Sealed from your phone to your Mac. No account.", x + 66.0, by + 143.0, w - 106.0, 13.0, false, c.dim, 3, L);
+    p.para(&worded("Sealed from your phone to your Mac. No account."), x + 66.0, by + 143.0, w - 106.0, 13.0, false, c.dim, 3, L);
 }
 
 // ---- settings --------------------------------------------------------------------------------------------------------------------------
 
-pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
+pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32, head: Head, selected: Option<&str>) {
     let c = p.c;
-    title(p, r, "Settings", if app.sample_on() { "Demo" } else { "This iPhone" }, 16.0);
-    let area = Rect::new(r.x, r.y + 62.0, r.w, r.h - 62.0);
+    let sub = if app.sample_on() { "Demo".to_string() } else if app.android { "This phone".to_string() } else { worded("This iPhone") };
+    let under = match head {
+        Head::Large => {
+            title(p, r, "Settings", &sub, 16.0);
+            62.0
+        }
+        Head::Toggle(badge) => toggle_bar(p, r, "Settings", &sub, badge, 0.0),
+    };
+    let area = Rect::new(r.x, r.y + under, r.w, r.h - under);
     let (x, w) = (r.x + 16.0, r.w - 32.0);
     let s = &app.settings;
     let body = |p: &mut P, mut y: f32| -> f32 {
@@ -272,6 +291,9 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
         for (i, mac) in app.macs.iter().enumerate() {
             if i > 0 {
                 p.fill(x + 64.0, y, w - 78.0, 1.0, 0.0, c.line);
+            }
+            if selected == Some(mac.saved.id.as_str()) {
+                p.fill(x + 4.0, y + 4.0, w - 8.0, 52.0, 10.0, mix(c.accent, c.surface, 0.18));
             }
             let mode = if mac.saved.mode == "control" { "Control" } else { "View only" };
             let sub = match (mac.net, &mac.via) {
@@ -328,17 +350,19 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32) {
         p.lane("Security", "", x, y, w, false);
         y += 23.0;
         p.boxed(x, y, w, 58.0, 14.0, c.surface, c.line);
-        p.ic("face", x + 14.0, y + 17.0, 24.0, c.fg);
-        p.t("Face ID to open a session", x + 50.0, y + 10.0, w - 126.0, 15.0, false, c.fg, L);
+        p.ic(if app.android { "lock" } else { "face" }, x + 14.0, y + 17.0, 24.0, c.fg);
+        let check = if app.android { "Screen lock to open a session" } else { "Face ID to open a session" };
+        p.t(check, x + 50.0, y + 10.0, w - 126.0, 15.0, false, c.fg, L);
         p.t("And on return to the app", x + 50.0, y + 32.0, w - 126.0, 13.0, false, c.dim, L);
         p.switch(x + w - 64.0, y + 14.0, s.face_id);
-        p.hit(x, y, w, 58.0, &format!("Face ID to open a session: {}", if s.face_id { "on" } else { "off" }), Action::Toggle(Switch::FaceId));
+        p.hit(x, y, w, 58.0, &format!("{check}: {}", if s.face_id { "on" } else { "off" }), Action::Toggle(Switch::FaceId));
         y += 76.0;
 
         p.lane("App", "", x, y, w, false);
         y += 23.0;
         let look = match s.look {
-            Look::System => "Like the iPhone",
+            Look::System if app.android => "Like the phone",
+            Look::System => &worded("Like the iPhone"),
             Look::Dark => "Dark",
             Look::Light => "Light",
         };

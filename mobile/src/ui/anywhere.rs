@@ -48,6 +48,11 @@ pub(crate) fn settings(app: &Phone, p: &mut P, x: f32, mut y: f32, w: f32) -> f3
     let c = p.c;
     p.lane("Remote access", "", x, y, w, false);
     y += 23.0;
+    if app.android {
+        // the subscription is the App Store's: nothing is sold here, and a relay of one's own asks for none
+        y += p.para("On this phone: the same Wi-Fi, Tailscale or your own relay. The subscription for reaching a Mac from any network is not sold in the Android app.", x + 4.0, y, w - 8.0, 13.0, false, c.faint, 5, L);
+        return y + 18.0;
+    }
     let sub = &app.sub;
     let mut rows: Vec<(&str, Action)> = Vec::new();
     if sub.active {

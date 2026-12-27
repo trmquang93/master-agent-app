@@ -47,14 +47,16 @@ No parameters.
 
 ## worker_start
 
-Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task.
+Start (or resume) a claude worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR.
 
 Callable by: master.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
+| `branch` | string | no | with cloud: the pushed branch it starts from (default: cwd's current branch) |
 | `brief` | string | yes | what the worker must do, self-contained |
 | `claim` | array of string | no | paths or areas this worker owns (overlap with another worker is refused) |
+| `cloud` | boolean | no | run it in a cloud session, from a clean clone of the pushed branch of cwd's GitHub origin |
 | `cwd` | string | yes | absolute folder the worker runs in |
 | `job` | boolean | no | stop the worker after its report |
 | `keep` | boolean | no | keep the pane after the worker stops |
@@ -131,7 +133,7 @@ Callable by: master.
 
 ## memory
 
-The shared plain-text notes of the project: add a line, read them, or edit (replace old by new).
+The master's plain-text notes of the project: add a line, read them, or edit (replace old by new). Rules kept here are for managing workers: workers never see them. For a rule about the project, suggest saving it in the project's CLAUDE.md (if it has one) or AGENTS.md; write that file only after the user's yes.
 
 Callable by: master.
 

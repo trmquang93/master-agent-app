@@ -1,5 +1,6 @@
 import RustCanvasPush
 import SwiftUI
+import UserNotifications
 
 @main
 struct MasterAgentApp: App {
@@ -12,6 +13,7 @@ struct MasterAgentApp: App {
         #endif
         // before the first view makes the Rust app, which asks it things at once
         setNative(native: PhoneNative())
+        setPad(pad: UIDevice.current.userInterfaceIdiom == .pad)
     }
 
     var body: some Scene {
@@ -20,6 +22,13 @@ struct MasterAgentApp: App {
 }
 
 final class AppDelegate: PushAppDelegate {
+    override func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let launched = super.application(application, didFinishLaunchingWithOptions: options)
+        // after the push plugin took the seat
+        UNUserNotificationCenter.current().delegate = FrontNotes.shared
+        return launched
+    }
+
     /// The silent push of a Mac whose questions are over, also while the app is closed: their notifications go.
     @objc func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                            fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {

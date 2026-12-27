@@ -35,8 +35,8 @@ struct ContentView: View {
     @State private var ownKeyboard = false
     @State private var editorRev: UInt32 = 0
     @State private var waker = Waker()
-    /// Height the on-screen keyboard covers (SwiftUI does not count it as a safe-area inset here).
-    @State private var keyboardHeight: CGFloat = 0
+    /// Where the on-screen keyboard ends up, in screen coordinates (SwiftUI does not count it as a safe-area inset here).
+    @State private var keyboardFrame: CGRect = .zero
     /// Rust builds the accessibility tree only while VoiceOver is on.
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     /// Device pixels per point: Rust rounds its touch slop up to whole device pixels with it.
@@ -85,7 +85,7 @@ struct ContentView: View {
                     .onChange(of: timeline.date) { sync() }
                 }
                 // Every finger goes to Rust with a stable id; Rust decides what they mean (tap, scroll, pinch).
-                .overlay { TouchSurface(handle: touchHandle) { id, phase, p in send(id, phase, p) } }
+                .overlay { TouchSurface(handle: touchHandle) { id, phase, points in send(id, phase, points) } }
                 // Native widgets (a web view, a map): their real views sit above the canvas, empty space stays the canvas's.
                 .overlay { NativeOverlay(layer: plugins.native) }
                 // The text fields are real text views: suggestions, cursor drag, selection and the edit menu are the system's.
@@ -124,6 +124,10 @@ struct ContentView: View {
                     fields.onBlur = { if app.blurField(id: $0) { frame += 1 }; sync() }
                     fields.onEdit = input.onEdit
                     fields.onReturn = input.onReturn
+                    // a picture pasted into the message box is attached, as one from the picker
+                    let photos = rustCanvasPlugins.compactMap { $0 as? PhotosPlugin }.first
+                    fields.takesImages = { $0.hasPrefix("composer:") }
+                    fields.onPasteImages = { _, images in photos?.attach(images) }
                     app.setDensity(pixelsPerPoint: Float(displayScale))
                     resize(geo.size, outer.safeAreaInsets)
                     sync()
@@ -143,13 +147,13 @@ struct ContentView: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                     let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-                    keyboardHeight = max(0, geo.size.height - end.minY)
+                    keyboardFrame = end
                 }
                 .onOpenURL { plugins.deepLink($0) }
                 .onChange(of: displayScale) { app.setDensity(pixelsPerPoint: Float(displayScale)) }
                 .onChange(of: geo.size) { resize(geo.size, outer.safeAreaInsets) }
                 .onChange(of: insets) { resize(geo.size, outer.safeAreaInsets) }
-                .onChange(of: keyboardHeight) { resize(geo.size, outer.safeAreaInsets) }
+                .onChange(of: keyboardFrame) { resize(geo.size, outer.safeAreaInsets) }
             }
             .ignoresSafeArea()
         }
@@ -232,12 +236,14 @@ struct ContentView: View {
         // The insets go to Rust WITHOUT the keyboard (`Ui::bar_inset` keeps a tab bar behind it); the keyboard goes in
         // separately. SwiftUI's safe-area insets already include the keyboard, so with it up the bottom comes from the window.
         var i = safe
-        if keyboardHeight > 0 {
-            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }.first { $0.isKeyWindow }
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }.first { $0.isKeyWindow }
+        let keyboard = keyboardOverlap(window)
+        if keyboard > 0 {
             i.bottom = window?.safeAreaInsets.bottom ?? 0
         }
-        app.setKeyboardHeight(height: Float(keyboardHeight))
+        setWindowLead(points: Float(windowLead(window)))
+        app.setKeyboardHeight(height: Float(keyboard))
         app.resize(
             width: Float(size.width), height: Float(size.height),
             insets: Insets(top: Float(i.top), left: Float(i.leading), bottom: Float(i.bottom), right: Float(i.trailing))
@@ -245,8 +251,30 @@ struct ContentView: View {
         frame += 1
     }
 
-    private func send(_ id: UInt32, _ phase: PointerPhase, _ p: CGPoint) {
-        if app.touch(id: id, phase: phase, x: Float(p.x), y: Float(p.y)) { frame += 1 }
+    /// How much of the window the keyboard covers from below. A window need not fill the screen, and a floating keyboard
+    /// that does not reach its bottom edge covers no column of it.
+    private func keyboardOverlap(_ window: UIWindow?) -> CGFloat {
+        guard let window, !keyboardFrame.isEmpty else { return 0 }
+        let end = window.convert(keyboardFrame, from: window.screen.coordinateSpace)
+        return end.maxY < window.bounds.maxY - 1 ? 0 : max(0, window.bounds.maxY - end.minY)
+    }
+
+    /// The width the window's own buttons take at the leading end of its top edge (iPadOS 26 windows).
+    private func windowLead(_ window: UIWindow?) -> CGFloat {
+        guard #available(iOS 26.0, *), let window, UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
+        let plain = window.layoutGuide(for: .safeArea())
+        let adapted = window.layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
+        window.layoutIfNeeded()
+        // full screen rounds the corner by a few points; only a window's buttons take real room
+        let lead = adapted.layoutFrame.minX - plain.layoutFrame.minX
+        return lead > 24 ? lead : 0
+    }
+
+    /// The samples of one finger's event, oldest first.
+    private func send(_ id: UInt32, _ phase: PointerPhase, _ points: [CGPoint]) {
+        var changed = false
+        for p in points where app.touch(id: id, phase: phase, x: Float(p.x), y: Float(p.y)) { changed = true }
+        if changed { frame += 1 }
         sync()
     }
 
@@ -495,7 +523,7 @@ final class TouchHandle {
 /// the fingers mean (tap, scroll, drag, long press, pinch).
 struct TouchSurface: UIViewRepresentable {
     let handle: TouchHandle
-    var onTouch: (UInt32, PointerPhase, CGPoint) -> Void
+    var onTouch: (UInt32, PointerPhase, [CGPoint]) -> Void
 
     func makeUIView(context: Context) -> TouchView {
         let v = TouchView()
@@ -506,7 +534,7 @@ struct TouchSurface: UIViewRepresentable {
 }
 
 final class TouchView: UIView {
-    var onTouch: (UInt32, PointerPhase, CGPoint) -> Void = { _, _, _ in }
+    var onTouch: (UInt32, PointerPhase, [CGPoint]) -> Void = { _, _, _ in }
     private var ids: [ObjectIdentifier: UInt32] = [:]
     private var nextId: UInt32 = 0
 
@@ -520,7 +548,7 @@ final class TouchView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
             ids[ObjectIdentifier(t)] = nextId
-            onTouch(nextId, .down, t.location(in: self))
+            onTouch(nextId, .down, [t.location(in: self)])
             nextId &+= 1
         }
     }
@@ -529,19 +557,20 @@ final class TouchView: UIView {
         for t in touches {
             guard let id = ids[ObjectIdentifier(t)] else { continue }
             // Every sample the panel took since the last event (up to 240 Hz), so a fast stroke stays a curve.
-            for c in event?.coalescedTouches(for: t) ?? [t] { onTouch(id, .move, c.location(in: self)) }
+            // Together: the host asks Rust for its status once for them, which builds a frame.
+            onTouch(id, .move, (event?.coalescedTouches(for: t) ?? [t]).map { $0.location(in: self) })
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
-            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .up, t.location(in: self)) }
+            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .up, [t.location(in: self)]) }
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
-            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .cancel, .zero) }
+            if let id = ids.removeValue(forKey: ObjectIdentifier(t)) { onTouch(id, .cancel, [.zero]) }
         }
     }
 }

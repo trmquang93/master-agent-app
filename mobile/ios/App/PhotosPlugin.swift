@@ -3,7 +3,7 @@ import RustCanvasPluginKit
 import UIKit
 
 /// Swift half of the app's `photos` plugin (src/photos.rs): the system picker, which needs no permission; each
-/// picture goes to Rust as a small JPEG in base64.
+/// picture, picked or pasted, goes to Rust as a small JPEG in base64.
 final class PhotosPlugin: NSObject, RustCanvasPlugin, PHPickerViewControllerDelegate {
     let ns = "photos"
     let api: UInt32 = 1
@@ -39,6 +39,14 @@ final class PhotosPlugin: NSObject, RustCanvasPlugin, PHPickerViewControllerDele
         }
         group.notify(queue: .main) { [weak self] in
             self?.ctx?.emit("picked", ["images": images.compactMap { $0 }])
+        }
+    }
+
+    /// Pictures pasted into the message box: the same JPEGs, the same event as the picker's.
+    func attach(_ pasted: [UIImage]) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let images = pasted.compactMap { PhotosPlugin.jpeg($0)?.base64EncodedString() }
+            DispatchQueue.main.async { self?.ctx?.emit("picked", ["images": images]) }
         }
     }
 

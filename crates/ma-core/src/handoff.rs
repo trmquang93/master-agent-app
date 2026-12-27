@@ -28,6 +28,8 @@ pub struct S1Snap {
     pub last: Option<(String, u64)>,
     #[serde(default)]
     pub work: Work,
+    #[serde(default)]
+    pub cloud: bool,
 }
 
 impl S1Snap {
@@ -42,6 +44,7 @@ impl S1Snap {
             ended: s.ended,
             last: s.last.as_ref().map(|(e, t)| (e.clone(), t.elapsed().as_millis() as u64)),
             work: s.work.clone(),
+            cloud: s.cloud,
         }
     }
 
@@ -56,6 +59,7 @@ impl S1Snap {
             ended: self.ended,
             last: self.last.map(|(e, ms)| (e, ago(ms))),
             work: self.work,
+            cloud: self.cloud,
         }
     }
 }

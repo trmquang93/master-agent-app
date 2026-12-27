@@ -74,6 +74,16 @@ fn pair_read_answer_and_send_over_a_real_hub() {
     app.tap("consent:false");
     assert!(matches!(app.rt.app.nav.top(), Screen::Home), "{}", app.see());
 
+    // the ring of the master on screen: its Mac's read of the account's limits
+    let shop = key(&app, "publish-build");
+    app.act(Action::OpenMaster(shop.mac.clone(), shop.master.clone()));
+    app.until("the ring has the session's percent", |a| a.see().contains("Usage: 86% of the current session used"));
+    app.tap(&format!("usage:{}/{}", shop.mac, shop.master));
+    let seen = app.see();
+    assert!(seen.contains("alex@example.com") && seen.contains("Weekly limits") && seen.contains("14% used"), "{seen}");
+    app.tap("close");
+    app.tap("back");
+
     // a question, answered: the worker goes on
     let publish = key(&app, "publish-build");
     app.chat(&publish);

@@ -1,52 +1,61 @@
 # The native halves linked into the app besides the built-ins (haptics, clipboard, a11y, open_url, share, lifecycle).
-# build-ios.sh turns this into ios/App/RustCanvasPlugins.swift.
+# build-ios.sh turns this into ios/App/RustCanvasPlugins.swift, build-android.sh into android/.../RustCanvasPlugins.kt.
 
 [[plugin]]
 ns = "qr"
 swift_import = "RustCanvasQr"
 swift_class = "QrPlugin"
+kotlin_class = "io.github.trmquang93.qr.QrPlugin"
 
 [[plugin]]
 ns = "secure"
 swift_import = "RustCanvasSecure"
 swift_class = "SecurePlugin"
+kotlin_class = "io.github.trmquang93.secure.SecurePlugin"
 
 [[plugin]]
 ns = "biometric"
 swift_import = "RustCanvasBiometric"
 swift_class = "BiometricPlugin"
+kotlin_class = "io.github.trmquang93.biometric.BiometricPlugin"
 
 [[plugin]]
 ns = "push"
 swift_import = "RustCanvasPush"
 swift_class = "PushPlugin"
+kotlin_class = "io.github.trmquang93.push.PushPlugin"
 
 # the app's own: the system photo picker (ios/App/PhotosPlugin.swift), no module to import
 [[plugin]]
 ns = "photos"
 swift_import = "Foundation"
 swift_class = "PhotosPlugin"
+kotlin_class = "com.quangtran.masteragent.PhotosPlugin"
 
 # the app's own: removes delivered notifications (ios/App/NotesPlugin.swift)
 [[plugin]]
 ns = "notes"
 swift_import = "Foundation"
 swift_class = "NotesPlugin"
+kotlin_class = "com.quangtran.masteragent.NotesPlugin"
 
 # the app's own: the secure field for a password or code the Mac asks for (ios/App/SecretPlugin.swift)
 [[plugin]]
 ns = "secretinput"
 swift_import = "Foundation"
 swift_class = "SecretPlugin"
+kotlin_class = "com.quangtran.masteragent.SecretPlugin"
 
 # the app's own: the remote access subscription and network changes (ios/App/RemotePlugin.swift)
 [[plugin]]
 ns = "remote"
 swift_import = "Foundation"
 swift_class = "RemotePlugin"
+kotlin_class = "com.quangtran.masteragent.RemotePlugin"
 
 # the app's own: the Mac's password in the Keychain behind Face ID (ios/App/UnlockPlugin.swift)
 [[plugin]]
 ns = "unlock"
 swift_import = "Foundation"
 swift_class = "UnlockPlugin"
+kotlin_class = "com.quangtran.masteragent.UnlockPlugin"

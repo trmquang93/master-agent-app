@@ -1526,6 +1526,10 @@ impl Inner {
         if name.is_empty() || py_strip(prompt).is_empty() || self.echo(&name, prompt) {
             return;
         }
+        // a cloud pane's viewer knows who wrote it (claude's own payload has no such field)
+        if payload["typed"] == true {
+            return self.push("USER_MSG", &[name, host_of(payload), local_stamp(), excerpt(prompt, self.cfg.text_chars)]);
+        }
         // no transcript, no telling who made it: it is never called the user's
         let Some(transcript) = payload["transcript_path"].as_str().map(PathBuf::from) else { return };
         let offset = std::fs::metadata(&transcript).map_or(0, |m| m.len());

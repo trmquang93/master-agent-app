@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch">#0B0D12</color>
+    <style name="App" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/launch</item>
+    </style>
+    <style name="Sheet" parent="android:Theme.DeviceDefault.DayNight" />
+</resources>

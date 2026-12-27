@@ -158,6 +158,52 @@ fn a_pr_command_that_is_about_another_pr_or_prints_nothing_changes_nothing() {
     assert!(!std::fs::read_to_string(t.e.notes_dir().join("workers/pr1/meta.json")).unwrap().contains("prs_opened"));
 }
 
+// Seen with worker "report-lost": it wrote a `git diff` of the tests to a file, the diff held `bash("gh pr create …", "…/o/r/pull/21")`,
+// and the fixture URL was recorded as the worker's own PR.
+#[test]
+fn a_fixture_url_in_a_diff_or_in_test_output_is_not_a_pr_the_worker_opened() {
+    let t = T::new("github.com");
+    let before = std::fs::read_to_string(t.focus_path()).unwrap();
+    let fixture = "https://github.com/o/r/pull/21";
+    let diff = format!("diff --git a/t.rs b/t.rs\n+    let out = \"{fixture}\\n\";\n+    t.bash(\"gh pr create --fill\", out);\n+{fixture}\n");
+    let hook = |tool: &str, input: Value, response: Value| {
+        let p = json!({"session_id": t.sid, "cwd": t.f.repo, "hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": input, "tool_response": response});
+        t.e.workers.on_hook(&t.e.wctx("pr1"), "PostToolUse", &p);
+    };
+    // the incident: a Write echoes what it was given, which is neither a command nor an output
+    hook("Write", json!({"file_path": "/w/base.diff", "content": diff}), json!({"type": "create", "filePath": "/w/base.diff", "content": diff}));
+    hook("Edit", json!({"file_path": "/w/t.rs", "new_string": "\ngh pr create --fill\n"}), json!({"filePath": "/w/t.rs", "newString": format!("{fixture}\n")}));
+    // a REPL script that edits a test and prints the diff
+    let code = "await edit(f, a, 't.bash(\"gh pr create --fill\", out)'); (await $`git diff`.text())";
+    hook("REPL", json!({"code": code}), json!({"code": code, "result": diff, "stdout": "", "stderr": ""}));
+    // a Bash command that writes a test and shows it: the diff, a failing test, a grep
+    let heredoc = "cat >> t.rs <<'EOF'\ngh pr create --fill\nEOF\ngit diff; cargo test";
+    for out in [diff.clone(), format!("  left: Some(\"{fixture}\")\n right: None\n"), format!("tests/t.rs:3:    {fixture}\n")] {
+        t.bash(heredoc, &out);
+    }
+    // a create that failed, followed by the diff
+    t.bash("gh pr create --fill; git diff", &format!("error: not logged in\n{diff}"));
+    // the files a command changed come with its response; they are not what it printed
+    hook("Bash", json!({"command": "gh pr create --fill"}), json!({"stdout": "", "stderr": "", "bashEditDiff": {"files": [{"hunks": [{"lines": [fixture]}]}]}}));
+    assert_eq!(std::fs::read_to_string(t.focus_path()).unwrap(), before);
+    assert!(!std::fs::read_to_string(t.e.notes_dir().join("workers/pr1/meta.json")).unwrap().contains("prs_opened"));
+
+    // the real one is still seen, among the same noise
+    t.bash("cd ../wt-n && gh pr create --fill; git diff", &format!("https://github.com/o/r/pull/22\n{diff}"));
+    assert_eq!(t.worker()["prs"], json!([22]));
+}
+
+// Seen with worker "pr-false-detect": old merges of the repo were told as its own.
+#[test]
+fn old_merges_in_a_search_or_a_git_log_are_not_the_workers() {
+    let t = T::new("github.com");
+    let before = std::fs::read_to_string(t.focus_path()).unwrap();
+    let log = "47b4689c Approve only what it can show whole (#64)\n4c267b21 Merge pull request #58 from o/hub\n    https://github.com/o/r/pull/61\n#64 MERGED https://github.com/o/r/pull/64\n";
+    t.bash("git log --oneline; rg -n 'pull/|gh pr create' .", log);
+    t.bash("gh pr merge --merge; git log --oneline", "Merge pull request #58 from o/hub\n");
+    assert_eq!(std::fs::read_to_string(t.focus_path()).unwrap(), before);
+}
+
 #[test]
 fn a_worker_that_no_focus_holds_changes_no_focus_but_its_result_still_names_the_pr() {
     let t = T::new("github.com");

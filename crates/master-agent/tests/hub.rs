@@ -596,6 +596,43 @@ fn a_phone_sees_the_model_of_a_pane_and_changes_it_for_that_session() {
 }
 
 #[test]
+fn a_phone_reads_the_usage_of_the_account_each_window_runs_under() {
+    let w = World::new("usage");
+    let _hub = w.hub();
+    let path = format!("{}:{}", w.dir.display(), std::env::var("PATH").unwrap());
+    let calls = w.dir.join("usage.log").display().to_string();
+    let sub = w.folder("home/.claude-sub").display().to_string();
+    let _alpha = w.window("alpha", None, &[("PATH", &path), ("FAKE_USAGE_LOG", &calls)]);
+    let _beta = w.window("beta", None, &[("PATH", &path), ("FAKE_USAGE_LOG", &calls), ("CLAUDE_CONFIG_DIR", &sub)]);
+    w.wait_masters(2);
+    let mut a = pair(&w.pairing_url("view"));
+    let ask = |a: &mut Phone, name: &str, more: Value| {
+        let (id, pane) = a.wait_pane(name, "an idle master", |p| p["ui"] == "idle" && p["chat"] == true);
+        let mut v = json!({"op": "usage", "master": id, "pane": pane["pane"]});
+        if let Value::Object(more) = more {
+            v.as_object_mut().unwrap().extend(more);
+        }
+        a.request(v)
+    };
+    // reading: a view-only device may
+    let first = ask(&mut a, "alpha", json!({}));
+    assert_eq!(first["usage"]["account"], json!({"email": "default@example.com", "plan": "pro", "org": null, "folder": ""}), "{first}");
+    assert_eq!(first["usage"]["limits"][0]["percent"], 86, "{first}");
+    let other = ask(&mut a, "beta", json!({}));
+    assert_eq!((&other["usage"]["account"]["email"], &other["usage"]["account"]["folder"], &other["usage"]["limits"][0]["percent"]), (&json!("claude-sub@example.com"), &json!("~/.claude-sub"), &json!(42)), "{other}");
+    // told again from what was read, a while: claude is not started for every look
+    assert_eq!(ask(&mut a, "alpha", json!({}))["ok"], true);
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
+    std::thread::sleep(Duration::from_millis(5200));
+    let again = ask(&mut a, "alpha", json!({"refresh": true}));
+    assert!(again["ok"] == true && again["age_ms"].as_u64().unwrap() < 5000, "{again}");
+    let log = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(log.lines().count(), 3, "{log}");
+    // no hooks, no MCP server, nothing saved
+    assert!(log.lines().all(|l| l.contains("--no-session-persistence") && l.contains("--strict-mcp-config") && l.contains("disableAllHooks")), "{log}");
+}
+
+#[test]
 fn the_mac_enforces_view_only_refuses_a_changed_question_and_revokes() {
     let w = World::new("rules");
     let mut hub = w.hub();

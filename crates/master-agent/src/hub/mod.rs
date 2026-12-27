@@ -15,6 +15,7 @@ mod status;
 mod store;
 mod summary;
 mod unlock;
+mod usage;
 mod wire;
 
 use anyhow::{bail, Context, Result};

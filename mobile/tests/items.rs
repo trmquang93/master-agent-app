@@ -48,13 +48,16 @@ fn with(name: &str, w: f32, h: f32, masters: Vec<Value>) -> App {
     app
 }
 
-/// The texts of the Open items column (the left one of a tablet): words, left, top, width.
+/// The list column of a tablet of this width, between the masters and the item.
+const LIST: (f32, f32) = (301.0, 621.0);
+
+/// The texts of the Open items column (the middle one of a tablet): words, left, top, width.
 fn texts(app: &mut App) -> Vec<(String, f32, f32, f32)> {
     let frame = app.rt.frame();
-    // beside the column of a tablet are a master and a chat
-    let tablet = frame.cmds.iter().any(|c| matches!(c, DrawCmd::Text { text, .. } if text == "Done"));
+    // beside the column of a tablet are the masters and the item
+    let tablet = frame.cmds.iter().any(|c| matches!(c, DrawCmd::Text { text, x, .. } if *x > LIST.1 && (text == "Send to master" || text == "Nothing open here.")));
     let mut v: Vec<_> = frame.cmds.into_iter().filter_map(|c| match c {
-        DrawCmd::Text { text, x, y, w, .. } if !tablet || x < 330.0 => Some((text, x, y, w)),
+        DrawCmd::Text { text, x, y, w, .. } if !tablet || (LIST.0..LIST.1).contains(&x) => Some((text, x, y, w)),
         _ => None,
     }).collect();
     v.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -191,7 +194,7 @@ fn namesakes_are_told_apart_by_folder() {
 fn a_long_word_stays_inside_its_row() {
     for (name, w, h) in SIZES {
         let mut app = with(&format!("long-{name}"), w, h, five());
-        let column = if w >= 900.0 { 330.0 } else { w };
+        let column = if w >= 900.0 { LIST.1 } else { w };
         let rows: Vec<_> = texts(&mut app).into_iter().filter(|t| t.0.starts_with("Thing ")).collect();
         assert_eq!(rows.len(), 5, "{name}: {rows:?}");
         for (text, x, _, tw) in rows {
@@ -214,8 +217,8 @@ fn many_masters_scroll_sideways_and_the_kept_one_comes_into_sight() {
         app.act(Action::ItemsOf(Some(("mac".into(), "e".into()))));
         launch(&mut app, w, h);
         let chip = texts(&mut app).into_iter().find(|t| t.0 == "game-levels 1").expect("no chip");
-        let column = if w >= 900.0 { 330.0 } else { w };
-        assert!(strip(&mut app).0 > 0.0 && chip.1 >= 0.0 && chip.1 + chip.3 <= column, "{name}: {chip:?}");
+        let (left, column) = if w >= 900.0 { LIST } else { (0.0, w) };
+        assert!(strip(&mut app).0 > 0.0 && chip.1 >= left && chip.1 + chip.3 <= column, "{name}: {chip:?}");
         // leaving the tab and coming back does not move it again
         let was = strip(&mut app).0;
         app.act(Action::Tab(Tab::Masters));

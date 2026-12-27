@@ -26,6 +26,8 @@ path = "src/bin/reflex.rs"
 # the screenshot command of the reflex CLI (headless PNG renderer); the app is built without it
 default = ["render"]
 render = ["rustcanvas/render"]
+# the Android build's host calls (src/native/android.rs); not for the iPhone, whose host installs the whole of `Native`
+android = []
 
 [dependencies]
 rustcanvas = { path = "vendor/rustcanvas/rustcanvas" }
