@@ -109,10 +109,38 @@ pub fn trust_options(rows: &[String]) -> bool {
 pub fn prompt_shown(rows: &[String]) -> bool {
     tail_of(rows, STATUS_LINES).iter().any(|l| l.contains(PROMPT) && !no_exit_cursor().is_match(strip_box(l)))
         && !trust_options(rows)
+        && owner_options(rows).is_empty()
+}
+
+const OWNER_TITLE: &str = "This session belongs to another account";
+
+/// claude's question before it goes on with a session another account started (2.1.358): the title, who is who, three unnumbered choices with
+/// the highlight on "Exit Claude Code", a footer. It has a `▔` rule, not the input box's `─`, so nothing else tells it from an idle screen: a
+/// "continue" typed into it would end claude.
+fn owner_options(rows: &[String]) -> Vec<DialogOption> {
+    let lines: Vec<&str> = rows.iter().map(|l| l.trim_end()).filter(|l| !l.is_empty()).collect();
+    let Some(footer) = lines.last().filter(|l| strip_box(l).to_lowercase().starts_with("enter to confirm")).map(|_| lines.len() - 1) else { return vec![] };
+    let Some(title) = lines[..footer].iter().rposition(|l| strip_box(l) == OWNER_TITLE) else { return vec![] };
+    let Some(at) = lines[title..footer].iter().position(|l| strip_box(l).trim_start_matches(['❯', '>', ' ']).ends_with("Exit Claude Code")).map(|i| i + title) else { return vec![] };
+    lines[at..footer]
+        .iter()
+        .map(|l| {
+            let l = strip_box(l);
+            let cursor = l.starts_with(['❯', '>']);
+            let text = l.trim_start_matches(['❯', '>', ' ']);
+            match numbered_option().captures(text) {
+                Some(c) => DialogOption { n: c[2].parse().ok(), text: c[3].to_string(), cursor },
+                None => DialogOption { n: None, text: text.to_string(), cursor },
+            }
+        })
+        .collect()
 }
 
 /// The title line of a dialog that is on screen, else "".
 pub fn dialog_title(rows: &[String]) -> String {
+    if !owner_options(rows).is_empty() {
+        return OWNER_TITLE.to_string();
+    }
     asks_under(rows, dialog_titles())
 }
 
@@ -138,6 +166,12 @@ fn numbered_option() -> &'static Regex {
 /// its choices, or the two unnumbered trust choices. A long choice that wraps onto indented lines is one choice. Empty (never a guess) when the
 /// screen is not one of those, the list is not 1..n, or the highlight is not on exactly one choice: the page then offers plain keys.
 pub fn dialog_options(rows: &[String], ui: Ui) -> Vec<DialogOption> {
+    if ui == Ui::Dialog {
+        let owner = owner_options(rows);
+        if !owner.is_empty() {
+            return owner;
+        }
+    }
     let lines = live_indented(rows);
     let title = match ui {
         Ui::Permission => permission_titles(),
@@ -284,7 +318,8 @@ pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
     }).map(|l| l.trim_end().to_string()).collect();
     // The dialog starts below the rule that opens its box. A question with no title line may have rules of its own: then it is the whole screen.
     let at = (!title.is_empty()).then(|| rows.iter().rposition(|l| strip_box(l) == title)).flatten();
-    let top = at.and_then(|at| rows[..at].iter().rposition(|l| is_rule(l))).map_or(0, |r| r + 1);
+    // (the other-account question's box opens with a `▔` rule)
+    let top = at.and_then(|at| rows[..at].iter().rposition(|l| is_rule(l) || (title == OWNER_TITLE && l.starts_with("▔▔▔▔▔▔▔▔")))).map_or(0, |r| r + 1);
     let cut = lines[top..].iter().any(|l| cut_mark().is_match(strip_box(l)));
     let opened = match title.is_empty() {
         false => top > 0 && !options.is_empty(),

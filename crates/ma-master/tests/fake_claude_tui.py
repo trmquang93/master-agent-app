@@ -37,6 +37,8 @@ import time
 import tty
 import uuid
 
+os.environ.pop("CLAUDE_CODE_EXECPATH", None)  # the hooks must never ask the real claude the tests may run under who it is
+
 fd = sys.stdin.fileno()
 tty.setraw(fd)
 MODE = os.environ.get("FAKE_MODE", "idle")

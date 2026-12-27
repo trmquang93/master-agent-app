@@ -1,4 +1,5 @@
 //! The window: master pane left, workers right, status bar, prefix keys, mouse, copy mode, overlays.
+use crate::account;
 use crate::caps::Caps;
 use crate::menu;
 use crate::copymode::{self, Copy};
@@ -153,6 +154,8 @@ enum Mode {
     Remote(remote::View),
     /// `prefix b`: notifications on this Mac: on / off, send a test
     Notify,
+    /// `prefix a`: open the master again with another saved command (another account)
+    Account(account::View),
 }
 
 /// What a restart's layout still has to put back, by pane name (the ids are new).
@@ -658,6 +661,12 @@ impl App {
                 self.close_popup();
             }
             Mode::RestartWait(_) => self.cancel_restart_wait(),
+            Mode::Account(ref v) => {
+                if matches!(v.step, account::Step::Wait(_)) {
+                    self.set_drain(false);
+                }
+                self.mode = Mode::Normal;
+            }
             // as Esc on the panel does: a code nobody is looking at is not left on offer
             Mode::Remote(_) => {
                 if let Some(h) = &self.hub {
@@ -1095,6 +1104,77 @@ impl App {
         }
     }
 
+    /// Ask who every saved command is signed in to (off the window's thread).
+    fn open_accounts(&mut self) {
+        let mut v = account::View::new();
+        v.rx = Some(self.ask_account(serde_json::json!({"action": "list"})));
+        self.info_at = Instant::now() - Duration::from_secs(10);
+        self.mode = Mode::Account(v);
+    }
+
+    fn ask_account(&self, args: serde_json::Value) -> Receiver<Result<serde_json::Value, String>> {
+        let (tx, rx) = unbounded();
+        let m = self.m.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(m.account_action(&args));
+        });
+        rx
+    }
+
+    fn account_act(&mut self, act: account::Act) {
+        match act {
+            account::Act::Nothing => {}
+            account::Act::Close => self.mode = Mode::Normal,
+            account::Act::Wait => self.set_drain(true),
+            account::Act::Unwait => {
+                self.set_drain(false);
+                self.mode = Mode::Normal;
+            }
+            account::Act::Switch(name) => {
+                self.set_drain(false);
+                let rx = self.ask_account(account::switch_args(&name));
+                if let Mode::Account(v) = &mut self.mode {
+                    v.rx = Some(rx);
+                }
+            }
+        }
+    }
+
+    /// The account box's answers, and its wait for the busy panes. True: the screen changed.
+    fn tick_accounts(&mut self) -> bool {
+        let idle = self.busy_names().is_empty();
+        let cap = std::env::var("MASTER_AGENT_RESTART_WAIT_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(600.0);
+        let Mode::Account(v) = &mut self.mode else { return false };
+        if let account::Step::Wait(since) = v.step {
+            if since.elapsed().as_secs_f64() >= cap {
+                self.mode = Mode::Normal;
+                self.set_drain(false);
+                self.banner("gave up waiting for the busy panes: a asks again");
+                return true;
+            }
+            if idle {
+                let act = v.idle();
+                self.account_act(act);
+                return true;
+            }
+            return false;
+        }
+        let Some(r) = v.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
+        v.rx = None;
+        match (&v.step, r) {
+            (account::Step::Switching, Ok(ok)) => {
+                self.mode = Mode::Normal;
+                self.banner(format!("the master opens with {}: nothing of the old account is resumed", ok["name"].as_str().unwrap_or("")));
+            }
+            (account::Step::Switching, Err(e)) => {
+                v.step = account::Step::Choose;
+                v.note = e;
+            }
+            (_, r) => v.listed(r),
+        }
+        true
+    }
+
     fn refresh_info(&mut self) {
         if self.info_at.elapsed() < Duration::from_millis(150) && !self.info.is_empty() {
             return;
@@ -1205,7 +1285,7 @@ impl App {
         let rect = |r: Rect| serde_json::json!({"x": r.x, "y": r.y, "w": r.width, "h": r.height});
         *self.info_json.lock().unwrap() = serde_json::json!({
             "cols": area.width, "rows": area.height, "focus": self.focus, "zoom": self.lopts.zoom, "column": self.lopts.column,
-            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended", Mode::Remote(_) => "remote", Mode::Notify => "notify" },
+            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended", Mode::Remote(_) => "remote", Mode::Notify => "notify", Mode::Account(_) => "account" },
             "panes": self.layout.panes.iter().map(|p| serde_json::json!({"pane": p.id, "header": rect(p.header), "content": rect(p.content), "button": self.button_rect(p.header).map_or(serde_json::Value::Null, rect)})).collect::<Vec<_>>(),
             "master_at": self.lopts.master_at.name(), "divider": self.layout.divider.map_or(serde_json::Value::Null, rect),
             "arrange": arrange_name(self.lopts.arrange), "grid": [self.layout.grid.0, self.layout.grid.1], "more": self.layout.more,
@@ -1448,6 +1528,10 @@ impl App {
             Mode::Notify => {
                 let l = notify_lines(self.notifier.as_ref().map(|n| n.why_off()), *self.m.terminal.lock().unwrap());
                 Some(render::popup(buf, body, "notifications", &l.iter().map(String::as_str).collect::<Vec<_>>()))
+            }
+            Mode::Account(v) => {
+                let l = v.lines(&self.busy_names());
+                Some(render::popup(buf, body, "account", &l.iter().map(String::as_str).collect::<Vec<_>>()))
             }
             Mode::Quit => {
                 let n = self.workers().len();
@@ -2194,6 +2278,13 @@ impl App {
                 self.on_notify_key(k);
                 return;
             }
+            Mode::Account(_) => {
+                let busy = !self.busy_names().is_empty();
+                let Mode::Account(v) = &mut self.mode else { return };
+                let act = v.key(k.code, busy);
+                self.account_act(act);
+                return;
+            }
             Mode::Quit => {
                 if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                     self.quit = true;
@@ -2392,6 +2483,7 @@ impl App {
             KeyCode::Char('u') => self.mode = Mode::Update,
             KeyCode::Char('m') => self.open_remote(),
             KeyCode::Char('b') => self.mode = Mode::Notify,
+            KeyCode::Char('a') => self.open_accounts(),
             KeyCode::Char('r') => {
                 let dead = self.info.get(&self.focus).map_or(false, |i| i.dead);
                 if dead && self.focus == self.master {
@@ -3111,7 +3203,7 @@ const HELP: &[&str] = &[
     "  r           restart an ended master pane   q  quit: ends the master and every worker (asks first)",
     "  R           restart the app, asks first. y: new binary here, panes keep running; e: all resume",
     "  u           update: what is installed, check now, restart to apply, auto-update on / off",
-    "  m           phone or browser: the pairing code, the paired devices",
+    "  m           phone or browser: the pairing code, the paired devices     a  account",
     "  d           detach (attach mode): panes keep running     ?  this help",
     "",
     "mouse: click focuses · wheel scrolls (or goes to claude) · drag selects and copies",
@@ -3408,6 +3500,7 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
             }
             app.apply_restore();
             app.tick_restart_wait();
+            dirty |= app.tick_accounts();
             dirty |= app.tick_dots(started.elapsed());
             // headers and the status bar show state and age: keep them fresh (faster while a pane is not settled)
             let settled = app.info.values().all(|i| i.ui == "idle" || i.ui == "no claude" || i.dead);

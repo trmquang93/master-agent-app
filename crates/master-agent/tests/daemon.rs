@@ -1155,15 +1155,21 @@ fn saved_names(v: &Value) -> Vec<String> {
 /// A window with no \`-- <cmd>\`: the home screen. Its commands run through a stand-in shell that records them and then runs them (the claude
 /// behind the window's shim is the fake one), sessions and transcripts are the world's own (they outlive a SIGKILL), the state goes to saved/.
 fn attach_home(w: &World) -> Win {
+    attach_home_env(w, &[])
+}
+
+fn attach_home_env(w: &World, extra: &[(&str, &str)]) -> Win {
     std::fs::create_dir_all(w.dir.join("cfg")).unwrap();
     if !w.dir.join(".git").exists() {
         assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&w.dir).status().unwrap().success()); // the notes live in the project's repository
     }
-    std::fs::write(w.dir.join("myshell"), format!("#!/bin/sh\necho \"$* | $PWD\" >> {d}/runs.txt\n[ \"$1\" = -ic ] && exec sh -c \"$2\"\n", d = w.dir.display())).unwrap();
+    // (the question "who are you signed in to" is not a run of a command)
+    std::fs::write(w.dir.join("myshell"), format!("#!/bin/sh\ncase \"$2\" in *\"auth status\") ;; *) echo \"$* | $PWD\" >> {d}/runs.txt ;; esac\n[ \"$1\" = -ic ] && exec sh -c \"$2\"\n", d = w.dir.display())).unwrap();
     let mut env = restore_env(w);
     env.push(("PATH".into(), format!("{}:{}", w.dir.display(), std::env::var("PATH").unwrap())));
     env.push(("MASTER_AGENT_STATE_DIR".into(), saved_dir(w).display().to_string()));
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    env.extend_from_slice(extra);
     w.attach_env(200, 50, None, &env)
 }
 
@@ -1757,4 +1763,302 @@ fn notifications_go_through_the_attached_windows_terminal_and_through_osascript_
     assert_eq!(kitty.exited(20), Some(0));
     assert_eq!(say("five"), "NOTIFIED\tinfo\tmac: sent via osascript");
     assert_eq!(osascripts(), 2);
+}
+
+// ---- another account: nothing is resumed, one ACCOUNT message, new workers --------------------------------------------------------------------
+
+/// Sign the fake claude of the config folder `acct-<folder>` in as `who` (none: signed out).
+fn sign_in(w: &World, folder: &str, who: &str) {
+    let d = w.dir.join(format!("acct-{folder}"));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("fake-account.json"), json!({"loggedIn": true, "orgId": format!("org-{who}"), "email": format!("{who}@example.com"), "subscriptionType": "max"}).to_string()).unwrap();
+}
+
+/// A home-screen window with three saved commands: `a` (preselected) and `b` signed in to two accounts, `c` to none.
+fn accounts_window(w: &World) -> Win {
+    let line = |n: &str| format!("[[command]]\nname = \"{n}\"\nline = \"CLAUDE_CONFIG_DIR={}/acct-{n} claude\"\n", w.dir.display());
+    if !w.dir.join("commands.toml").exists() {
+        std::fs::write(w.dir.join("commands.toml"), line("a") + &line("b") + &line("c")).unwrap();
+    }
+    std::fs::create_dir_all(w.dir.join("acct-c")).unwrap();
+    std::fs::write(w.dir.join("acct-c/fake-account.json"), r#"{"loggedIn": false}"#).unwrap();
+    attach_home_env(w, &[("FAKE_HOOK_OUT", w.dir.join("hook.out").to_str().unwrap())])
+}
+
+fn account(c: &mut Ctl, args: Value) -> Value {
+    c.call(json!({"op": "account", "args": args}))
+}
+
+/// `a` started from the home screen, a focus, and the workers `(name, seconds a turn takes)`; returns the master's session id.
+fn start_on_a(w: &World, win: &mut Win, workers: &[(&str, u64)]) -> (Ctl, String) {
+    win.wait_for(HOME_TEXT);
+    win.wait_for("▸ a");
+    win.send(b"\r");
+    win.wait_for("Claude Code");
+    let mut c = w.ctl();
+    let mut sid = String::new();
+    c.until("the master's session id", |c| {
+        sid = c.state(1)["session_id"].as_str().unwrap_or("").to_string();
+        !sid.is_empty()
+    });
+    c.until("the window knows the master's account", |c| {
+        account(c, json!({"action": "list"}))["rows"][0]["state"] == "current"
+    });
+    tool(&mut c, "master_start", json!({"title": "account test"}));
+    for (n, work) in workers {
+        let cwd = w.dir.join(n);
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(w.dir.join(format!("cfg/{n}.json")), json!({"mode": "idle", "work_s": work}).to_string()).unwrap();
+        tool(&mut c, "worker_start", json!({"name": n, "cwd": cwd, "brief": format!("hello {n}"), "claim": [format!("src/{n}")]}));
+    }
+    c.until("the workers have their briefs", |c| {
+        workers.iter().all(|(n, work)| pane_named(c, n).is_some_and(|p| p["ui"] == if *work > 60 { "busy" } else { "idle" }))
+    });
+    (c, sid)
+}
+
+/// The messages the master got that open with an ACCOUNT line.
+fn account_messages(w: &World) -> Vec<String> {
+    logged(w).into_iter().map(|t| t.1).filter(|t| t.lines().any(|l| l.split_whitespace().next() == Some("ACCOUNT"))).collect()
+}
+
+/// The reference file an ACCOUNT_WORKER / ACCOUNT_MASTER line of `msg` names, checked: private, and nothing in it names an account.
+fn reference(msg: &str, starts: &str) -> String {
+    let line = msg.lines().find(|l| l.starts_with(starts)).unwrap_or_else(|| panic!("no {starts} line in:\n{msg}"));
+    let path = line.split_whitespace().find_map(|f| f.strip_prefix("ref=")).unwrap_or_else(|| panic!("{line}"));
+    assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600, "{path}");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(!text.contains("@example.com") && !text.contains("org-"), "{text}");
+    text
+}
+
+/// Pass: the account box's switch. A command that is not signed in changes nothing. A switch opens the master with the other command (no
+/// --resume), closes the old workers, frees their claims, and the master gets one ACCOUNT message with a reference file per worker; a resume of
+/// an old worker is refused with that file.
+#[test]
+fn switching_the_account_replaces_the_workers_and_says_it_once() {
+    let w = World::new("acctswitch");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+    let (mut c, _) = start_on_a(&w, &mut win, &[("ana", 1), ("cy", 300)]);
+    let list = account(&mut c, json!({"action": "list"}));
+    let states: Vec<&str> = list["rows"].as_array().unwrap().iter().map(|r| r["state"].as_str().unwrap()).collect();
+    assert_eq!(states, ["current", "other", "signed_out"], "{list}");
+
+    let starts = started_argvs(&w).len();
+    let refused = account(&mut c, json!({"action": "switch", "name": "c"}));
+    assert!(refused["ok"] == false && refused.to_string().contains("not logged in"), "{refused}");
+    let same = account(&mut c, json!({"action": "switch", "name": "a"}));
+    assert_eq!(same["ok"], false, "{same}");
+    assert!(pane_named(&mut c, "ana").is_some() && pane_named(&mut c, "cy").is_some() && started_argvs(&w).len() == starts, "nothing changed");
+
+    let r = account(&mut c, json!({"action": "switch", "name": "b"}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.until("the old workers are closed", |c| pane_named(c, "ana").is_none() && pane_named(c, "cy").is_none());
+    c.until("the new master started", |_| started_argvs(&w).len() == starts + 1);
+    let argv = started_argvs(&w).pop().unwrap();
+    assert!(!argv.iter().any(|a| a == "--resume"), "{argv:?}");
+    let runs = std::fs::read_to_string(w.dir.join("runs.txt")).unwrap();
+    assert!(runs.lines().last().unwrap().contains("acct-b claude |"), "{runs}");
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    std::thread::sleep(Duration::from_millis(3000));
+    let got = account_messages(&w);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let msg = &got[0];
+    assert!(msg.contains("ACCOUNT\tto=b") && msg.contains("do ACCOUNT:"), "{msg}");
+    assert!(msg.contains("ACCOUNT_WORKER\tana\tdone\t") && msg.contains("ACCOUNT_WORKER\tcy\tcut\t"), "{msg}");
+    let ana = reference(msg, "ACCOUNT_WORKER\tana");
+    assert!(ana.contains("hello ana") && ana.contains("state: done") && ana.contains("claim: src/ana"), "{ana}");
+    assert!(reference(msg, "ACCOUNT_WORKER\tcy").contains("state: cut"));
+    reference(msg, "ACCOUNT_MASTER");
+
+    // the focus is free for the new master, and the closed workers hold nothing in it
+    let focus = msg.split_whitespace().find_map(|f| f.strip_prefix("focus=")).unwrap();
+    tool(&mut c, "master_start", json!({"attach": focus}));
+    let status = tool(&mut c, "master_status", json!({}));
+    assert!(!status.contains("src/ana") && !status.contains("src/cy"), "{status}");
+    let resumed = c.call(json!({"op": "tool", "name": "worker_start", "args": {"name": "ana", "cwd": w.dir.join("ana"), "brief": "go on", "resume": true}}));
+    let text = resumed["text"].as_str().unwrap_or("");
+    assert!(resumed["is_error"] == true && text.contains("another Claude account") && text.contains("/refs/ana-"), "{resumed}");
+}
+
+/// Pass: `/login` in the running master is seen at its next prompt: the ACCOUNT message comes with that prompt and the old workers are
+/// replaced. A prompt on the same account says nothing, before and after.
+#[test]
+fn a_login_in_place_is_seen_at_the_next_prompt() {
+    let w = World::new("acctlogin");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+    let (mut c, sid) = start_on_a(&w, &mut win, &[("ana", 1)]);
+    let said = || std::fs::read_to_string(w.dir.join("hook.out")).unwrap_or_default();
+    let prompt = |c: &mut Ctl, text: &str| {
+        c.until("the master idle", |c| c.state(1)["ui"] == "idle");
+        for bytes in [text, "\r"] {
+            let r = c.call(json!({"op": "input", "pane": 1, "data": base64::engine::general_purpose::STANDARD.encode(bytes)}));
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        c.until("the prompt arrived", |_| logged(&w).iter().any(|t| t.1 == text));
+    };
+    prompt(&mut c, "first question");
+    std::thread::sleep(Duration::from_millis(2000));
+    assert!(!said().contains("ACCOUNT") && account_messages(&w).is_empty() && pane_named(&mut c, "ana").is_some(), "{}", said());
+
+    sign_in(&w, "a", "zoe");
+    prompt(&mut c, "second question");
+    c.until("the message with the prompt", |_| said().contains("ACCOUNT_WORKER\tana"));
+    c.until("ana is closed", |c| pane_named(c, "ana").is_none());
+    reference(&said(), "ACCOUNT_WORKER\tana");
+    assert!(!said().lines().any(|l| l.starts_with("ACCOUNT_MASTER")), "the master keeps its conversation: {}", said());
+    assert_eq!(c.state(1)["session_id"], json!(sid));
+    let after = said();
+    prompt(&mut c, "third question");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(said(), after, "said once");
+    assert!(account_messages(&w).is_empty(), "not typed a second time: {:?}", account_messages(&w));
+}
+
+/// The window and the daemon die while `a` runs with the worker ana; `then` happens; "Resume the last work" is chosen.
+fn resume_after_a_kill(name: &str, then: impl Fn(&World)) -> (World, Win, Ctl, String, usize) {
+    let w = World::new(name);
+    sign_in(&w, "a", "ann");
+    let mut win = accounts_window(&w);
+    let (c, sid) = start_on_a(&w, &mut win, &[("ana", 1)]);
+    let mut c = c;
+    let daemon = w.daemon_pid();
+    let mut saved = Value::Null;
+    c.until("the state names the master, its account and ana", |_| {
+        saved = saved_state(&w).unwrap_or(Value::Null);
+        !saved.is_null() && saved_names(&saved) == ["ana"] && saved["master"]["who"]["id"].is_string()
+    });
+    assert!(!saved.to_string().contains("example.com"), "{saved}");
+    let pids: Vec<i64> = c.list().iter().map(|p| p["pid"].as_i64().unwrap()).collect();
+    let starts = started_argvs(&w).len();
+    kill9(win.child.process_id().unwrap() as i64);
+    kill9(daemon as i64);
+    pids.iter().for_each(|p| kill9(*p));
+    assert!(win.exited(10).is_some());
+    then(&w);
+    let mut win = accounts_window(&w);
+    win.wait_for("Resume the last work");
+    let mut c = w.ctl();
+    c.until("a new daemon", |_| w.daemon_pid() != daemon);
+    win.send(b"\r");
+    c.until("the master runs", |_| started_argvs(&w).len() > starts);
+    (w, win, c, sid, starts)
+}
+
+#[test]
+fn resume_last_work_on_the_same_account_resumes_as_before() {
+    let (w, _win, mut c, sid, starts) = resume_after_a_kill("acctsame", |_| {});
+    c.until("master and ana resumed", |_| {
+        let now = started_argvs(&w);
+        now.len() == starts + 2 && now[starts..].iter().all(|a| resumed(a).is_some())
+    });
+    assert!(started_argvs(&w)[starts..].iter().any(|a| resumed(a) == Some(sid.as_str())));
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(account_messages(&w).is_empty(), "{:?}", account_messages(&w));
+}
+
+#[test]
+fn resume_last_work_on_another_account_resumes_nothing_and_says_it_once() {
+    let (w, _win, mut c, _, starts) = resume_after_a_kill("acctother", |w| sign_in(w, "a", "zoe"));
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    std::thread::sleep(Duration::from_millis(3000));
+    let now = started_argvs(&w);
+    assert_eq!(now.len(), starts + 1, "the master only: {now:?}");
+    assert!(!now[starts].iter().any(|a| a == "--resume"), "{now:?}");
+    assert!(pane_named(&mut c, "ana").is_none());
+    let got = account_messages(&w);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(reference(&got[0], "ACCOUNT_WORKER\tana").contains("hello ana"));
+    assert!(reference(&got[0], "ACCOUNT_MASTER").contains("previous master conversation"));
+}
+
+/// Pass: claude's question about a session of another account is read as a dialog: the worker's brief is not typed into it.
+#[test]
+fn nothing_is_typed_into_the_other_account_question() {
+    let w = World::new("acctdialog");
+    let win = attach_restorable(&w);
+    win.wait_for("Claude Code");
+    let mut c = w.ctl();
+    tool(&mut c, "master_start", json!({"title": "dialog test"}));
+    std::fs::write(w.dir.join("cfg/own.json"), json!({"mode": "owner"}).to_string()).unwrap();
+    std::fs::create_dir_all(w.dir.join("own")).unwrap();
+    tool(&mut c, "worker_start", json!({"name": "own", "cwd": w.dir.join("own"), "brief": "BRIEF-FOR-OWN"}));
+    c.until("read as a dialog", |c| pane_named(c, "own").is_some_and(|p| p["ui"] == "dialog"));
+    let sent = c.call(json!({"op": "tool", "name": "worker_send", "args": {"name": "own", "text": "SENT-TO-OWN"}}));
+    assert_eq!(sent["is_error"], true, "{sent}");
+    std::thread::sleep(Duration::from_millis(1500));
+    let raw = raw(&w, "master");
+    assert!(!contains(&raw, b"BRIEF-FOR-OWN") && !contains(&raw, b"SENT-TO-OWN"));
+    assert_eq!(pane_named(&mut c, "own").unwrap()["ui"], "dialog");
+}
+
+/// Pass: `prefix a` lists the saved commands with who each is signed in to, and Enter on the other account opens the master with it.
+#[test]
+fn the_account_box_lists_the_commands_and_switches() {
+    let w = World::new("acctbox");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+    let (mut c, _) = start_on_a(&w, &mut win, &[("ana", 1)]);
+    let starts = started_argvs(&w).len();
+    win.send(b"\x1da");
+    let t = win.wait_for("now: a · max · ann@example.com");
+    assert!(t.contains("❯ b  max bob@example.com") && t.contains("not logged in: /login with that command first"), "{t}");
+    println!("{t}");
+    win.send(b"\r");
+    win.wait_for("nothing of the old account is resumed");
+    c.until("ana is closed", |c| pane_named(c, "ana").is_none());
+    c.until("the new master started", |_| started_argvs(&w).len() == starts + 1);
+}
+
+/// Pass: claude ended and the home screen opened another saved command: nothing is resumed, the old workers are replaced, one message.
+#[test]
+fn another_command_from_the_home_screen_replaces_the_old_workers() {
+    let w = World::new("acctopen");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+    let (mut c, _) = start_on_a(&w, &mut win, &[("ana", 1)]);
+    let r = c.call(json!({"op": "input", "pane": 1, "data": base64::engine::general_purpose::STANDARD.encode("/exit")}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.call(json!({"op": "input", "pane": 1, "data": base64::engine::general_purpose::STANDARD.encode("\r")}));
+    win.wait_for(HOME_TEXT);
+    win.send(b"\x1b[B");
+    win.wait_for("▸ b");
+    win.send(b"\r");
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    std::thread::sleep(Duration::from_millis(3000));
+    let got = account_messages(&w);
+    assert_eq!(got.len(), 1, "{got:?}");
+    reference(&got[0], "ACCOUNT_WORKER\tana");
+    reference(&got[0], "ACCOUNT_MASTER");
+    assert!(pane_named(&mut c, "ana").is_none());
+}
+
+/// Pass: a restart of the window after the account of the running command changed resumes nothing and says it once.
+#[test]
+fn a_restart_on_another_account_resumes_nothing() {
+    let w = World::new("acctrestart");
+    sign_in(&w, "a", "ann");
+    let mut win = accounts_window(&w);
+    let (mut c, _) = start_on_a(&w, &mut win, &[("ana", 1)]);
+    let (daemon, starts) = (w.daemon_pid(), started_argvs(&w).len());
+    sign_in(&w, "a", "zoe");
+    let r = c.call(json!({"op": "layout", "action": "restart"}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.until("a new daemon", |_| daemon_pid_now(&w).is_some_and(|p| p != daemon));
+    let mut c = w.ctl();
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    std::thread::sleep(Duration::from_millis(3000));
+    let now = started_argvs(&w);
+    assert_eq!(now.len(), starts + 1, "the master only: {now:?}");
+    assert!(!now[starts].iter().any(|a| a == "--resume"), "{now:?}");
+    assert!(pane_named(&mut c, "ana").is_none());
+    let got = account_messages(&w);
+    assert_eq!(got.len(), 1, "{got:?}");
+    reference(&got[0], "ACCOUNT_WORKER\tana");
 }

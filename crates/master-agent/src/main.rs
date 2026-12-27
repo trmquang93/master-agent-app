@@ -1,3 +1,4 @@
+mod account;
 mod cloud_view;
 mod commands;
 mod handoff;
@@ -269,8 +270,11 @@ pub(crate) fn send_hook(event: &str, payload: Value) -> i32 {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let reply = serde_json::from_str::<Value>(&line).ok().and_then(|v| serde_json::from_value::<ma_proto::tool::HookReply>(v["reply"].clone()).ok());
-        Ok(match reply {
+        let answer = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        // the master's own hook, at a session start or a prompt: the window also wants to know which account this claude is signed in to
+        let account = answer["account"] == true;
+        let reply = serde_json::from_value::<ma_proto::tool::HookReply>(answer["reply"].clone()).ok();
+        let exit = match reply {
             Some(r) => {
                 if let Some(o) = r.stdout {
                     print!("{o}");
@@ -282,9 +286,39 @@ pub(crate) fn send_hook(event: &str, payload: Value) -> i32 {
                 r.exit
             }
             None => 0,
-        })
+        };
+        // after the event itself: the window never waits for `auth status` to see that a turn began
+        if account && exit == 0 && !payload["agent_id"].is_string() {
+            account_check(&sock, pane, &event, &payload);
+        }
+        Ok(exit)
     })()
     .unwrap_or(0)
+}
+
+/// Tell the window which account this claude is signed in to (the hook runs in claude's own environment). Silent when it cannot be told.
+fn account_check(sock: &str, pane: u32, event: &str, payload: &Value) {
+    // claude says which executable it is: without that nothing is asked
+    let Some(claude) = std::env::var_os("CLAUDE_CODE_EXECPATH").filter(|c| !c.is_empty()) else { return };
+    let mut c = std::process::Command::new(claude);
+    c.args(["auth", "status"]);
+    let Some(who) = ma_core::account::run_status(c, Duration::from_secs(5)).and_then(|s| s.who) else { return };
+    let said = json!({"account": who.json(), "of": event, "session_id": payload["session_id"], "transcript_path": payload["transcript_path"]});
+    let _ = (|| -> Result<()> {
+        let mut s = ma_mcp::client::connect_retry(std::path::Path::new(sock), ma_mcp::client::CONNECT_BUDGET)?;
+        // (the window may close workers before it answers)
+        s.set_read_timeout(Some(Duration::from_secs(20)))?;
+        s.set_write_timeout(Some(Duration::from_millis(500)))?;
+        writeln!(s, "{}", json!({"id": 0, "op": "hook", "pane": pane, "event": ma_proto::tool::ACCOUNT_CHECK, "payload": said}))?;
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line)?;
+        let v: Value = serde_json::from_str(&line)?;
+        if let Some(o) = v["reply"]["stdout"].as_str() {
+            print!("{o}");
+            std::io::stdout().flush().ok();
+        }
+        Ok(())
+    })();
 }
 
 /// The background hook of the master's claude. Every way out but a message is silent (exit 0): the window then types its events.
@@ -366,7 +400,7 @@ fn resume_last_work() -> Result<home::Resumed, String> {
         return Err(v["error"].as_str().unwrap_or("the window refused").to_string());
     }
     let s = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-    Ok(home::Resumed { sid: s("sid"), line: s("line"), workers: v["workers"].as_array().map(|w| w.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default() })
+    Ok(home::Resumed { sid: s("sid"), line: s("line"), switched: v["switched"] == true, workers: v["workers"].as_array().map(|w| w.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default() })
 }
 
 fn ctl(raw: String, sock: Option<PathBuf>) -> Result<()> {
@@ -625,7 +659,10 @@ fn ui(cli: Cli) -> Result<()> {
     let base = child_term_config(&caps, &|k| std::env::var(k).ok());
     let (m, sock, token) = boot_with(None, &cli.state_file, Config { colors: shared_colors(ma_ui::termprobe::probe()), ..base })?;
     let size = ratatui::crossterm::terminal::size().map(|(c, r)| (r.saturating_sub(2).max(5), c)).unwrap_or((24, 80));
-    let restarted = restart::take_from_env();
+    let mut restarted = restart::take_from_env();
+    if let Some(mf) = restarted.as_mut() {
+        account::gate(&m, &cli.claude, mf);
+    }
     let mut restore_ui = restart::take_ui_from_env();
     let mut notice = restart::take_note().or_else(|| cli.remote_web.is_some().then(|| REMOTE_WEB_GONE.to_string()));
     if let Some(n) = &notice {
@@ -635,6 +672,7 @@ fn ui(cli: Cli) -> Result<()> {
     let (master, shim, ask) = spawn_master(&m, &token, &claude, size)?;
     restart::spawn_done();
     m.master.store(master, Ordering::SeqCst);
+    account::install(&m, shim.is_some());
     update::start(&m, cli.no_auto_update);
     hub::link::start(m.clone());
     if let Some(shim) = shim.clone() {
@@ -776,7 +814,10 @@ fn daemon(claude: Vec<String>, no_update: bool) -> Result<()> {
         base.colors = shared_colors(c);
     }
     let (m, sock, token) = boot_with(Some(sock), &Some(state.clone()), base)?;
-    let restarted = restart::take_from_env();
+    let mut restarted = restart::take_from_env();
+    if let Some(mf) = restarted.as_mut() {
+        account::gate(&m, &claude, mf);
+    }
     let claude = restart::master_argv(&claude, restarted.as_ref());
     let (master, shim, ask) = spawn_master(&m, &token, &claude, (40, 120))?;
     restart::spawn_done();
@@ -791,6 +832,7 @@ fn daemon(claude: Vec<String>, no_update: bool) -> Result<()> {
 /// came from, or what the window that handed its panes over still owed; `takeover`: that window's pid.
 pub(crate) fn daemon_loop(m: &std::sync::Arc<Manager>, sock: &std::path::Path, state: &std::path::Path, extra_state: Option<&std::path::Path>, shim: Option<PathBuf>, no_update: bool, seed: Option<restart::Manifest>, takeover: Option<u32>, restore: bool) {
     m.is_daemon.store(true, Ordering::SeqCst);
+    account::install(m, shim.is_some());
     m.spawn_state_ticker();
     update::start(m, no_update);
     hub::link::start(m.clone());

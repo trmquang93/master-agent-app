@@ -201,6 +201,13 @@ pub fn export_seed() -> Option<Manifest> {
     Some(Manifest { at: restart::now(), sid: st.sticky.as_ref().map(|(sid, _)| sid.clone()), line: st.sticky.as_ref().and_then(|(_, l)| l.clone()), workers: st.carry.clone(), ..Default::default() })
 }
 
+/// The master's session is left for good (another account): the saved state does not offer it again.
+pub fn forget_master() {
+    if let Some(s) = SAVER.get() {
+        s.st.lock().unwrap().sticky = None;
+    }
+}
+
 /// The workers a resume or restart was bringing back are back (or will not come): the file follows what really runs.
 pub fn restored() {
     if let Some(s) = SAVER.get() {
@@ -230,6 +237,7 @@ impl Saver {
                 }
             }
         }
+        restart::stamp(&self.m, &mut mf);
         // the command line is written only when it is one of the saved commands (a one-off is typed text: it stays in memory)
         if let Some((s, l)) = st.sticky.clone().filter(|(s, _)| mf.sid.as_ref() == Some(s)) {
             let _ = s;
@@ -295,7 +303,7 @@ impl Saver {
 
     /// The home screen chose "Resume the last work": bring the workers back (the master's command is run by the home screen itself).
     fn resume_last(&self) -> Result<serde_json::Value, String> {
-        let mut st = self.st.lock().unwrap();
+        let st = self.st.lock().unwrap();
         if st.done || self.m.shutdown.load(Ordering::SeqCst) {
             return Err("the window is ending".into());
         }
@@ -309,14 +317,19 @@ impl Saver {
         if master.is_none() && workers.is_empty() {
             return Err("nothing to resume: the master's command was a one-off (not kept) and no worker is left".into());
         }
-        let go = Manifest { at: mf.at, sid: master.clone(), line: line.clone(), master_cut: mf.master_cut && master.is_some(), master_draft: false, workers: workers.clone(), folder: None, owner: None };
+        let mut go = Manifest { at: mf.at, sid: master.clone(), line: line.clone(), who: mf.who.clone(), transcript: mf.transcript.clone(), master_cut: mf.master_cut && master.is_some(), master_draft: false, workers, folder: None, owner: None };
+        drop(st);
+        // another account than the work ran on: its sessions are not resumed (the home screen runs the line without --resume)
+        let switched = crate::account::gate(&self.m, &[], &mut go);
+        let (master, workers) = (go.sid.clone(), go.workers.clone());
+        let mut st = self.st.lock().unwrap();
         st.sticky = master.clone().map(|sid| (sid, line.clone()));
         st.carry = workers.clone();
         // this window has the work from now on: written before anything starts
         drop(st);
         self.write(false);
         crate::restore::after_boot(self.m.clone(), go, crate::restore::Mode::Resume);
-        Ok(json!({"sid": master, "line": line, "workers": workers.iter().map(|w| w.name.clone()).collect::<Vec<_>>(), "saved": mf.at}))
+        Ok(json!({"sid": master, "line": line, "switched": switched, "workers": workers.iter().map(|w| w.name.clone()).collect::<Vec<_>>(), "saved": mf.at}))
     }
 }
 

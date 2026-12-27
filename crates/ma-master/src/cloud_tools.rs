@@ -137,6 +137,10 @@ impl Inner {
             "sock": self.m.cfg.sock.as_ref().map(|s| s.display().to_string()).unwrap_or_default(), "account": account, "pane": pane,
             "transcript": d.join(cloud::TRANSCRIPT).display().to_string(),
         });
+        // the claude.ai session belongs to the account that made it
+        if let Some(who) = self.m.master_who() {
+            meta["who"] = who.json();
+        }
         if flag(a, "job") {
             meta["job"] = json!(true);
             if flag(a, "keep") {

@@ -39,10 +39,10 @@ pub struct WorkerSnap {
 
 /// The claims of the focus records, read once per snapshot: focus/<id>/focus.json has `claims: [{name, paths}]`.
 #[derive(Default)]
-struct FocusClaims(std::collections::HashMap<String, Value>);
+pub(crate) struct FocusClaims(std::collections::HashMap<String, Value>);
 
 impl FocusClaims {
-    fn of(&mut self, root: &std::path::Path, focus: &str, worker: &str) -> Vec<String> {
+    pub(crate) fn of(&mut self, root: &std::path::Path, focus: &str, worker: &str) -> Vec<String> {
         if focus.is_empty() || focus.contains('/') || focus.contains("..") {
             return vec![];
         }

@@ -1402,6 +1402,9 @@ mod tests {
 
     struct Stub;
     impl crate::tap::Remote for Stub {
+        fn account(&self, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            Err("stub".into())
+        }
         fn input(&self, _: u32, _: &[u8]) {}
         fn resize(&self, _: u32, _: u16, _: u16) {}
         fn respawn(&self, _: u32, _: Vec<String>) {}

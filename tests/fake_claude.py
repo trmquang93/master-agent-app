@@ -15,6 +15,7 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      FAKE_UNREAD=1   instead of the input box, a screen the detector cannot name
      FAKE_ANIMATE=1  repaint twice a second while a turn runs (a silent busy pane is healed to idle after 2 s)
      FAKE_QUERIES=1  send DA1, XTVERSION, kitty and CPR queries at start
+     FAKE_HOOK_OUT   a file that gets what the UserPromptSubmit hooks printed (claude adds it to the prompt)
      FAKE_SOURCE=x   the "source" of the SessionStart hook (default: resume with --resume / --continue, else startup)
      FAKE_IGNORE_INITIAL=1  a SessionStart hook's initialUserMessage starts no turn (what the real 2.1.352 does when interactive)
      FAKE_HOOKS=1    run the hooks of the --settings JSON argument like claude does (stdin JSON payload)
@@ -27,6 +28,9 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
                      the transcript on (~/.claude/projects/fake/<session id>.jsonl unless FAKE_TRANSCRIPT): a user record with a uuid per submit, an
                      assistant end_turn record when the turn ends (a turn cut by SIGTERM has none)
      FAKE_BUSY_FOOTER=1 while a turn runs, "esc to interrupt" opens the footer line (a narrow pane would cut it off and read as idle)
+     `auth status`   answers from $CLAUDE_CONFIG_DIR/fake-account.json (else ~/.claude/fake-account.json), like claude does about its sign-in;
+                     without the file: an account named after the folder
+     FAKE_MODE=owner the question of a session started by another account (the captured 2.1.358 screen): input is logged and ignored
      FAKE_LINKS=1    lines of links under the header: an OSC 8 link, an OSC 8 file: link to the cwd and one to /etc/hosts, a plain URL, and one URL claude-style (an OSC 8 per row, the same id and the whole URI on each)
      FAKE_MOUSE=1    ask for mouse reports (1003 + 1006) like claude does
      FAKE_IMAGES=1   like claude with an image path in the prompt: every absolute path to a png / jpg / gif / webp in a submitted message is opened and described
@@ -53,13 +57,22 @@ import time
 import tty
 import uuid
 
+# hooks are told which claude runs them; never the real one the tests themselves may run under
+os.environ["CLAUDE_CODE_EXECPATH"] = os.path.abspath(__file__)
 if sys.argv[1:] == ["--version"]:
     print(os.environ.get("FAKE_VERSION", "2.1.358") + " (Claude Code)")
     sys.exit(0)
-if sys.argv[1:3] == ["auth", "status"]:  # the account of the CLAUDE_CONFIG_DIR it is asked under
-    who = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "")).lstrip(".") or "default"
-    print(json.dumps({"loggedIn": True, "email": who + "@example.com", "subscriptionType": "pro", "orgName": None}))
-    sys.exit(0)
+# the account of the CLAUDE_CONFIG_DIR it is asked under: its fake-account.json, else one named after the folder
+if ["auth", "status"] in (sys.argv[1:3], sys.argv[-2:]):
+    _dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    try:
+        with open(os.path.join(_dir, "fake-account.json")) as _f:
+            _who = json.load(_f)
+    except (OSError, ValueError):
+        _name = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "")).lstrip(".") or "default"
+        _who = {"loggedIn": True, "email": _name + "@example.com", "subscriptionType": "pro", "orgName": None}
+    print(json.dumps(_who))
+    sys.exit(0 if _who.get("loggedIn") else 1)
 if sys.argv[1:3] == ["-p", "/usage"]:  # the report of the account's limits, as claude 2.1.358 gives it
     if os.environ.get("FAKE_USAGE_LOG"):
         with open(os.environ["FAKE_USAGE_LOG"], "a") as _f:
@@ -69,6 +82,7 @@ if sys.argv[1:3] == ["-p", "/usage"]:  # the report of the account's limits, as 
     report = None if os.environ.get("FAKE_NO_LIMITS") else {"limits": [limit]}
     print(json.dumps({"type": "assistant", "usage_report": {"rate_limits": report}}), flush=True)
     sys.exit(0)
+
 if "--input-format" in sys.argv:  # stream-JSON mode: only the `initialize` request, which lists the models of the account
     sys.stdin.readline()
     effort = ["low", "medium", "high", "xhigh", "max"]
@@ -238,7 +252,8 @@ def hook(event, **extra):
                 except (OSError, ValueError, subprocess.SubprocessError):
                     pass
                 continue
-            p = subprocess.Popen(h["command"], shell=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            said = os.environ.get("FAKE_HOOK_OUT") if event == "UserPromptSubmit" else None
+            p = subprocess.Popen(h["command"], shell=True, stdin=subprocess.PIPE, stdout=open(said, "ab") if said else subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 p.stdin.write(json.dumps(payload).encode())
                 p.stdin.close()
@@ -265,7 +280,7 @@ def log_raw(data):
 
 
 PERM_OPTS = ["Yes", "Yes, and always allow access to " + os.getcwd() + " from this project", "Yes, and switch to auto mode · auto mode handles these prompts for you", "No"]
-state = {"mode": "trust" if MODE == "trust" else "idle", "choice": 0, "busy_until": 0.0, "last": [], "note": "", "dirty": True}
+state = {"mode": MODE if MODE in ("trust", "owner") else "idle", "choice": 0, "busy_until": 0.0, "last": [], "note": "", "dirty": True}
 draft = b""
 stash = b""  # Ctrl+S: the prompt set aside (FAKE_NO_STASH: the key does nothing)
 
@@ -287,6 +302,15 @@ def draw():
         put(10, " " + ("❯ " if state["choice"] == 0 else "  ") + "No, exit")
         put(11, " " + ("❯ " if state["choice"] == 1 else "  ") + "Yes, I trust this folder")
         put(13, " enter to confirm · esc to cancel")
+        out.append("\x1b[?2026l")
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+        return
+    if state["mode"] == "owner":
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "screens", "owner_dialog.txt"), encoding="utf-8") as f:
+            screen = f.read().rstrip("\n").split("\n")
+        for i, l in enumerate(screen[-rows:]):
+            put(i + 1, l)
         out.append("\x1b[?2026l")
         sys.stdout.write("".join(out))
         sys.stdout.flush()
@@ -538,6 +562,8 @@ def on_bytes(data, final=False):
                 elif ch in (b"\r", b"\x1b", b"n"):
                     state["mode"] = "idle"
                 continue
+            if state["mode"] == "owner":
+                continue
             if state["mode"] == "trust":
                 if ch == b"\r" and not pasting:
                     if state["choice"] == 0:
@@ -589,7 +615,7 @@ if os.environ.get("FAKE_QUERIES"):
 sys.stdout.write("\x1b[?2004h")
 if os.environ.get("FAKE_MOUSE"):  # claude asks for every mouse event (1003) in SGR form (1006)
     sys.stdout.write("\x1b[?1003h\x1b[?1006h")
-if MODE != "trust":
+if MODE not in ("trust", "owner"):
     session_start()
 draw()
 while True:

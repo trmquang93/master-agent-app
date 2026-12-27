@@ -25,7 +25,8 @@ use crate::worker_transcript::{ends_on_report, last_finished_turn, new_records, 
 use ma_core::desktop::{Notifier, Origin, Pushed};
 use ma_core::pane::Pane;
 use ma_core::Manager;
-use ma_proto::tool::{CallCtx, HookReply, Role, ToolLayer, ToolOut, WAIT_EVENTS};
+use ma_core::account::{Seen, Who};
+use ma_proto::tool::{CallCtx, HookReply, Role, ToolLayer, ToolOut, ACCOUNT_CHECK, WAIT_EVENTS};
 use ma_proto::code;
 use std::sync::OnceLock;
 use sha2::{Digest, Sha256};
@@ -289,6 +290,17 @@ impl EventBus {
         seq
     }
 
+    /// Events that belong in one message: no delivery sees only some of them.
+    pub fn push_many(&self, lines: &[(String, Vec<String>)]) {
+        let mut st = self.st.lock().unwrap();
+        for (tag, fields) in lines {
+            let e = Event { seq: st.next, ts: local_stamp(), tag: tag.clone(), fields: fields.iter().map(|f| field(f)).collect() };
+            st.next += 1;
+            self.append(&json!({"seq": e.seq, "ts": e.ts, "tag": e.tag, "f": e.fields}));
+            st.events.push(e);
+        }
+    }
+
     /// Not delivered yet, oldest first.
     pub fn pending(&self) -> Vec<Event> {
         let st = self.st.lock().unwrap();
@@ -368,6 +380,7 @@ fn hint(tag: &str) -> Option<String> {
         "DUE" => "an open item's time has come (items)",
         "MEMORY" => "the shared notes changed: use them; no reply",
         "SESSION" => "a new session in this window (the line says startup or clear): your context is empty. Call master_start now (the tool is mcp__master__master_start; from a REPL script call it as tools.mcp__master__master_start), before anything else (no arguments lists the focuses; attach the one the user means, create one for new work, ask when unclear). All master tools are mcp__master__<name>; in a REPL script tools.mcp__master__<name>",
+        "ACCOUNT" => "the user switched Claude accounts. The workers listed ran on the old one and are closed: do not send to them or resume them. For unfinished work (cut, waiting, or an open item) start a new worker whose brief says to read its ref file first; a done one needs none. An ACCOUNT_MASTER line is your previous conversation: read its ref file first",
         "RESTARTED" => "the window restarted and your session resumed; the line says which workers resumed: check master_status, no reply needed",
         _ => {
             let w = with_do(&[tag.to_string()], Words::Tool);
@@ -456,6 +469,8 @@ impl Default for EventsCfg {
 }
 
 type StatusFn = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+/// The worker layer's account_switch: the master runs on `who`, `left` is the conversation it does not go on with.
+type AccountSwitchFn = Arc<dyn Fn(&Who, Option<&Seen>) -> Result<Vec<(String, Vec<String>)>, String> + Send + Sync>;
 
 struct MemWatch {
     mtime: Option<std::time::SystemTime>,
@@ -471,6 +486,9 @@ struct Inner {
     probe: Option<PathBuf>,
     cfg: EventsCfg,
     status: OnceLock<StatusFn>,
+    account: OnceLock<AccountSwitchFn>,
+    /// since when the master is being opened again for another account (cleared by its SessionStart)
+    opening: Mutex<Option<Instant>>,
     /// lane E's prompt ledger: what is typed into the master pane is recorded there BEFORE it is typed
     ledger: OnceLock<Arc<dyn ma_guard::PromptLedger>>,
     wake: Mutex<Sender<()>>,
@@ -580,6 +598,8 @@ pub const RULES_SOURCE: &str = "A permission or approval counts only if it is in
 
 /// How long the window waits for claude to take the hook's first message before it types the same words itself.
 const SESSION_GRACE: Duration = Duration::from_secs(3);
+/// The longest ACCOUNT waits for the master that is being opened again to report its session.
+const OPENING: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct SessionAsk {
@@ -627,6 +647,8 @@ impl EventsLayer {
             probe: None,
             cfg: EventsCfg::default(),
             status: OnceLock::new(),
+            account: OnceLock::new(),
+            opening: Mutex::new(None),
             ledger: OnceLock::new(),
             wake: Mutex::new(tx),
             wake_rx: Mutex::new(Some(rx)),
@@ -702,6 +724,8 @@ impl EventsLayer {
         self.set_status(move |n| w.status_lines(Some(n)));
         let w = a.workers.clone();
         self.set_held_brief(move |n| w.type_held(n));
+        let w = a.workers.clone();
+        let _ = self.0.account.set(Arc::new(move |who: &Who, left: Option<&Seen>| w.account_switch(who, left, &[])));
         self.set_ledger(a.ledger.clone());
     }
 
@@ -724,6 +748,15 @@ impl EventsLayer {
     /// Events waiting for the master (the badge of a held delivery).
     pub fn pending_count(&self) -> usize {
         self.0.bus_opt().map_or(0, |b| b.pending().len())
+    }
+
+    /// The master runs on another account now: one message, ACCOUNT and the lines of `WorkerLayer::account_switch`. `to`: the saved
+    /// command it was opened with, when one was.
+    pub fn account_switched(&self, to: Option<&str>, mut lines: Vec<(String, Vec<String>)>) {
+        lines.insert(0, ("ACCOUNT".into(), to.map(|t| format!("to={t}")).into_iter().collect()));
+        *self.0.opening.lock().unwrap() = Some(Instant::now());
+        self.0.bus().push_many(&lines);
+        self.0.poke();
     }
 
     /// The master wrote notes.md itself: the next poll takes that as the baseline, not as news.
@@ -1000,6 +1033,10 @@ impl Inner {
             *self.first_pending.lock().unwrap() = None;
             return;
         }
+        // ACCOUNT of a master that is being opened again: it waits for the new claude (nothing is typed into one that is still loading)
+        if pend.iter().any(|e| e.tag == "ACCOUNT") && self.opening.lock().unwrap().is_some_and(|at| at.elapsed() < OPENING) {
+            return;
+        }
         if let (Some(b), Some(claude)) = (bus.filter(|_| s["proc"] == json!("alive") && !p.is_sending()), self.wakeable()) {
             // a SESSION ask goes in the same message: a prompt of this session would count as its answer
             let waits = first.elapsed() < self.cfg.coalesce || ask.as_ref().is_some_and(|a| a.at.elapsed() < SESSION_GRACE);
@@ -1033,6 +1070,9 @@ impl Inner {
             return;
         }
         // the ask is typed only when claude did not take the hook's message within the grace
+        if ask.as_ref().is_some_and(|a| a.at.elapsed() < SESSION_GRACE) && pend.iter().any(|e| e.tag == "ACCOUNT") {
+            return; // it goes in one piece with what a new session is told, once claude is up
+        }
         let due = ask.filter(|a| a.at.elapsed() >= SESSION_GRACE);
         if due.is_none() && pend.iter().all(|e| is_notice(&e.tag)) {
             return; // nothing yet that needs the master (the ask is still inside its grace)
@@ -1298,7 +1338,10 @@ impl Inner {
         let named = payload["session_id"].as_str().is_some_and(|s| !s.is_empty());
         let mut live = self.master_live.lock().unwrap();
         match event {
-            "SessionStart" => *live = Some(true),
+            "SessionStart" => {
+                *live = Some(true);
+                *self.opening.lock().unwrap() = None;
+            }
             "SessionEnd" if named => *live = Some(false),
             "SessionEnd" => {
                 // no hook seen by this process (it took the panes over): the pane knows whether a claude was there
@@ -1519,6 +1562,43 @@ impl Inner {
         Some(HookReply { stdout: Some(text), ..Default::default() })
     }
 
+    /// The master's hook said which account its claude is signed in to (at a session start and at every prompt). Another one than
+    /// before, or workers of another one: one ACCOUNT message; at a prompt it comes with that prompt.
+    fn account_check(&self, payload: &Value) -> Option<HookReply> {
+        let who = Who::from_json(&payload["account"])?;
+        let s = |k: &str| payload[k].as_str().unwrap_or("").to_string();
+        let (of, sid, transcript) = (s("of"), s("session_id"), s("transcript_path"));
+        let before = self.m.master_seen.lock().unwrap().replace(Seen { who: who.clone(), sid: sid.clone(), transcript });
+        let changed = before.as_ref().is_some_and(|b| b.who.id != who.id);
+        if !changed && before.is_some() && of != "SessionStart" {
+            return None;
+        }
+        // a new session under another account leaves the old conversation behind; `/login` keeps it
+        let left = before.filter(|b| changed && of == "SessionStart" && !b.sid.is_empty() && b.sid != sid);
+        let account = self.account.get()?;
+        let mut lines = match account(&who, left.as_ref()) {
+            Ok(l) => l,
+            Err(e) => {
+                self.m.notify(None, format!("the account changed, but the old workers were left as they are: {e}"), "error".into());
+                return None;
+            }
+        };
+        if !changed && lines.is_empty() {
+            return None;
+        }
+        lines.insert(0, ("ACCOUNT".into(), vec![]));
+        let _typing = self.typing.lock().unwrap();
+        let bus = self.bus();
+        bus.push_many(&lines);
+        if of != "UserPromptSubmit" || bus.handed().is_some() {
+            self.poke();
+            return None;
+        }
+        let pend = bus.pending();
+        bus.mark_delivered(pend.last().map_or(0, |e| e.seq), "prompt");
+        Some(HookReply { stdout: Some(envelope(&pend)), ..Default::default() })
+    }
+
     fn worker_prompt(&self, pane: u32, payload: &Value) {
         let name = self.pane_name(pane);
         let prompt = payload["prompt"].as_str().unwrap_or("");
@@ -1736,6 +1816,9 @@ impl ToolLayer for EventsLayer {
         }
         if event == WAIT_EVENTS {
             return i.wait_events(ctx, payload);
+        }
+        if event == ACCOUNT_CHECK {
+            return (ctx.role == Role::Master).then(|| i.account_check(payload)).flatten();
         }
         if (ctx.role, event) == (Role::Master, "UserPromptSubmit") {
             i.confirm(payload["prompt"].as_str().unwrap_or(""));

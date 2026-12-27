@@ -225,15 +225,20 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value
             }
             return match m.pane(pane) {
                 Ok(p) => {
-                    if event != tool::WAIT_EVENTS {
+                    if event != tool::WAIT_EVENTS && event != tool::ACCOUNT_CHECK {
                         p.on_hook(&event, &payload);
                     }
                     let master = m.master.load(std::sync::atomic::Ordering::SeqCst);
                     let ctx = CallCtx { role: if master != 0 && pane == master { Role::Master } else { Role::Worker }, pane };
-                    match tools.on_hook(&ctx, &event, &payload) {
-                        Some(r) => ok(id, json!({"reply": r})),
-                        None => ok(id, json!({})),
+                    let mut answer = match tools.on_hook(&ctx, &event, &payload) {
+                        Some(r) => json!({"reply": r}),
+                        None => json!({}),
+                    };
+                    // (the master's claude is asked who it is signed in to: `/login` changes that in place)
+                    if ctx.role == ma_proto::tool::Role::Master && matches!(event.as_str(), "SessionStart" | "UserPromptSubmit") {
+                        answer["account"] = true.into();
                     }
+                    ok(id, answer)
                 }
                 Err(e) => fail(id, e),
             };
@@ -337,6 +342,7 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value
         }
         Request::Update { action } => m.update_action(&action).map(|()| json!({})).map_err(|e| ApiErr::new(code::BAD_REQUEST, e)),
         Request::ResumeLast {} => m.resume_last().map_err(|e| ApiErr::new(code::BAD_REQUEST, e)),
+        Request::Account { args } => m.account_action(&args).map_err(|e| ApiErr::new(code::BAD_REQUEST, e)),
         Request::Drain { on } => {
             m.draining.store(on, std::sync::atomic::Ordering::SeqCst);
             Ok(json!({}))

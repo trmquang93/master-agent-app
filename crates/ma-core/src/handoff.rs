@@ -118,6 +118,8 @@ pub struct ManagerSnap {
     pub master: u32,
     pub ask_master: bool,
     pub master_account: Option<String>,
+    #[serde(default)]
+    pub master_seen: Option<crate::account::Seen>,
     pub restore_report: Option<String>,
     pub panes: Vec<PaneSnap>,
 }
