@@ -4,15 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-### Changed
-- The hub runs only while a device is paired (app or browser, seen in the last 7 days). With none, nothing starts it: not `hub install` at login, a window or opening the panel. Asking for a pairing code starts it; if the code closes with nothing paired, or the last device is removed, it ends. **A request for a secret (`secret_request`) now needs a paired device**, also for the dialog on the Mac. Restart open windows after updating.
-
 ### Added
 - Phone app: the account button by the master's model. It lists the saved commands with who each is signed in to (addresses masked), switches the master to one of them (with working panes it asks: wait, or cut them), and the window's resume question can be answered from the phone. Control devices only; needs a window restart and an app update. A question card on the phone now highlights the choice the Mac has selected (the resume question's is "No"), not always the first.
 - Codex workers: `worker_start` with `agent: "codex"` runs the Codex CLI in a worker's pane, next to Claude ones. Done, questions and permission requests reach the master; they are answered from the window, the phone and the browser; a stop, a resume and a window restart keep the session. A worker shows `codex` and its permission mode (`read-only`, `ask`, `auto`, `full`). The default is `ask`; `codex_permissions` in `ui.toml` changes it, more than the default needs the user's words, and `/permissions` in the pane still works. The window writes only its own profile, `master-agent.config.toml` in Codex's folder, never `config.toml`. Needs a window restart.
 - Resume on another account: when the master opens on another Claude account than the work ran on, the window asks once, for the master and every unfinished worker, **Resume on another account?**, naming the account (email masked) and about how many tokens are read again there. Only you can answer, in the window or from the phone or browser (no app update). **Yes** copies only those sessions' files to the new account's config folder (readable by you alone, never over a file) and resumes each as a new branch; the history is then shared with that account. **No** (the default), or a session that cannot be resumed, goes as before: reference files and new workers. Needs a window restart.
 
 ### Changed
+- The hub runs only while a device is paired (app or browser, seen in the last 7 days). With none, nothing starts it: not `hub install` at login, a window or opening the panel. Asking for a pairing code starts it; if the code closes with nothing paired, or the last device is removed, it ends. **A request for a secret (`secret_request`) now needs a paired device**, also for the dialog on the Mac. Restart open windows after updating.
 - macOS releases are signed with a Developer ID instead of ad hoc, so the Accessibility permission of a hub started at login (`hub install`) stays across updates. Once, on the first update to such a release: remove `master-agent` from System Settings > Privacy & Security > Accessibility and add it again.
 
 ## [0.13.1] - 2026-12-27
