@@ -53,6 +53,13 @@ swift_import = "Foundation"
 swift_class = "RemotePlugin"
 kotlin_class = "com.quangtran.masteragent.RemotePlugin"
 
+# the app's own: the store's rating prompt (ios/App/ReviewPlugin.swift)
+[[plugin]]
+ns = "review"
+swift_import = "Foundation"
+swift_class = "ReviewPlugin"
+kotlin_class = "com.quangtran.masteragent.ReviewPlugin"
+
 # the app's own: the Mac's password in the Keychain behind Face ID (ios/App/UnlockPlugin.swift)
 [[plugin]]
 ns = "unlock"

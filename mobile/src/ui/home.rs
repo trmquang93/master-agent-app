@@ -357,7 +357,7 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32, head: Head, select
             Look::Dark => "Dark",
             Look::Light => "Light",
         };
-        let mut rows = vec![("Appearance", look, Action::Look), ("Copy diagnostics", "No chat content", Action::Diagnostics)];
+        let mut rows = vec![("Appearance", look, Action::Look), ("Rate Master Agent", "", Action::Rate), ("Copy diagnostics", "No chat content", Action::Diagnostics)];
         if app.sample_on() {
             rows.push(("Leave the demo", "", Action::LeaveSample));
         } else if app.macs.is_empty() {

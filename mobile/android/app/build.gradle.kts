@@ -69,6 +69,8 @@ dependencies {
     // a library brings Fragment 1.1, too old for the result APIs (release lint fails)
     implementation("androidx.fragment:fragment:1.8.9")
     implementation("com.google.firebase:firebase-messaging:25.0.1")
+    // the store's own rating prompt (ReviewPlugin.kt)
+    implementation("com.google.android.play:review:2.0.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // UniFFI-generated Kotlin talks to the Rust .so through JNA (5.17: 16 KB pages).
     implementation("net.java.dev.jna:jna:5.17.0@aar")

@@ -13,6 +13,8 @@ final class RemotePlugin: RustCanvasPlugin {
     private var updates: Task<Void, Never>?
     private let monitor = NWPathMonitor()
     private var path: String?
+    /// what the Rust app is told; a test listens here
+    lazy var tell: (String, [String: Any]) -> Void = { [weak self] name, payload in self?.ctx?.emit(name, payload) }
 
     func start(_ ctx: RustCanvasContext) {
         self.ctx = ctx
@@ -20,13 +22,7 @@ final class RemotePlugin: RustCanvasPlugin {
         // unit tests: the app that hosts them must not reach the App Store before their stand-in is in place, or the process stays with the real one
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
         #endif
-        // renewals, refunds and purchases made elsewhere
-        updates = Task { [weak self] in
-            for await update in Transaction.updates {
-                if case .verified(let transaction) = update { await transaction.finish() }
-                await self?.report()
-            }
-        }
+        listen()
         monitor.pathUpdateHandler = { [weak self] now in
             let next = "\(now.status) \(now.availableInterfaces.map(\.name))"
             DispatchQueue.main.async {
@@ -36,6 +32,16 @@ final class RemotePlugin: RustCanvasPlugin {
             }
         }
         monitor.start(queue: .global(qos: .utility))
+    }
+
+    /// Renewals, refunds, redeemed codes and purchases made elsewhere.
+    func listen() {
+        updates = Task { [weak self] in
+            for await update in Transaction.updates {
+                if case .verified(let transaction) = update { await transaction.finish() }
+                await self?.report(bought: update)
+            }
+        }
     }
 
     func call(_ call: RustCanvasCall) {
@@ -52,6 +58,8 @@ final class RemotePlugin: RustCanvasPlugin {
                 do { try await AppStore.sync() } catch StoreKitError.userCancelled { return } catch { await say("The App Store did not answer. Try again.") }
                 await report()
             }
+        case "redeem":
+            Task { await redeem() }
         case "manage":
             Task { @MainActor in
                 guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
@@ -64,7 +72,25 @@ final class RemotePlugin: RustCanvasPlugin {
     }
 
     @MainActor private func say(_ why: String) {
-        ctx?.emit("failed", ["why": why])
+        tell("failed", ["why": why])
+    }
+
+    /// The App Store's sheet for an offer code. The subscription it gives arrives here or with `Transaction.updates`.
+    @MainActor private func redeem() async {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        do {
+            if #available(iOS 27.0, *), let root = scene.keyWindow?.rootViewController {
+                let signed = try await AppStore.presentOfferCodeRedeemSheet(from: root)
+                if case .verified(let transaction) = signed { await transaction.finish() }
+                return await report(bought: signed)
+            }
+            try await AppStore.presentOfferCodeRedeemSheet(in: scene)
+        } catch StoreKitError.userCancelled {
+            return
+        } catch {
+            say("The code could not be redeemed here. Try again, or redeem it in the App Store.")
+        }
+        await report()
     }
 
     private func buy() async {
@@ -87,15 +113,20 @@ final class RemotePlugin: RustCanvasPlugin {
         }
     }
 
-    /// `bought`: what was just paid for, which the list of entitlements may not have yet.
+    /// `bought`: what was just paid for or redeemed, which the list of entitlements may not have yet.
     private func report(bought: VerificationResult<Transaction>? = nil) async {
         var state = await Self.state()
-        if state["active"] as? Bool != true, case .verified(let transaction) = bought {
+        if state["active"] as? Bool != true, case .verified(let transaction) = bought, Self.runs(transaction) {
             state.merge(Self.running(transaction, bought?.jwsRepresentation ?? "")) { _, new in new }
             state["trial"] = false
         }
         let now = state
-        await MainActor.run { self.ctx?.emit("state", now) }
+        await MainActor.run { self.tell("state", now) }
+    }
+
+    /// An update may also be the news of a refund or of another product.
+    private static func runs(_ transaction: Transaction) -> Bool {
+        transaction.productID == product && transaction.revocationDate == nil && (transaction.expirationDate ?? .distantPast) > Date()
     }
 
     private static func running(_ transaction: Transaction, _ jws: String) -> [String: Any] {

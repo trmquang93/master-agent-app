@@ -11,7 +11,17 @@
       "subscriptions": [
         {
           "adHocOffers": [],
-          "codeOffers": [],
+          "codeOffers": [
+            {
+              "eligibility": ["new", "existing", "expired"],
+              "internalID": "6851788408",
+              "isStackable": true,
+              "numberOfPeriods": 1,
+              "paymentMode": "free",
+              "referenceName": "free-month",
+              "subscriptionPeriod": "P1M"
+            }
+          ],
           "displayPrice": "0.99",
           "familyShareable": false,
           "groupNumber": 1,

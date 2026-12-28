@@ -63,6 +63,7 @@ pub(crate) fn settings(app: &Phone, p: &mut P, x: f32, mut y: f32, w: f32) -> f3
         rows.push(("Manage subscription", Action::ManageSubscription));
     }
     rows.push(("Restore purchases", Action::Restore));
+    rows.push(("Redeem code", Action::Redeem));
     p.boxed(x, y, w, 60.0 + rows.len() as f32 * 48.0, 14.0, c.surface, c.line);
     let (title, line) = if sub.active {
         let end = if sub.until == 0 { String::new() } else { format!("{} {}", if sub.renews { "Renews" } else { "Ends" }, day(sub.until)) };

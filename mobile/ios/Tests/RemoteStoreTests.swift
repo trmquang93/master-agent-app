@@ -55,4 +55,23 @@ final class RemoteStoreTests: XCTestCase {
         now = try await state("over") { $0["active"] as? Bool == false }
         XCTAssertEqual(now["jws"] as? String, "")
     }
+
+    /// A code redeemed in the App Store's sheet arrives as a transaction nothing in the app asked for: the running app must hear of
+    /// it and tell the Rust app, with no restart. (The stand-in's buyer redeems: the sheet cannot be answered from a unit test.)
+    /// Named to run after the test above, which needs a buyer who never had anything.
+    func testTheRedeemedCodeReachesTheRunningApp() async throws {
+        let plugin = RemotePlugin()
+        let heard = expectation(description: "the subscription is said to be on")
+        heard.assertForOverFulfill = false
+        plugin.tell = { name, payload in
+            if name == "state", payload["active"] as? Bool == true, !(payload["jws"] as? String ?? "").isEmpty { heard.fulfill() }
+        }
+        plugin.listen()
+        // the listener is a task of its own: a moment for it to be listening before the store's stand-in makes the purchase
+        try await Task.sleep(for: .seconds(1))
+        _ = try await store.buyProduct(identifier: RemotePlugin.product, options: [.codeOffer(referenceName: "free-month")])
+        await fulfillment(of: [heard], timeout: 60)
+        // the listener holds the plugin weakly, as in the app
+        withExtendedLifetime(plugin) {}
+    }
 }

@@ -16,6 +16,7 @@ pub mod links;
 pub mod pictures;
 pub mod push;
 pub mod remote;
+pub mod review;
 pub mod sample;
 pub mod store;
 mod ui;
@@ -58,6 +59,9 @@ pub(crate) fn built_relay() -> Option<String> {
 pub const PRIVACY_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/PRIVACY.md";
 pub const HELP_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/README.md";
 pub const TERMS_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/TERMS.md";
+/// The store pages where a rating or review is written.
+pub const APP_STORE_REVIEW_URL: &str = "https://apps.apple.com/app/id6851216797?action=write-review";
+pub const PLAY_REVIEW_URL: &str = "https://play.google.com/store/apps/details?id=com.quangtran.masteragent";
 /// How long the widget's tap on "Unlock Mac" waits for the Mac.
 const WIDGET_TAP_MS: u64 = 20_000;
 /// A Mac unheard for this long has forgotten the phone.
@@ -233,6 +237,10 @@ pub enum Action {
     Buy,
     Restore,
     ManageSubscription,
+    /// The App Store's sheet for an offer code.
+    Redeem,
+    /// The store's page where a review is written.
+    Rate,
     Diagnostics,
     /// The first screen's install command: onto the clipboard, or with the other steps to the share sheet.
     CopyInstall,
@@ -479,6 +487,10 @@ pub struct Phone {
     sample: Option<sample::Sample>,
     pub settings: store::Settings,
     consent_asked: bool,
+    /// when the store's rating prompt is due
+    pub review: review::Record,
+    /// the code sheet was opened: say so when the subscription comes on
+    redeeming: bool,
     tickets: BTreeMap<String, Ticket>,
     pub nav: Nav<Screen>,
     pub tab: Tab,
@@ -621,6 +633,8 @@ impl App for Phone {
             sample: None,
             settings: state.settings,
             consent_asked: state.consent_asked,
+            review: state.review,
+            redeeming: false,
             tickets: state.tickets,
             nav: Nav::new(Screen::Home),
             tab: Tab::Masters,
@@ -746,7 +760,12 @@ impl App for Phone {
     }
 
     fn update(&mut self, action: Action, cx: &mut Cx) {
+        // coming home, and nothing else, is when the rating may be asked
+        let homeward = matches!(action, Action::Back | Action::Tab(Tab::Masters));
         self.act(action, cx);
+        if homeward {
+            self.maybe_ask_review(cx);
+        }
         self.settle_screen(cx);
         self.watch();
     }
@@ -876,6 +895,7 @@ impl App for Phone {
             .with(notes::Notes::default())
             .with(secret::SecretInput::default())
             .with(remote::Remote::default())
+            .with(review::Review::default())
             .with(unlock::Unlock::default())
             .with(widget::Widget::default())
     }
@@ -976,6 +996,8 @@ impl App for Phone {
             A::Buy => "buy".into(),
             A::Restore => "restore".into(),
             A::ManageSubscription => "manage-subscription".into(),
+            A::Redeem => "redeem".into(),
+            A::Rate => "rate".into(),
             A::Diagnostics => "diagnostics".into(),
             A::CopyInstall => "copy-install".into(),
             A::ShareInstall => "share-install".into(),
@@ -1086,6 +1108,8 @@ impl App for Phone {
             "buy" => A::Buy,
             "restore" => A::Restore,
             "manage-subscription" => A::ManageSubscription,
+            "redeem" => A::Redeem,
+            "rate" => A::Rate,
             "diagnostics" => A::Diagnostics,
             "copy-install" => A::CopyInstall,
             "share-install" => A::ShareInstall,
@@ -1159,7 +1183,7 @@ impl Phone {
     fn save(&self) {
         let real = if self.sample.is_some() { &self.parked } else { &self.macs };
         let macs = real.iter().map(|m| m.saved.clone()).collect();
-        self.store.save(&store::State { macs, settings: self.settings.clone(), consent_asked: self.consent_asked, items_pick: self.items_pick.clone(), tickets: self.tickets.clone() });
+        self.store.save(&store::State { macs, settings: self.settings.clone(), consent_asked: self.consent_asked, items_pick: self.items_pick.clone(), tickets: self.tickets.clone(), review: self.review });
     }
 
     /// At the first frame: the keys from the Keychain, then the links.
@@ -1925,6 +1949,11 @@ impl Phone {
             Action::Buy => remote::buy(cx),
             Action::Restore => remote::restore(cx),
             Action::ManageSubscription => remote::manage(cx),
+            Action::Redeem => {
+                self.redeeming = true;
+                remote::redeem(cx);
+            }
+            Action::Rate => cx.open_url(if self.android { PLAY_REVIEW_URL } else { APP_STORE_REVIEW_URL }),
             Action::CopyInstall => {
                 cx.copy(ui::INSTALL);
                 self.say("Command copied. Paste it in a terminal on your Mac.", cx);
@@ -3095,9 +3124,12 @@ impl Phone {
             remote::Event::State(sub) => {
                 let new = sub.active && sub.jws != self.sub.jws;
                 let bought = new && matches!(self.sheet, Some(Sheet::Subscribe));
+                let redeemed = sub.active && !self.sub.active && std::mem::take(&mut self.redeeming);
                 self.sub = sub;
                 if bought {
                     self.sheet = None;
+                }
+                if bought || redeemed {
                     cx.haptic(Haptic::Success);
                     self.say("Remote access is on.", cx);
                 }
@@ -3271,6 +3303,29 @@ impl Phone {
         }
     }
 
+    /// The store's rating prompt: on the home screen with nothing waiting, asked or in the way. Never during a question or an unlock.
+    fn maybe_ask_review(&mut self, cx: &mut Cx) {
+        let home = self.nav.top() == &Screen::Home && self.tab == Tab::Masters;
+        let busy = self.sample.is_some()
+            || self.sheet.is_some()
+            || self.viewer.is_some()
+            || self.secret.is_some()
+            || self.guarded.is_some()
+            || self.answering.is_some()
+            || self.banner.is_some()
+            || self.pairing.is_some()
+            || !self.unlock_calls.is_empty()
+            || self.widget_tap.is_some()
+            || self.macs.iter().any(|m| m.unlocking)
+            || !self.asks().is_empty();
+        let now = now_ms();
+        if home && !busy && self.review.due(now) {
+            self.review.asked = now;
+            self.save();
+            review::ask(cx);
+        }
+    }
+
     fn reply(&mut self, mac_id: &str, msg: Value, cx: &mut Cx) {
         let Some((_, what)) = msg["rid"].as_u64().and_then(|r| self.pending.remove(&r)) else { return };
         if matches!(what, Pending::Answer(_) | Pending::Keys) {
@@ -3278,6 +3333,11 @@ impl Phone {
         }
         let ok = msg["ok"] == true;
         let code = msg["code"].as_str().unwrap_or("");
+        // an answer the Mac took is a use of the app the rating counts
+        if ok && matches!(what, Pending::Answer(_)) && self.mac(mac_id).is_some_and(|m| !m.sample) {
+            self.review.answered(now_ms());
+            self.save();
+        }
         match what {
             Pending::Feed { key, older } => {
                 let chat = self.chats.entry(key.clone()).or_default();

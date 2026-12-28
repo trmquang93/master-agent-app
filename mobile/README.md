@@ -30,6 +30,8 @@ It needs `master-agent hub unlock on` at the Mac.
 | Same Wi-Fi, or Tailscale | nothing: free |
 | Any other network | **Remote Access**: $0.99 a month, 7 days free for new subscribers. In the app: **Get** on the Mac's card, or Settings |
 
+Given an offer code (iPhone, iPad): **Settings** > **Redeem code**.
+
 A Mac paired before this needs a new code (`s` or `v` on the panel) once. The Mac must be awake; it stays so while plugged in. [Terms](TERMS.md), [privacy](PRIVACY.md).
 
 No Mac at hand: **Try the demo**, or point **Pair a Mac** at [the demo code](assets/demo-qr.png). The demo is made-up sample data inside the app: nothing is sent, no key is made or changed, and the code never expires.

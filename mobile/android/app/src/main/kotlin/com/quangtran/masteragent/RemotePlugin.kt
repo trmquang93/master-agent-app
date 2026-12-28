@@ -35,7 +35,7 @@ class RemotePlugin : RustCanvasPlugin {
     override fun call(call: RustCanvasCall) {
         when (call.op) {
             "status" -> {}
-            "buy", "restore", "manage" -> env?.ctx?.emit("failed", mapOf("why" to "Not sold in the Android app."))
+            "buy", "restore", "manage", "redeem" -> env?.ctx?.emit("failed", mapOf("why" to "Not sold in the Android app."))
             else -> env?.ctx?.fail(call.token, "unknown op '${call.op}'")
         }
     }

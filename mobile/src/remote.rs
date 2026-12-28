@@ -41,6 +41,10 @@ pub fn buy(cx: &mut Cx) {
 pub fn restore(cx: &mut Cx) {
     cx.plugin(NS).notify("restore", json!({}));
 }
+/// The App Store's sheet for an offer code; a redeemed subscription comes back as `state`.
+pub fn redeem(cx: &mut Cx) {
+    cx.plugin(NS).notify("redeem", json!({}));
+}
 /// The App Store's sheet of subscriptions.
 pub fn manage(cx: &mut Cx) {
     cx.plugin(NS).notify("manage", json!({}));

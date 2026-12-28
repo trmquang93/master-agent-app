@@ -90,6 +90,8 @@ pub struct State {
     pub items_pick: Option<ItemsPick>,
     /// by relay address
     pub tickets: BTreeMap<String, Ticket>,
+    /// when the store's rating prompt is due
+    pub review: crate::review::Record,
 }
 
 pub struct Store {
