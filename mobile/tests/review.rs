@@ -45,6 +45,8 @@ fn settings_rates_in_the_store_of_this_phone() {
 #[test]
 fn redeem_code_opens_the_app_stores_sheet_and_remote_access_comes_on_at_once() {
     let mut app = start("redeem");
+    // the section is offered only in a build with a relay
+    app.rt.app.relay = Some("https://relay.example".into());
     let seen = settings(&mut app);
     assert!(seen.contains("Redeem code"), "{seen}");
     app.cmd("plugin remote calls");
@@ -69,6 +71,7 @@ fn a_subscription_the_app_finds_by_itself_is_not_announced() {
 #[test]
 fn nothing_is_sold_or_redeemed_on_android() {
     let mut app = start("redeem-android");
+    app.rt.app.relay = Some("https://relay.example".into());
     app.rt.app.android = true;
     let seen = settings(&mut app);
     assert!(!seen.contains("Redeem code"), "{seen}");
