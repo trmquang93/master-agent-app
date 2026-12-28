@@ -121,7 +121,7 @@ pub fn widget_ask(mac: String, key: String, lock: bool, wait_ms: u32) -> String 
     let answer = |state: &str, error: Option<&str>| record(state, crate::now_ms(), error);
     let (Ok(mac), Ok(key)) = (serde_json::from_str::<WidgetMac>(&mac), B64.decode(key)) else { return answer("unpaired", lock.then_some("Open the app once. Nothing was done.")) };
     // a look by itself is a probe: it keeps no pairing alive at the Mac. A tap on Lock is the person.
-    let spec = Spec { conn: 0, addrs: mac.addrs, remote: mac.remote, pass: mac.pass, relay_only: false, start: Start::Paired { device: mac.device, key }, name: String::new(), probe: !lock };
+    let spec = Spec { conn: 0, addrs: mac.addrs, remote: mac.remote, relay: crate::built_relay(), pass: mac.pass, relay_only: false, start: Start::Paired { device: mac.device, key }, name: String::new(), probe: !lock };
     match link::visit(&spec, lock, Duration::from_millis(wait_ms.into())) {
         Visit::Unreachable => answer("unreachable", lock.then_some("Can't reach the Mac. Nothing was done.")),
         Visit::Refused(why) => match why.as_str() {

@@ -35,7 +35,7 @@ A message that starts with `{` is plain; anything else is sealed.
 | pairing | `"pair":true`, `"epk":<base64 X25519 public key>`, `"box"` | the QR secret |
 | paired | `"device":<id>`, `"box"`, `"epk":<base64 X25519 public key>` (optional on the Mac's network, **required through the relay**) | the device key |
 
-`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios","parts":true}`. `parts`: the device takes [big messages in parts](#parts). `probe`: `true` for a passive look (the home-screen widget): it does not renew the pairing's 7 days, marks no window watched, gets no secret requests and does not count as connected.
+`box` = sealed `{"proto":[min,max],"name":"My iPhone","platform":"ios","parts":true,"relay":"https://relay.example"}`. `relay`: the one relay address the app is built with, `""` when it has none; an older app and the web page leave it out. When it says so and this Mac uses another, the panel and `hub status` tell the person to build the app with this address. `parts`: the device takes [big messages in parts](#parts). `probe`: `true` for a passive look (the home-screen widget): it does not renew the pairing's 7 days, marks no window watched, gets no secret requests and does not count as connected.
 
 `welcome`: `{"t":"welcome","proto":1,"upgrade":null|"mac"|"app","mode":"control"|"view","device":<id>,"mac":{"id","name"},"addrs":["host:port",...],"relay":<url>|null,"remote":{"url","room"}|null,"version":"0.9.1","epk":<base64, pairing and forward secrecy>,"screen_state":true}`. `screen_state`: this hub says what the screen is (before `ready`, to a device that may hear it) and takes `lock`.
 
@@ -219,7 +219,7 @@ phone ── push_register {ticket} ──> hub
 hub ── {ticket, sealed} ──> relay ── Apple / Google ──> phone, which opens `sealed`
 ```
 
-The relay is [`relay/`](../../relay/README.md). `<relay>` is `welcome.relay` of that Mac: the app holds no relay address of its own. Keep the latest one with the device key; Macs that name different relays each need their own registration. `null`: this Mac sends no notifications, say so in the app.
+The relay is [`relay/`](../../relay/README.md). The app is built with one relay address and uses no other: `welcome.relay` of a Mac only says whether it sends notifications through that one (the app registers there) or through another (the app registers nowhere for that Mac, and says so). `null`: this Mac sends no notifications, say so in the app.
 
 | | |
 |---|---|
@@ -263,7 +263,7 @@ phone ── wss ──> relay (one room per Mac) <── wss ── hub      1 
                    phone socket ⇄ data socket                 + 1 data socket per connected phone
 ```
 
-A Mac uses the relay only while remote access is on for a paired device or for the code on offer. The relay's address is the one of [Notifications](#notifications); `https://` means `wss://`, `http://127.0.0.1:` (tests) `ws://`.
+A Mac uses the relay only while remote access is on for a paired device or for the code on offer. The app dials a room only at the address it is built with: an `r` in a code or a `remote.url` that names another is ignored. The relay's address is the one of [Notifications](#notifications); `https://` means `wss://`, `http://127.0.0.1:` (tests) `ws://`.
 
 ### Names
 

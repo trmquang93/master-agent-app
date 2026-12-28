@@ -45,6 +45,16 @@ use base64::Engine as _;
 /// The "local network only" switch (PLAN section 4, App Review 4.2.7): off. On, the app refuses addresses outside the local network,
 /// VPN ones included.
 pub const LOCAL_ONLY: bool = false;
+/// The one relay this build of the app uses, from `MA_RELAY_URL` at build time (build-ios.sh, build-android.sh). Nothing a Mac, a code
+/// or a stored file names takes its place. None: no relay.
+const BUILT_RELAY: Option<&str> = option_env!("MA_RELAY_URL");
+/// What is said of a Mac that uses another relay.
+pub(crate) const OTHER_RELAY: &str = "This app can't use this Mac's relay.";
+
+pub(crate) fn built_relay() -> Option<String> {
+    let url = BUILT_RELAY?.trim().trim_end_matches('/');
+    wire::safe_relay(url).then(|| url.to_string())
+}
 pub const PRIVACY_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/PRIVACY.md";
 pub const HELP_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/README.md";
 pub const TERMS_URL: &str = "https://github.com/trmquang93/master-agent-app/blob/main/mobile/TERMS.md";
@@ -100,6 +110,8 @@ pub enum Fail {
     Unreachable,
     /// "local network only" and the code has no local address
     NotLocal,
+    /// the Mac did not answer on the network, and its code names a relay this app cannot use
+    OtherRelay,
     Camera,
 }
 
@@ -444,16 +456,16 @@ struct Pairing {
     addrs: Vec<String>,
     /// the code offers the relay too
     anywhere: bool,
+    /// the code names a relay this app cannot use
+    other: bool,
 }
 
 #[derive(Default)]
 struct PushState {
     token: String,
     service: String,
-    /// relays still waiting to be asked
-    queue: Vec<String>,
-    /// the one whose ticket is on its way
-    waiting: Option<String>,
+    /// the relay's ticket is on its way
+    waiting: bool,
 }
 
 pub struct Phone {
@@ -567,11 +579,13 @@ pub struct Phone {
     pub local_only: bool,
     /// debug aid: connect through the relay only
     pub relay_only: bool,
+    /// the relay of this build ([BUILT_RELAY]); a test sets its own
+    pub relay: Option<String>,
     pub sub: remote::Subscription,
-    /// by relay address; kept in memory only
-    passes: HashMap<String, String>,
-    /// the relays whose pass is on its way
-    fetching: HashSet<String>,
+    /// the relay's pass; kept in memory only
+    pass: Option<String>,
+    /// the pass is on its way
+    fetching: bool,
     /// the app clock of the last frame, for the toast
     now: u64,
     /// earlier messages arrived above this entry: the view says how far down it now is, the next tick scrolls by it
@@ -670,10 +684,11 @@ impl App for Phone {
             sealed_later: None,
             local_only: LOCAL_ONLY,
             relay_only: cfg!(debug_assertions) && std::env::var_os("MA_RELAY_ONLY").is_some(),
+            relay: built_relay(),
             sub: Default::default(),
             android: cfg!(target_os = "android"),
-            passes: HashMap::new(),
-            fetching: HashSet::new(),
+            pass: None,
+            fetching: false,
             now: 0,
             anchor: None,
             anchor_dy: Cell::new(None),
@@ -1111,6 +1126,17 @@ impl Phone {
         self.pairing.as_ref().is_some_and(|p| p.anywhere)
     }
 
+    /// Whether `url` is the relay this app was built with.
+    pub(crate) fn ours(&self, url: Option<&str>) -> bool {
+        url.is_some() && url == self.relay.as_deref()
+    }
+
+    /// The Mac names a relay this app cannot use: nothing is connected or sent there.
+    pub fn other_relay(&self, mac: &Mac) -> bool {
+        let named = [mac.saved.remote.as_ref().map(|r| r.url.as_str()), mac.saved.relay.as_deref()];
+        named.into_iter().flatten().any(|url| !self.ours(Some(url)))
+    }
+
     pub fn sample_on(&self) -> bool {
         self.sample.is_some()
     }
@@ -1139,6 +1165,9 @@ impl Phone {
     /// At the first frame: the keys from the Keychain, then the links.
     fn start(&mut self, cx: &mut Cx) {
         remote::status(cx);
+        // a ticket is good at the relay that made it, and an update may have been built with another
+        let relay = self.relay.clone();
+        self.tickets.retain(|url, _| Some(url) == relay.as_ref());
         if std::mem::take(&mut self.fresh) {
             let token = rustcanvas_plugin_secure::get(cx, DEVICE_INDEX, Scope::App);
             self.secure.insert(token, DEVICE_INDEX.into());
@@ -1161,13 +1190,13 @@ impl Phone {
         self.next_conn += 1;
         let (local_only, relay_only) = (self.local_only, self.relay_only);
         let mailbox = self.mailbox.clone();
-        let pass = self.mac(id).and_then(|m| m.saved.remote.as_ref()).and_then(|r| self.passes.get(&r.url)).cloned();
+        let (pass, relay) = (self.pass.clone(), self.relay.clone());
         let name = device_name(self.android);
         let Some(mac) = self.mac_mut(id) else { return };
         let Some(key) = mac.key.clone() else { return };
         let addrs = mac.saved.addrs.iter().filter(|a| !local_only || wire::is_local(a)).cloned().collect();
         let remote = mac.saved.remote.clone().filter(|_| !local_only);
-        let spec = Spec { conn, addrs, remote, pass, relay_only, start: Start::Paired { device: mac.saved.device.clone(), key }, name, probe: false };
+        let spec = Spec { conn, addrs, remote, relay, pass, relay_only, start: Start::Paired { device: mac.saved.device.clone(), key }, name, probe: false };
         mac.net = Net::Connecting;
         mac.ready = false;
         mac.link = Some(Link::open(spec, mailbox));
@@ -1872,7 +1901,7 @@ impl Phone {
             // the first Mac that can send notifications asks about them, once
             Action::OpenPaired(mac) => {
                 self.nav.pop(cx);
-                let reachable = self.macs.iter().any(|m| m.saved.id == mac && !m.sample && m.saved.relay.is_some());
+                let reachable = self.macs.iter().any(|m| m.saved.id == mac && !m.sample && self.ours(m.saved.relay.as_deref()));
                 if reachable && !self.consent_asked {
                     self.nav.push(Screen::Consent, cx);
                 }
@@ -2096,8 +2125,8 @@ impl Phone {
             name: m.saved.name.clone(),
             device: m.saved.device.clone(),
             addrs: m.saved.addrs.clone(),
-            remote: m.saved.remote.clone(),
-            pass: m.saved.remote.as_ref().and_then(|r| self.passes.get(&r.url)).cloned(),
+            remote: m.saved.remote.clone().filter(|r| self.ours(Some(&r.url))),
+            pass: self.pass.clone().filter(|_| self.ours(m.saved.remote.as_ref().map(|r| r.url.as_str()))),
         };
         Some(real.iter().filter(|m| m.key.is_some() && m.net != Net::Unpaired).map(mac).collect())
     }
@@ -2862,9 +2891,10 @@ impl Phone {
         let conn = self.next_conn;
         self.next_conn += 1;
         let remote = url.remote.filter(|_| !self.local_only);
-        let anywhere = remote.is_some();
-        let spec = Spec { conn, addrs: addrs.clone(), remote, pass: None, relay_only: self.relay_only, start: Start::Pair { secret: url.secret }, name: device_name(self.android), probe: false };
-        self.pairing = Some(Pairing { conn, link: Link::open(spec, self.mailbox.clone()), addrs, anywhere });
+        let anywhere = remote.as_ref().is_some_and(|r| self.ours(Some(&r.url)));
+        let other = remote.is_some() && !anywhere;
+        let spec = Spec { conn, addrs: addrs.clone(), remote, relay: self.relay.clone(), pass: None, relay_only: self.relay_only, start: Start::Pair { secret: url.secret }, name: device_name(self.android), probe: false };
+        self.pairing = Some(Pairing { conn, link: Link::open(spec, self.mailbox.clone()), addrs, anywhere, other });
         while self.nav.can_pop() {
             self.nav.pop(cx);
         }
@@ -2877,8 +2907,12 @@ impl Phone {
             match name {
                 "welcome" => self.paired(v, cx),
                 "denied" | "unreachable" => {
-                    self.pairing = None;
-                    let why = if name == "denied" { Fail::Code } else { Fail::Unreachable };
+                    let other = self.pairing.take().is_some_and(|p| p.other);
+                    let why = match name {
+                        "denied" => Fail::Code,
+                        _ if other => Fail::OtherRelay,
+                        _ => Fail::Unreachable,
+                    };
                     while self.nav.can_pop() {
                         self.nav.pop(cx);
                     }
@@ -3007,32 +3041,35 @@ impl Phone {
 
     /// The relay of this Mac refused the phone for want of a pass: asks it for one, with the subscription's signed transaction.
     fn need_pass(&mut self, id: &str) {
-        let Some(url) = self.mac(id).and_then(|m| m.saved.remote.as_ref()).map(|r| r.url.clone()) else { return };
+        if !self.mac(id).is_some_and(|m| self.ours(m.saved.remote.as_ref().map(|r| r.url.as_str()))) {
+            return;
+        }
+        let Some(url) = self.relay.clone() else { return };
         // the one there was did not open the door
-        self.passes.remove(&url);
-        if self.sub.jws.is_empty() || !wire::safe_relay(&url) {
+        self.pass = None;
+        if self.sub.jws.is_empty() {
             if let Some(m) = self.mac_mut(id) {
                 m.pass_needed = true;
             }
             return;
         }
-        if self.fetching.insert(url.clone()) {
+        if !std::mem::replace(&mut self.fetching, true) {
             let (body, mailbox) = (json!({ "jws": self.sub.jws }).to_string(), self.mailbox.clone());
             std::thread::spawn(move || {
                 let got = native::native().fetch(format!("{url}/v1/pass"), body);
                 let pass = serde_json::from_str::<Value>(&got.body).ok().and_then(|v| v["pass"].as_str().map(String::from));
-                mailbox.post(PluginEvent::new("pass", "answered", &json!({ "relay": url, "status": got.status, "pass": pass })));
+                mailbox.post(PluginEvent::new("pass", "answered", &json!({ "status": got.status, "pass": pass })));
             });
         }
     }
 
     fn got_pass(&mut self, v: Value, cx: &mut Cx) {
-        let url = v["relay"].as_str().unwrap_or("").to_string();
-        self.fetching.remove(&url);
-        let at = |m: &Mac| m.saved.remote.as_ref().is_some_and(|r| r.url == url);
+        self.fetching = false;
+        let relay = self.relay.clone();
+        let at = |m: &Mac| m.saved.remote.as_ref().is_some_and(|r| Some(&r.url) == relay.as_ref());
         match (v["status"].as_u64(), v["pass"].as_str()) {
             (Some(200), Some(pass)) => {
-                self.passes.insert(url.clone(), pass.to_string());
+                self.pass = Some(pass.to_string());
                 for m in self.macs.iter_mut().filter(|m| at(m)) {
                     m.pass_needed = false;
                     if let Some(l) = &m.link {
@@ -3183,7 +3220,7 @@ impl Phone {
                     if let Some(t) = relay.as_ref().and_then(|r| self.tickets.get(r)).map(|t| t.ticket.clone()) {
                         self.request(mac_id, json!({"op": "push_register", "ticket": t, "clears": true, "stops": true}), Pending::Ticket, cx);
                     }
-                    self.register_relays(cx);
+                    self.register_relay(cx);
                 }
                 self.open_waiting(cx);
                 if let Some(k) = self.open_chat().filter(|k| k.mac == mac_id).cloned() {
@@ -3546,7 +3583,7 @@ impl Phone {
                 self.push.token = device.token;
                 self.push.service = push::service(&device.environment).to_string();
                 self.share_push_keys(cx);
-                self.register_relays(cx);
+                self.register_relay(cx);
             }
             PushEvent::Failed { why, .. } => {
                 self.settings.notify = false;
@@ -3603,36 +3640,26 @@ impl Phone {
         }
     }
 
-    /// Asks each relay without a fresh ticket for one, one at a time: the ticket push does not say whose it is.
-    fn register_relays(&mut self, cx: &mut Cx) {
-        if self.push.token.is_empty() || !self.settings.notify {
+    /// Asks the relay for a ticket when there is no fresh one and a Mac sends its notifications through it.
+    fn register_relay(&mut self, _cx: &mut Cx) {
+        if self.push.token.is_empty() || !self.settings.notify || self.push.waiting {
             return;
         }
-        let now = now_ms();
-        for relay in self.macs.iter().filter(|m| !m.sample).filter_map(|m| m.saved.relay.clone()) {
-            let fresh = self.tickets.get(&relay).is_some_and(|t| t.token == self.push.token && now.saturating_sub(t.at) < push::RENEW_MS);
-            if !fresh && self.push.waiting.as_ref() != Some(&relay) && !self.push.queue.contains(&relay) {
-                self.push.queue.push(relay);
-            }
-        }
-        self.next_relay(cx);
-    }
-
-    fn next_relay(&mut self, _cx: &mut Cx) {
-        if self.push.waiting.is_some() || self.push.queue.is_empty() {
+        let Some(relay) = self.relay.clone() else { return };
+        let fresh = self.tickets.get(&relay).is_some_and(|t| t.token == self.push.token && now_ms().saturating_sub(t.at) < push::RENEW_MS);
+        if fresh || !self.macs.iter().any(|m| !m.sample && self.ours(m.saved.relay.as_deref())) {
             return;
         }
-        let relay = self.push.queue.remove(0);
-        self.push.waiting = Some(relay.clone());
+        self.push.waiting = true;
         let (service, token, mailbox) = (self.push.service.clone(), self.push.token.clone(), self.mailbox.clone());
         std::thread::spawn(move || {
             let status = push::register(&relay, &service, &token);
-            mailbox.post(PluginEvent::new("relay", "registered", &json!({"relay": relay, "status": status})));
+            mailbox.post(PluginEvent::new("relay", "registered", &json!({"status": status})));
         });
     }
 
     fn got_ticket(&mut self, ticket: &str, cx: &mut Cx) {
-        let Some(relay) = self.push.waiting.take() else { return };
+        let Some(relay) = self.relay.clone().filter(|_| std::mem::take(&mut self.push.waiting)) else { return };
         self.tickets.insert(relay.clone(), Ticket { ticket: ticket.to_string(), token: self.push.token.clone(), at: now_ms() });
         self.save();
         rustcanvas_plugin_secure::delete(cx, PUSH_TICKET, Scope::Shared);
@@ -3640,7 +3667,6 @@ impl Phone {
         for id in ids {
             self.request(&id, json!({"op": "push_register", "ticket": ticket, "clears": true, "stops": true}), Pending::Ticket, cx);
         }
-        self.next_relay(cx);
     }
 
     /// For a bug report: what the app knows about itself. No chat, no command, no path, no address.

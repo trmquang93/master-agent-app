@@ -153,6 +153,7 @@ impl HubCtl for Panel {
                     None => Tail::No,
                 },
                 anywhere: d["remote"] == true,
+                relay_needed: d["relay_needed"].as_str().map(String::from),
             })
             .collect();
         HubStatus {

@@ -69,6 +69,9 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
         for mac in &app.macs {
             mac_head(app, p, x, y, w, mac);
             y += 25.0;
+            if app.other_relay(mac) {
+                y += p.para(crate::OTHER_RELAY, x + 4.0, y, w - 8.0, 13.0, false, c.busy_t, 2, L) + 8.0;
+            }
             if mac.can_unlock() {
                 y += unlock_button(p, x, y, w, mac);
             }
@@ -328,6 +331,10 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32, head: Head, select
         if !silent.is_empty() {
             y += 8.0;
             y += p.para(&format!("{} sends no notifications: no relay is set up there.", silent.join(", ")), x + 4.0, y, w - 8.0, 13.0, false, c.busy_t, 3, L);
+        }
+        for mac in app.macs.iter().filter(|m| m.saved.relay.is_some() && !app.ours(m.saved.relay.as_deref())) {
+            y += 8.0;
+            y += p.para(&format!("{} sends no notifications: this app can't use its relay.", mac.saved.name), x + 4.0, y, w - 8.0, 13.0, false, c.busy_t, 3, L);
         }
         y += 18.0;
 

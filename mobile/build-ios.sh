@@ -11,6 +11,7 @@ MODE="${1:-release}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 [ -d vendor/rustcanvas/rustcanvas ] || { echo "error: no vendor/rustcanvas: run ./setup.sh <rustcanvas checkout>" >&2; exit 1; }
+. ./relay-address.sh
 # a release is built from the reviewed commit, whatever the checkout was switched to since setup
 [ "$MODE" != release ] || ./check-rustcanvas.sh vendor/rustcanvas
 

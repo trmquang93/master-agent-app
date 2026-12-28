@@ -65,6 +65,7 @@ fn run(name: &str, over_relay: bool) {
     let mac = Mac::start(name, &bin, relay.as_ref().map(|r| r.url.as_str()), &[("FAKE_LOG", &log)]);
     let mut app = start(name);
     app.rt.app.relay_only = over_relay;
+    app.rt.app.relay = relay.as_ref().map(|r| r.url.clone());
     app.until("the hub sees the daemon", |_| mac.admin(json!({"t": "admin", "cmd": "status"})).is_some_and(|s| s["masters"] == 1));
     let pairing = mac.admin(json!({"t": "admin", "cmd": "pair", "mode": "control"})).unwrap()["pairing"]["url"].as_str().unwrap().to_string();
     if let Some(r) = &relay {

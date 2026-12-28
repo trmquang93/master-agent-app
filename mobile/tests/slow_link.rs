@@ -154,6 +154,8 @@ fn world(name: &str, bin: &str, over_relay: bool) -> World {
     let mac = Mac::start(name, bin, url.as_deref(), &[]);
     let mut app = start(name);
     app.rt.app.relay_only = over_relay;
+    // over the relay the app dials the line that stands before it
+    app.rt.app.relay = url.clone();
     app.until("the hub sees the daemon", |_| mac.admin(json!({"t": "admin", "cmd": "status"})).is_some_and(|s| s["masters"] == 1));
     let mut pairing = mac.admin(json!({"t": "admin", "cmd": "pair", "mode": "control"})).unwrap()["pairing"]["url"].as_str().unwrap().to_string();
     let line = line.unwrap_or_else(|| {

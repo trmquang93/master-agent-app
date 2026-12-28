@@ -46,6 +46,8 @@ pub struct Device {
     pub stops: bool,
     /// it may come through the relay. A device paired before there was one stays without until it is switched on.
     pub remote: bool,
+    /// the one relay its app was built with, as it last said ("": none); None: it does not say (an older app, or a browser)
+    pub app_relay: Option<String>,
 }
 
 impl Device {
@@ -113,7 +115,7 @@ impl Store {
     pub fn save_devices(&self, devices: &[Device]) -> std::io::Result<()> {
         let list: Vec<Value> = devices
             .iter()
-            .map(|d| json!({"id": d.id, "key": B64.encode(d.key), "label": d.label, "mode": d.mode.name(), "created_ms": d.created_ms, "last_seen_ms": d.last_seen_ms, "tailnet": d.tailnet, "push": d.push, "clears": d.clears, "stops": d.stops, "remote": d.remote}))
+            .map(|d| json!({"id": d.id, "key": B64.encode(d.key), "label": d.label, "mode": d.mode.name(), "created_ms": d.created_ms, "last_seen_ms": d.last_seen_ms, "tailnet": d.tailnet, "push": d.push, "clears": d.clears, "stops": d.stops, "remote": d.remote, "app_relay": d.app_relay}))
             .collect();
         write_private(&self.dir.join("devices.json"), &json!({"devices": list}))
     }
@@ -146,6 +148,7 @@ pub fn devices_in(dir: &Path) -> Vec<Device> {
                 clears: d["clears"].as_bool().unwrap_or(false),
                 stops: d["stops"].as_bool().unwrap_or(false),
                 remote: d["remote"].as_bool().unwrap_or(false),
+                app_relay: d["app_relay"].as_str().map(String::from),
             })
         })
         .collect()
@@ -156,7 +159,7 @@ mod tests {
     use super::*;
 
     fn device(last_seen_ms: u64) -> Device {
-        Device { id: "a1".into(), key: [9; 32], label: "iPhone".into(), mode: Mode::View, created_ms: 1, last_seen_ms, tailnet: true, push: Some("ticket".into()), clears: true, stops: true, remote: true }
+        Device { id: "a1".into(), key: [9; 32], label: "iPhone".into(), mode: Mode::View, created_ms: 1, last_seen_ms, tailnet: true, push: Some("ticket".into()), clears: true, stops: true, remote: true, app_relay: Some(String::new()) }
     }
 
     #[test]

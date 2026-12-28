@@ -42,6 +42,7 @@ The phone reaches the Mac through the [relay](../../relay/README.md) when it is 
 | Same network | the phone still connects directly; the relay is the last thing tried |
 | The Mac | stays awake while this is on and it is plugged in. Asleep, it cannot be reached |
 | Cost | the official relay asks for the app's subscription. Pairing, the same Wi-Fi, Tailscale and your own relay are free |
+| Your own relay | the app uses only the relay it was built with: [build it with yours](../../mobile/README.md#your-own-relay). The panel says so when a paired phone's app was built for another |
 
 **A phone paired with control can then act on this Mac from any network.** Revoke it on the panel (`d`) if it is lost. A new pairing is announced in the open windows.
 

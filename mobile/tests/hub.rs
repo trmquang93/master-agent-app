@@ -60,6 +60,7 @@ fn pair_read_answer_and_send_over_a_real_hub() {
     };
     let hub = Hub::start(&std::fs::canonicalize(bin).unwrap().display().to_string());
     let mut app = start("hub");
+    app.rt.app.relay = Some("http://127.0.0.1:9".into());
     app.cmd(&format!("plugin qr set {}", serde_json::json!({"text": hub.url})));
     app.tap("pair");
     app.until("the Mac is paired and says its windows", |a| {
@@ -177,6 +178,7 @@ fn hub_bin() -> Option<String> {
 
 fn paired(name: &str, url: &str) -> App {
     let mut app = start(name);
+    app.rt.app.relay = Some("http://127.0.0.1:9".into());
     app.cmd(&format!("plugin qr set {}", serde_json::json!({ "text": url })));
     app.tap("pair");
     app.until("paired", |a| a.rt.app.macs.first().is_some_and(|m| m.net == Net::Online && m.saved.masters.len() == 3));

@@ -215,12 +215,16 @@ fn print_status(v: &Value) {
             format!("seen {} min ago", crate::remote::unix_ms().saturating_sub(d["last_seen_ms"].as_u64().unwrap_or(0)) / 60_000)
         };
         let tail = match d["tailscale"].as_str() {
+            _ if d["relay_needed"].is_string() => "  cannot use this relay",
             _ if d["remote"] == true && v["remote"]["relay"] == true => "  anywhere",
             Some("needs") => "  needs Tailscale on the phone",
             Some(_) => "  last came over Tailscale",
             None => "",
         };
         println!("device {}  {}  {}  {seen}{tail}", d["id"].as_str().unwrap_or("?"), d["label"].as_str().unwrap_or("?"), d["mode"].as_str().unwrap_or("?"));
+        if let Some(url) = d["relay_needed"].as_str() {
+            println!("  its app was not built for this Mac's relay: build the app from source with MA_RELAY_URL={url} to use it");
+        }
     }
 }
 

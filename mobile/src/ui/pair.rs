@@ -74,6 +74,7 @@ pub fn fail(p: &mut P, why: Fail, android: bool) {
         Fail::NotOurs => ("Not a pairing code", "This QR code is not from master-agent. Nothing was paired."),
         Fail::Newer => ("Update this app", "The code is from a newer master-agent than this app knows. Nothing was paired."),
         Fail::Unreachable => ("Your Mac did not answer", "Check that the phone and the Mac are on the same network, and that the Mac is awake. Nothing was paired."),
+        Fail::OtherRelay => ("This app can't use that Mac's relay", "Connect the phone to the same Wi-Fi as the Mac, then scan a new code. Nothing was paired."),
         Fail::NotLocal => ("Not on your network", "Connect the phone and the Mac to the same Wi-Fi, then scan a new code. Nothing was paired."),
         Fail::Camera if android => ("The camera is off", "Allow the camera for Master Agent in the phone's Settings, then scan again."),
         Fail::Camera => ("The camera is off", "Allow the camera for Master Agent in the iPhone's Settings, then scan again."),
@@ -148,8 +149,14 @@ pub fn mac(app: &Phone, p: &mut P, mac_id: &str, back: bool) {
     }
     let can = mac.saved.mode == "control";
     let version = if mac.version.is_empty() { "—".to_string() } else { mac.version.clone() };
+    let other = app.other_relay(mac);
+    if other {
+        y += p.para(crate::OTHER_RELAY, 20.0, y, w - 40.0, 13.0, false, c.busy_t, 2, L) + 10.0;
+    }
     let anywhere = if mac.saved.outdated {
         "Update master-agent on your Mac"
+    } else if mac.saved.remote.as_ref().is_some_and(|r| !app.ours(Some(&r.url))) {
+        "Not with this app"
     } else if mac.saved.remote.is_none() {
         "Off on this Mac"
     } else if mac.pass_needed {
@@ -157,7 +164,7 @@ pub fn mac(app: &Phone, p: &mut P, mac_id: &str, back: bool) {
     } else {
         "On"
     };
-    let mut rows = vec![("This device", if can { "Control" } else { "View only" }.to_string()), ("master-agent", version), ("Masters", mac.saved.masters.len().to_string()), ("Notifications", if mac.saved.relay.is_some() || mac.sample { "Available" } else { "Not set up on this Mac" }.to_string())];
+    let mut rows = vec![("This device", if can { "Control" } else { "View only" }.to_string()), ("master-agent", version), ("Masters", mac.saved.masters.len().to_string()), ("Notifications", if app.ours(mac.saved.relay.as_deref()) || mac.sample { "Available" } else if mac.saved.relay.is_some() { "Not with this app" } else { "Not set up on this Mac" }.to_string())];
     if !mac.sample {
         rows.push(("From anywhere", anywhere.to_string()));
     }

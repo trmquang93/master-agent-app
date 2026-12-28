@@ -49,6 +49,8 @@ const MAX_WAITING_RELAY: usize = 8;
 const HELLO_WAIT_RELAY: Duration = Duration::from_secs(10);
 /// The most devices the relay is told of (its limit): the most recently seen.
 const MAX_ALLOW: usize = 64;
+/// The longest relay address an app is believed to be built with.
+const MAX_RELAY_URL: usize = 300;
 /// The biggest message the relay passes to a phone.
 const MAX_RELAY_DOWN: usize = 2 << 20;
 const MAX_PER_SEC: u32 = 300;
@@ -290,6 +292,8 @@ struct State {
     next: u64,
     /// there is a relay to send notifications through
     notifications: bool,
+    /// its address
+    push_at: Option<String>,
     /// a secret is being asked for: one at a time
     asking: bool,
     secret: Option<Asked>,
@@ -414,6 +418,7 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
             tail_at: None,
             next: 0,
             notifications: push.url().is_some(),
+            push_at: push.url().map(String::from),
             asking: false,
             secret: None,
             asks: HashMap::new(),
@@ -865,6 +870,24 @@ fn web_urls(st: &State, code: &Code) -> Vec<String> {
     st.web.iter().filter_map(|_| st.web_host.as_ref().ok()).map(|h| format!("https://{h}/#v=1&k={k}")).collect()
 }
 
+/// The relay a phone's app says it was built with.
+fn app_relay(said: &Value) -> Option<String> {
+    said["relay"].as_str().filter(|url| url.len() <= MAX_RELAY_URL).map(String::from)
+}
+
+/// The relay of this Mac that the device's app was not built for, and so will not use; None: it was built for what this Mac uses, or
+/// it does not say.
+fn relay_needed<'a>(st: &'a State, d: &Device) -> Option<&'a str> {
+    let remote = st.relay_at.as_ref().filter(|_| d.remote).map(|(url, _)| url.as_str());
+    not_built_for(d.app_relay.as_deref(), [remote, st.push_at.as_deref()])
+}
+
+/// The first of this Mac's relays that an app built for `app` will not use.
+fn not_built_for<'a>(app: Option<&str>, mine: [Option<&'a str>; 2]) -> Option<&'a str> {
+    let app = app?;
+    mine.into_iter().flatten().find(|url| *url != app)
+}
+
 /// What a device has to know about Tailscale: nothing, that it needs it (no other address is served), or that it did last time.
 fn tailscale_need(plan: &net::Plan, d: &Device) -> Option<&'static str> {
     if !plan.hosts.is_empty() && plan.hosts.iter().all(|h| h.tailnet) {
@@ -880,9 +903,14 @@ fn device_list(st: &State, you: Option<&str>) -> Vec<Value> {
         .map(|d| {
             let connected = st.phones.values().filter(|p| p.device == d.id && !p.probe).count();
             let relayed = d.remote && st.relay_at.is_some();
-            json!({"id": d.id, "label": d.label, "mode": d.mode.name(), "connected": connected, "created_ms": d.created_ms, "last_seen_ms": d.last_seen_ms,
+            let mut v = json!({"id": d.id, "label": d.label, "mode": d.mode.name(), "connected": connected, "created_ms": d.created_ms, "last_seen_ms": d.last_seen_ms,
                    // with the relay it needs no Tailscale, whatever it last came over
-                   "tailscale": tailscale_need(&st.plan, d).filter(|_| !relayed), "remote": d.remote, "you": you == Some(d.id.as_str())})
+                   "tailscale": tailscale_need(&st.plan, d).filter(|_| !relayed), "remote": d.remote, "you": you == Some(d.id.as_str())});
+            // only where there is something to say
+            if let Some(url) = relay_needed(st, d) {
+                v["relay_needed"] = url.into();
+            }
+            v
         })
         .collect()
 }
@@ -1786,7 +1814,7 @@ fn hello(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream, 
         }
         let key = wire::device_key(&shared, &secret, &salt);
         let id = wire::hex(&wire::random::<8>());
-        st.devices.push(Device { id: id.clone(), key, label: clean_label(said["name"].as_str().unwrap_or("")), mode, created_ms: now, last_seen_ms: now, tailnet, push: None, clears: false, stops: false, remote });
+        st.devices.push(Device { id: id.clone(), key, label: clean_label(said["name"].as_str().unwrap_or("")), mode, created_ms: now, last_seen_ms: now, tailnet, push: None, clears: false, stops: false, remote, app_relay: app_relay(&said) });
         if !hub.opts.reusable_code {
             st.code = None;
         }
@@ -1805,6 +1833,7 @@ fn hello(hub: &Arc<Hub>, ws: &mut Ws, brx: &Receiver<Vec<u8>>, sock: TcpStream, 
         if !probe {
             (d.last_seen_ms, d.tailnet) = (now, tailnet);
         }
+        d.app_relay = app_relay(&said);
         let (id, mode, key) = (d.id.clone(), d.mode, d.key);
         // forward secrecy: asked for by the device, and required of one that comes through the relay
         let next = match auth["epk"].as_str() {
@@ -2135,13 +2164,27 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_warning_about_the_relay_is_only_for_an_app_that_says_it_was_built_for_another() {
+        let (mine, other) = ("https://mine.example", "https://other.example");
+        let needed = |said: Value, remote, push| not_built_for(app_relay(&said).as_deref(), [remote, push]).map(String::from);
+        // an app from before this and a browser do not say: no warning
+        assert_eq!(needed(json!({}), Some(mine), Some(mine)), None);
+        // the store's app at an official Mac, and a build of one's own at its own relay
+        assert_eq!(needed(json!({"relay": mine}), Some(mine), Some(mine)), None);
+        assert_eq!(needed(json!({"relay": other}), Some(mine), Some(mine)), Some(mine.to_string()));
+        assert_eq!(needed(json!({"relay": ""}), None, Some(mine)), Some(mine.to_string()), "built with none");
+        assert_eq!(needed(json!({"relay": mine}), Some(other), Some(mine)), Some(other.to_string()), "`remote.url` names another");
+        assert_eq!(needed(json!({"relay": other}), None, None), None, "a Mac with no relay has nothing to build for");
+    }
+
     fn plan(hosts: &[bool]) -> net::Plan {
         net::Plan { hosts: hosts.iter().map(|t| net::Host { name: "h".into(), tailnet: *t }).collect(), ..Default::default() }
     }
 
     #[test]
     fn the_device_list_says_when_the_phone_needs_tailscale() {
-        let mut d = Device { id: "a".into(), key: [0; 32], label: "p".into(), mode: Mode::View, created_ms: 0, last_seen_ms: 0, tailnet: false, push: None, clears: false, stops: false, remote: false };
+        let mut d = Device { id: "a".into(), key: [0; 32], label: "p".into(), mode: Mode::View, created_ms: 0, last_seen_ms: 0, tailnet: false, push: None, clears: false, stops: false, remote: false, app_relay: None };
         assert_eq!(tailscale_need(&plan(&[true, true]), &d), Some("needs"), "no other address is served");
         assert_eq!(tailscale_need(&plan(&[false, true]), &d), None, "it came over the LAN");
         d.tailnet = true;

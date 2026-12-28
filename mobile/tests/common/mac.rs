@@ -117,6 +117,17 @@ impl Mac {
         mac
     }
 
+    /// The hub stops and starts again on the same address with another `relay.url`; `gone`: what waits for the old one to be missed.
+    pub fn restart_hub(&mut self, bin: &str, listen: &str, relay: &str, gone: impl FnOnce()) {
+        let _ = self.admin(json!({"t": "admin", "cmd": "quit"}));
+        let mut hub = self.procs.remove(0);
+        let _ = hub.kill();
+        let _ = hub.wait();
+        gone();
+        std::fs::write(self.dir.join("hub/relay.url"), relay).unwrap();
+        self.run(bin, &["hub", "run"], "hub.out", &[("MASTER_AGENT_HUB_LISTEN", listen)]);
+    }
+
     pub fn admin(&self, msg: Value) -> Option<Value> {
         let s = UnixStream::connect(self.dir.join("s/hub.sock")).ok()?;
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();

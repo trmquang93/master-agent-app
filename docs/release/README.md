@@ -58,6 +58,8 @@ Tests: `scripts/test.sh`, see below. A red run leaves the edits in the tree (`gi
 
 ## The relay address
 
+The phone apps are built with it too, and use no other ([app](../../mobile/README.md#your-own-relay)): `mobile/build-ios.sh` and `build-android.sh` take `MA_RELAY_URL`, else the same file, and print `relay: built in`. A store build that prints `relay: none` has no notifications and no remote access: do not upload it.
+
 The hub's notifications go through a relay whose address is kept out of git ([hub](../hub/README.md#notifications)). `scripts/sign-release.sh` builds it into the published binaries from `~/.config/master-agent/hub/relay.url` on the maintainer's Mac (`MA_RELAY_URL` overrides it) and stops when there is none. CI's draft archives have no address: they are replaced before the release is published.
 
 ## scripts/test.sh: the suite, one command for every gate

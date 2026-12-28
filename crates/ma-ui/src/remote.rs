@@ -118,6 +118,8 @@ pub struct HubDevice {
     pub tail: Tail,
     /// it may come through the relay
     pub anywhere: bool,
+    /// this Mac's relay, when the device's app was built for another and so will not use it
+    pub relay_needed: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +165,21 @@ pub const WEB_WARNING: &str = "The page comes over HTTPS through Tailscale: the 
 
 /// What the switch says next to itself.
 pub const ANYWHERE_WARNING: &str = "A paired phone with control can act on this Mac from any network.";
+
+/// Why a paired phone will not use this Mac's relay, and what it takes; nothing when every app was built for it.
+fn relay_lines(st: &HubStatus) -> Vec<String> {
+    let mut l = Vec::new();
+    let mut urls: Vec<&str> = st.devices.iter().filter_map(|d| d.relay_needed.as_deref()).collect();
+    urls.sort_unstable();
+    urls.dedup();
+    for url in urls {
+        let who: Vec<&str> = st.devices.iter().filter(|d| d.relay_needed.as_deref() == Some(url)).map(|d| d.label.as_str()).collect();
+        l.push(format!("The app on {} will not use this Mac's relay: no remote access or notifications.", who.join(", ")));
+        l.push("Build the app from source with this relay address (MA_RELAY_URL) to use it:".into());
+        l.push(url.to_string());
+    }
+    l
+}
 
 fn anywhere_line(a: &Anywhere) -> String {
     let state = match (a.relay, a.state.as_str()) {
@@ -221,6 +238,7 @@ pub fn code_lines(st: &HubStatus, v: &View, qr_fits: Option<(u16, u16)>, short: 
             l.push(format!("{n} paired device{} stay{} on the network: [d] then [a] to change.", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" }));
         }
     }
+    l.extend(relay_lines(st));
     if let Some(e) = &st.error {
         l.push(format!("Problem: {e}"));
     }
@@ -281,6 +299,7 @@ pub fn device_lines(st: &HubStatus, v: &View) -> Vec<String> {
             Tail::Away => "  last over Tailscale",
         };
         let tail = match (st.anywhere.relay, d.anywhere) {
+            _ if d.relay_needed.is_some() => "  cannot use this relay",
             (false, _) => tail,
             (true, true) => "  anywhere",
             (true, false) if tail.is_empty() => "  local network only",
@@ -289,6 +308,7 @@ pub fn device_lines(st: &HubStatus, v: &View) -> Vec<String> {
         l.push(format!("{} {:<22} {:<9} {}{tail}", if i == v.sel { ">" } else { " " }, d.label, if d.control { "control" } else { "view only" }, seen));
     }
     l.push(String::new());
+    l.extend(relay_lines(st));
     l.push("A device not seen for 7 days pairs again.".into());
     l.push("[↑↓] select   [m] view only ⇄ control   [a] anywhere on/off   [r] revoke   [R] revoke all   Esc back".into());
     l
@@ -360,7 +380,7 @@ mod tests {
     use super::*;
 
     fn dev(id: &str, control: bool, tail: Tail) -> HubDevice {
-        HubDevice { id: id.into(), label: id.into(), control, connected: 0, seen_ago_ms: 3 * 3600 * 1000, tail, anywhere: false }
+        HubDevice { id: id.into(), label: id.into(), control, connected: 0, seen_ago_ms: 3 * 3600 * 1000, tail, anywhere: false, relay_needed: None }
     }
     fn status() -> HubStatus {
         HubStatus { connected: true, net: Net::Both, devices: vec![dev("iPhone", true, Tail::Needs), dev("Pixel", false, Tail::No)], ..HubStatus::default() }
@@ -448,6 +468,24 @@ mod tests {
         assert_eq!(key(&mut v, &with(false, true, "off"), 'a', 0), Act::Anywhere(None, true));
         key(&mut v, &status(), 'd', 0);
         assert_eq!(key(&mut v, &status(), 'a', 0), Act::Anywhere(Some("iPhone".into()), true), "one device, on the list");
+    }
+
+    #[test]
+    fn a_phone_built_for_another_relay_is_told_of_with_the_address_to_build_with() {
+        let mut st = HubStatus { anywhere: Anywhere { on: true, relay: true, state: "connected".into() }, ..status() };
+        let mut v = View::new();
+        let quiet = code_lines(&st, &v, None, false).join("\n") + &device_lines(&st, &v).join("\n");
+        assert!(!quiet.contains("MA_RELAY_URL") && !quiet.contains("cannot use"), "{quiet}");
+
+        st.devices[0].relay_needed = Some("https://mine.example".into());
+        for short in [false, true] {
+            let t = code_lines(&st, &v, None, short).join("\n");
+            assert!(t.contains("The app on iPhone will not use") && t.contains("from source") && t.contains("\nhttps://mine.example"), "{t}");
+        }
+        key(&mut v, &st, 'd', 0);
+        let t = device_lines(&st, &v).join("\n");
+        assert!(t.lines().any(|l| l.contains("iPhone") && l.contains("cannot use this relay")) && !t.lines().any(|l| l.contains("Pixel") && l.contains("cannot")), "{t}");
+        assert!(t.contains("https://mine.example"), "{t}");
     }
 
     #[test]

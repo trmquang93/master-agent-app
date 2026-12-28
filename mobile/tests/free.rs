@@ -41,13 +41,14 @@ fn everything_works(bin: &str, listen: &str, way: &str) {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../relay/test/local.mjs");
     let mut relay = Kill(Command::new("node").arg(script).env("MA_REQUIRE_PASS", "1").env("MA_RELAY_TAP", &tap).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("cannot start node"));
     let port = BufReader::new(relay.0.stdout.take().unwrap()).lines().next().unwrap().unwrap();
+    let relay_url = format!("http://127.0.0.1:{port}");
     let mut hub = Kill(Command::new(bin)
         .args(["hub", "demo", "--listen", &format!("{listen}:0")])
         .env_clear()
         .env("HOME", &dir)
         .env("MASTER_AGENT_HUB_DIR", dir.join("hub"))
         .env("MASTER_AGENT_NO_UPDATE", "1")
-        .env("MASTER_AGENT_RELAY", format!("http://127.0.0.1:{port}"))
+        .env("MASTER_AGENT_RELAY", &relay_url)
         .stdout(Stdio::piped())
         .spawn()
         .expect("cannot start the hub"));
@@ -55,6 +56,8 @@ fn everything_works(bin: &str, listen: &str, way: &str) {
     assert!(url.contains("&r=") && url.contains(listen), "the code offers the relay and {listen}: {url}");
 
     let mut app = start(&format!("free-{way}"));
+    // built with the relay the Mac uses: nothing but the way in keeps the phone off it
+    app.rt.app.relay = Some(relay_url.clone());
     let online = |a: &mut App| a.rt.app.macs.first().is_some_and(|m| m.net == Net::Online && m.via.as_deref() == Some(way) && m.saved.masters.len() == 3);
     app.cmd(&format!("plugin qr set {}", json!({ "text": url })));
     app.tap("pair");

@@ -17,7 +17,7 @@ PRIVATE BY DESIGN
 • No account, no ads, no analytics
 
 HOW IT CONNECTS
-The phone reaches your Mac on the same Wi-Fi, over Tailscale, or through a relay you run yourself. The Mac must be awake.
+The phone reaches your Mac on the same Wi-Fi, over Tailscale, or, in an app you build from source, through a relay you run yourself. The Mac must be awake.
 
 NO MAC AT HAND?
 Tap "Try the demo" to look around with made-up sample data.

@@ -53,6 +53,9 @@ pub struct Spec {
     pub addrs: Vec<String>,
     /// The Mac's room at a relay.
     pub remote: Option<RemoteAt>,
+    /// The relay this app was built with: a room at any other address is never dialled. Said to the hub, which warns at the Mac when it
+    /// uses another.
+    pub relay: Option<String>,
     /// What the relay asks of a paired phone, when the app has one.
     pub pass: Option<String>,
     /// Debug aid: leave the addresses alone.
@@ -266,7 +269,7 @@ struct Open {
     addr: String,
 }
 
-fn direct(addr: &str, start: &Start, name: &str, probe: bool) -> Result<Open, Miss> {
+fn direct(addr: &str, start: &Start, about: &About) -> Result<Open, Miss> {
     let ws = addr.to_socket_addrs().map_err(|_| Miss::Lost)?.find_map(|a| {
         let stream = TcpStream::connect_timeout(&a, DIAL).ok()?;
         let _ = stream.set_read_timeout(Some(DIAL));
@@ -275,12 +278,12 @@ fn direct(addr: &str, start: &Start, name: &str, probe: bool) -> Result<Open, Mi
         tungstenite::client(format!("ws://{addr}/hub"), stream).ok().map(|(ws, _)| ws)
     });
     let mut pipe = Pipe::Direct(Box::new(ws.ok_or(Miss::Lost)?));
-    let (ch, welcome, key, start) = shake(&mut pipe, start, name, probe, DIAL, false)?;
+    let (ch, welcome, key, start) = shake(&mut pipe, start, about, DIAL, false)?;
     let way = if wire::is_local(addr) { Way::Wifi } else { Way::Vpn };
     Ok(Open { pipe, ch, welcome, key, start, way, addr: addr.to_string() })
 }
 
-fn through_relay(at: &RemoteAt, pass: Option<&str>, start: &Start, name: &str, probe: bool) -> Result<Open, Miss> {
+fn through_relay(at: &RemoteAt, pass: Option<&str>, start: &Start, about: &About) -> Result<Open, Miss> {
     let (token, query) = match start {
         Start::Paired { key, .. } => (wire::relay_token(key), ""),
         Start::Pair { secret } => (wire::pair_token(secret), "?pair=1"),
@@ -295,15 +298,24 @@ fn through_relay(at: &RemoteAt, pass: Option<&str>, start: &Start, name: &str, p
         return Err(if opened.status == 0 { Miss::Lost } else { Miss::Relay(opened.status) });
     }
     let mut pipe = Pipe::Relayed(Relayed(opened.id));
-    let (ch, welcome, key, start) = shake(&mut pipe, start, name, probe, RELAY_HELLO, true)?;
+    let (ch, welcome, key, start) = shake(&mut pipe, start, about, RELAY_HELLO, true)?;
     Ok(Open { pipe, ch, welcome, key, start, way: Way::Relay, addr: String::new() })
+}
+
+/// What the phone says of itself in its hello.
+#[derive(Clone)]
+struct About {
+    name: String,
+    probe: bool,
+    /// the relay the app was built with, empty when none
+    relay: String,
 }
 
 /// What a handshake leaves: the sealed channel, the welcome, the new key of a pairing and how to prove this phone from now on.
 type Shaken = (Channel, Value, Option<Vec<u8>>, Start);
 
 /// The handshake.
-fn shake(pipe: &mut Pipe, start: &Start, name: &str, probe: bool, wait: Duration, relayed: bool) -> Result<Shaken, Miss> {
+fn shake(pipe: &mut Pipe, start: &Start, about: &About, wait: Duration, relayed: bool) -> Result<Shaken, Miss> {
     let native = native();
     let hello: Value = pipe.text(wait).and_then(|t| serde_json::from_str(&t).ok()).ok_or(Miss::Lost)?;
     let hub_nonce = hello["nonce"].as_str().and_then(|n| B64.decode(n).ok()).ok_or(Miss::Lost)?;
@@ -311,7 +323,7 @@ fn shake(pipe: &mut Pipe, start: &Start, name: &str, probe: bool, wait: Duration
     let salt = [hub_nonce, nonce.clone()].concat();
     let mine = native.random(32);
     let mut auth = json!({"t": "auth", "nonce": B64.encode(&nonce), "epk": B64.encode(native.x25519_public(mine.clone()))});
-    let said = json!({"proto": [wire::PROTO, wire::PROTO], "name": name, "platform": "ios", "parts": true, "probe": probe}).to_string();
+    let said = json!({"proto": [wire::PROTO, wire::PROTO], "name": about.name, "platform": "ios", "parts": true, "probe": about.probe, "relay": about.relay}).to_string();
     let psk = match start {
         Start::Paired { device, key } => {
             auth["device"] = device.clone().into();
@@ -386,15 +398,15 @@ fn race(spec: &Spec, relay: bool) -> Race {
         });
     };
     let addrs: &[String] = if spec.relay_only { &[] } else { &spec.addrs };
-    let probe = spec.probe;
+    let about = About { name: spec.name.clone(), probe: spec.probe, relay: spec.relay.clone().unwrap_or_default() };
     for (i, addr) in addrs.iter().enumerate() {
-        let (addr, start, name) = (addr.clone(), spec.start.clone(), spec.name.clone());
-        enter(if i == 0 { Duration::ZERO } else { OTHERS_AFTER }, Box::new(move || direct(&addr, &start, &name, probe)));
+        let (addr, start, about) = (addr.clone(), spec.start.clone(), about.clone());
+        enter(if i == 0 { Duration::ZERO } else { OTHERS_AFTER }, Box::new(move || direct(&addr, &start, &about)));
     }
-    if let Some(at) = spec.remote.clone().filter(|_| relay) {
-        let (pass, start, name) = (spec.pass.clone(), spec.start.clone(), spec.name.clone());
+    if let Some(at) = spec.remote.clone().filter(|at| relay && spec.relay.as_ref() == Some(&at.url)) {
+        let (pass, start) = (spec.pass.clone(), spec.start.clone());
         let after = if addrs.is_empty() { Duration::ZERO } else { RELAY_AFTER };
-        enter(after, Box::new(move || through_relay(&at, pass.as_deref(), &start, &name, probe)));
+        enter(after, Box::new(move || through_relay(&at, pass.as_deref(), &start, &about)));
     }
     Race { won, left, done }
 }

@@ -215,6 +215,7 @@ fn run(name: &str, over_relay: bool) {
     // tall, so that the whole of both turns is on screen
     let mut app = start_sized(name, 393.0, 1400.0);
     app.rt.app.relay_only = over_relay;
+    app.rt.app.relay = relay.as_ref().map(|r| r.url.clone());
     app.until("the hub sees the daemon", |_| mac.admin(json!({"t": "admin", "cmd": "status"})).is_some_and(|s| s["masters"] == 1));
     let url = mac.admin(json!({"t": "admin", "cmd": "pair", "mode": "control"})).unwrap()["pairing"]["url"].as_str().unwrap().to_string();
     if let Some(r) = &relay {

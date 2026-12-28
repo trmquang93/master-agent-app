@@ -48,9 +48,13 @@ pub(crate) fn settings(app: &Phone, p: &mut P, x: f32, mut y: f32, w: f32) -> f3
     let c = p.c;
     p.lane("Remote access", "", x, y, w, false);
     y += 23.0;
+    if app.relay.is_none() {
+        y += p.para("This build has no relay: use the same Wi-Fi or Tailscale.", x + 4.0, y, w - 8.0, 13.0, false, c.faint, 3, L);
+        return y + 18.0;
+    }
     if app.android {
-        // the subscription is the App Store's: nothing is sold here, and a relay of one's own asks for none
-        y += p.para("On this phone: the same Wi-Fi, Tailscale or your own relay. The subscription for reaching a Mac from any network is not sold in the Android app.", x + 4.0, y, w - 8.0, 13.0, false, c.faint, 5, L);
+        // the subscription is the App Store's: nothing is sold here
+        y += p.para("On this phone: the same Wi-Fi or Tailscale. Your own relay needs an app built from source with its address. The subscription for reaching a Mac from any network is not sold in the Android app.", x + 4.0, y, w - 8.0, 13.0, false, c.faint, 5, L);
         return y + 18.0;
     }
     let sub = &app.sub;
@@ -106,7 +110,7 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
     } else {
         "Renews every month until cancelled. Cancel any time in the App Store.".to_string()
     };
-    let free = "Free without it: same Wi-Fi, Tailscale, your own relay.";
+    let free = "Free without it: same Wi-Fi and Tailscale.";
     let lines = |s: &str, size: f32| wrap(s, inner, size, false).len() as f32;
     let pitch_h = lines(pitch, 15.0) * 21.0;
     let small_h = (lines(&renews, 12.5) + lines(free, 12.5)) * 18.0;

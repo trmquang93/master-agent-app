@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 - Phone app: a picture opens full screen together with the other pictures of its turn: swipe left or right, or tap one in the strip of thumbnails at the bottom. The pictures you attached to a message are a set of their own. A swipe back from the edge now closes the picture and leaves the chat open. Needs an app update only.
 
+### Changed
+- Phone app: it uses the one relay it was built with. For a relay of your own, build the app from source with its address; the panel and `master-agent hub status` say so when a paired phone needs that. Needs a hub restart and an app update.
+
 ## [0.15.0] - 2026-12-28
 
 ### Added

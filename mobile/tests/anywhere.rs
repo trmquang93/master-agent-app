@@ -4,10 +4,14 @@
 //! `MA_HUB_BIN=../target/debug/master-agent cargo test --test anywhere`; without it each test says so and passes.
 mod common;
 use base64::Engine as _;
+use common::mac::Mac;
 use common::{start, App};
-use ma_mobile::{Net, Screen};
-use std::io::{BufRead, BufReader};
+use ma_mobile::{Fail, Net, Screen};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 struct Relay {
     child: Child,
@@ -35,6 +39,47 @@ impl Drop for Relay {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_file(&self.tap);
+    }
+}
+
+/// An address the app was not built with: it keeps what it is sent and answers as a relay that wants a pass.
+struct Sink {
+    url: String,
+    got: Arc<Mutex<Vec<String>>>,
+}
+
+impl Sink {
+    fn start() -> Sink {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let got: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = got.clone();
+        std::thread::spawn(move || {
+            for mut c in listener.incoming().flatten() {
+                let kept = kept.clone();
+                std::thread::spawn(move || {
+                    let mut from = BufReader::new(c.try_clone().unwrap());
+                    let (mut head, mut line, mut length) = (String::new(), String::new(), 0);
+                    while from.read_line(&mut line).is_ok_and(|n| n > 2) {
+                        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap_or(0);
+                        }
+                        head += &line;
+                        line.clear();
+                    }
+                    let mut body = vec![0; length];
+                    let _ = from.read_exact(&mut body);
+                    kept.lock().unwrap().push(head + &String::from_utf8_lossy(&body));
+                    let _ = c.write_all(b"HTTP/1.1 402 Payment Required\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                });
+            }
+        });
+        Sink { url, got }
+    }
+
+    /// What the phone sent: the hub dials its own side of a room, which ends in `/mac`.
+    fn from_the_phone(&self) -> Vec<String> {
+        self.got.lock().unwrap().iter().filter(|r| !r.lines().next().unwrap_or("").contains("/mac")).cloned().collect()
     }
 }
 
@@ -83,7 +128,9 @@ fn world(name: &str) -> Option<(Relay, Hub, App)> {
     let _ = std::fs::remove_file(&tap);
     let relay = Relay::start(&tap);
     let hub = Hub::start(&std::fs::canonicalize(bin).unwrap().display().to_string(), &relay.url, name);
-    Some((relay, hub, start(name)))
+    let mut app = start(name);
+    app.rt.app.relay = Some(relay.url.clone());
+    Some((relay, hub, app))
 }
 
 fn scan(app: &mut App, url: &str) {
@@ -178,6 +225,127 @@ fn on_the_macs_network_the_relay_is_left_alone_and_it_takes_over_when_no_address
     assert!(!real.is_empty() && app.rt.app.macs[0].saved.addrs.iter().any(|a| real.contains(a)), "the welcome named the Mac's address");
     app.cmd("plugin remote path {}");
     app.until("back on the network", |a| online(a, "wifi"));
+}
+
+/// A hub with a window behind it that uses `relay`, its pairing code and the port it listens on.
+fn mac_with(name: &str, relay: &str) -> Option<(Mac, String, String, String)> {
+    let Ok(bin) = std::env::var("MA_HUB_BIN") else {
+        eprintln!("skipped: set MA_HUB_BIN to a master-agent binary");
+        return None;
+    };
+    let bin = std::fs::canonicalize(bin).unwrap().display().to_string();
+    let mac = Mac::start(name, &bin, Some(relay), &[]);
+    let t = std::time::Instant::now();
+    while mac.admin(json!({"t": "admin", "cmd": "status"})).is_none_or(|s| s["masters"] != 1) {
+        assert!(t.elapsed().as_secs() < 30, "the hub never saw the daemon");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let code = mac.admin(json!({"t": "admin", "cmd": "pair", "mode": "control"})).unwrap()["pairing"]["url"].as_str().unwrap().to_string();
+    let port = code.split("&p=").nth(1).and_then(|p| p.split('&').next()).unwrap().to_string();
+    Some((mac, bin, code, port))
+}
+
+/// What the Mac says its one paired phone needs: the relay the app was not built for.
+fn relay_needed(mac: &Mac) -> Value {
+    mac.admin(json!({"t": "admin", "cmd": "status"})).unwrap()["devices"][0]["relay_needed"].clone()
+}
+
+fn on_wifi(a: &mut App) -> bool {
+    a.rt.app.macs.first().is_some_and(|m| m.net == Net::Online && m.via.as_deref() == Some("wifi"))
+}
+
+/// Away from the Mac, long enough that a relay would have been tried (the addresses get a second first).
+fn walk_away(app: &mut App) {
+    app.rt.app.macs[0].saved.addrs = vec!["127.0.0.1:1".into()];
+    app.cmd("plugin lifecycle Background {}");
+    app.cmd("plugin lifecycle Foreground {}");
+    for _ in 0..100 {
+        app.settle();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
+const CANNOT: &str = "This app can't use this Mac's relay.";
+
+#[test]
+fn a_mac_that_moves_to_another_relay_gets_nothing_from_the_phone_there() {
+    let tap = std::env::temp_dir().join(format!("ma-mobile-anywhere-moved-{}.tap", std::process::id()));
+    let _ = std::fs::remove_file(&tap);
+    let relay = Relay::start(&tap);
+    let Some((mut mac, bin, code, port)) = mac_with("moved", &relay.url) else { return };
+    let mut app = start("moved");
+    app.rt.app.relay = Some(relay.url.clone());
+    subscribed(&mut app, 3600);
+    scan(&mut app, &code);
+    app.until("paired on the network", on_wifi);
+    home(&mut app);
+    assert_eq!(relay_needed(&mac), Value::Null);
+    assert!(!app.see().contains(CANNOT));
+
+    // `relay.url` is changed and the hub starts again
+    let other = Sink::start();
+    mac.restart_hub(&bin, &format!("127.0.0.1:{port}"), &other.url, || app.until("the old hub is gone", |a| a.rt.app.macs[0].net != Net::Online));
+    app.until("the Mac is back", on_wifi);
+    let seen = app.see();
+    assert!(seen.contains(CANNOT) && !seen.contains(&other.url), "{seen}");
+    assert_eq!(relay_needed(&mac), Value::from(other.url.clone()), "the Mac knows what to tell");
+    walk_away(&mut app);
+    assert_eq!(other.from_the_phone(), Vec::<String>::new(), "sent to a relay the app was not built with");
+
+    // an app built with that relay uses it, with no new code
+    app.rt.app.relay = Some(other.url.clone());
+    app.cmd("plugin lifecycle Background {}");
+    app.cmd("plugin lifecycle Foreground {}");
+    app.until("the other relay is dialled", |_| !other.from_the_phone().is_empty());
+}
+
+#[test]
+fn a_code_that_names_another_relay_pairs_on_the_network_alone() {
+    let other = Sink::start();
+    let Some((mac, _, code, _)) = mac_with("code", &other.url) else { return };
+    assert!(code.contains("&r="), "{code}");
+    let mut app = start("code");
+    app.rt.app.relay = Some("https://built.example".into());
+    scan(&mut app, &code);
+    app.until("paired on the network", on_wifi);
+    home(&mut app);
+    assert!(app.see().contains(CANNOT), "{}", app.see());
+    assert_eq!(relay_needed(&mac), Value::from(other.url.clone()));
+    walk_away(&mut app);
+    assert_eq!(other.from_the_phone(), Vec::<String>::new());
+}
+
+#[test]
+fn an_app_built_with_no_relay_uses_none_and_says_so() {
+    let other = Sink::start();
+    let Some((mac, _, code, _)) = mac_with("none", &other.url) else { return };
+    // away from the Mac, pairing has only the relay: nothing is dialled, and the screen says why
+    let mut away = start("none-away");
+    away.rt.app.relay = None;
+    let elsewhere = code.replace(&format!("&a={}", code.split("&a=").nth(1).and_then(|a| a.split('&').next()).unwrap()), "&a=127.0.0.2");
+    scan(&mut away, &elsewhere);
+    away.until("refused for the relay", |a| matches!(a.rt.app.nav.top(), Screen::PairFail(Fail::OtherRelay)));
+
+    let mut app = start("none");
+    app.rt.app.relay = None;
+    scan(&mut app, &code);
+    app.until("paired on the network", on_wifi);
+    home(&mut app);
+    app.tap("tab:settings");
+    let seen = app.see();
+    assert!(seen.contains("This build has no relay") && !seen.contains("Get remote access"), "{seen}");
+    assert_eq!(relay_needed(&mac), Value::from(other.url.clone()));
+    walk_away(&mut app);
+    assert_eq!(other.from_the_phone(), Vec::<String>::new());
+}
+
+/// The widget asks the Mac by itself, from what an earlier version of the app may have stored.
+#[test]
+fn the_widget_dials_no_relay_it_was_not_built_with() {
+    let other = Sink::start();
+    let entry = json!({"id": "m", "name": "Mac", "device": "d", "addrs": ["127.0.0.1:1"], "remote": {"url": other.url, "room": "a".repeat(22)}, "pass": "p"});
+    ma_mobile::widget::widget_ask(entry.to_string(), base64::engine::general_purpose::STANDARD.encode([1u8; 32]), true, 4000);
+    assert_eq!(other.from_the_phone(), Vec::<String>::new());
 }
 
 /// Away from the Mac the app offers to unlock it, and does; the relay sees neither the password nor the request.

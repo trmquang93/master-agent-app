@@ -42,6 +42,18 @@ No Mac at hand: **Try the demo**, or point **Pair a Mac** at [the demo code](ass
 
 Report a problem: [issues](https://github.com/trmquang93/master-agent-app/issues). "Copy diagnostics" in the app's settings holds no chat content.
 
+## Your own relay
+
+The app uses one relay, the one it is built with, and no other: a Mac that names another one is not followed there (the Wi-Fi and Tailscale still work). The store app is built with the publisher's. To use [your own](../relay/README.md) you build the app yourself:
+
+| Step | |
+|---|---|
+| 1. Relay | deploy `relay/` with your own Apple and Google push keys, and your bundle id in `relay/wrangler.jsonc` |
+| 2. Mac | its `https://` address as the one line of `~/.config/master-agent/hub/relay.url`, then restart the hub |
+| 3. App | your own team and bundle id in `ios/project.yml` (Android: your application id and `google-services.json`), then build with the address: `MA_RELAY_URL=https://relay.example ./build-ios.sh`, or `MA_RELAY_URL=https://relay.example ./gradlew :app:assembleRelease` in `android/` |
+
+Without `MA_RELAY_URL` the build scripts read `~/.config/master-agent/hub/relay.url`, which also covers a build started from Xcode or Android Studio. `MA_RELAY_URL=` (empty), or neither, builds an app with no relay. The script prints `relay: built in` or `relay: none`. A Mac that uses another relay than a paired app's says so on `Ctrl-]` `m` and in `master-agent hub status`.
+
 ## Build
 
 The UI is Rust ([RustCanvas](https://github.com/trmquang93/rustcanvas)); `ios/` is the thin host.
