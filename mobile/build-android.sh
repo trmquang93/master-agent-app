@@ -17,6 +17,8 @@ SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 NDK="$(ls -d "$SDK"/ndk/* | sort -V | tail -1)"
 TC="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*)"
 API=28
+# what ships names no folder of the builder's (scripts/remap-paths.sh), and is checked for it
+WRAP=env; [ "$MODE" != release ] || WRAP="$ROOT/../scripts/remap-paths.sh"
 
 case "$MODE" in
   release) PROFILE_FLAG="--release"; PROFILE_DIR=release
@@ -36,10 +38,11 @@ for t in "${TARGETS[@]}"; do
   upper="$(echo "$t" | tr 'a-z-' 'A-Z_')"
   # --no-default-features: the headless renderer (the `render` feature, for reflex) stays out of the app.
   env "CARGO_TARGET_${upper}_LINKER=$TC/bin/$CLANG" "CC_${t//-/_}=$TC/bin/$CLANG" "AR_${t//-/_}=$TC/bin/llvm-ar" \
-    cargo build --lib --no-default-features --features android $PROFILE_FLAG --target "$t"
+    "$WRAP" cargo build --lib --no-default-features --features android $PROFILE_FLAG --target "$t"
   mkdir -p "$JNI/$ABI"
   cp "target/$t/$PROFILE_DIR/lib$CRATE.so" "$JNI/$ABI/"
 done
+[ "$MODE" != release ] || ../scripts/check-local-paths.sh "$JNI"
 
 GEN="$ROOT/build/gen-kt"; OUT="$ROOT/android/app/src/main/java/uniffi"
 cargo build --lib --no-default-features --features android   # the host library: bindgen reads its metadata

@@ -28,7 +28,9 @@ host() { env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET -u LIBRARY_PATH cargo "$@"
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 
 # --no-default-features: the headless renderer (the `render` feature, for reflex) stays out of the app.
-for t in "${TARGETS[@]}"; do cargo build --lib --no-default-features $PROFILE_FLAG --target "$t"; done
+# what ships names no folder of the builder's (scripts/remap-paths.sh), and is checked for it
+WRAP=env; [ "$MODE" != release ] || WRAP="$ROOT/../scripts/remap-paths.sh"
+for t in "${TARGETS[@]}"; do "$WRAP" cargo build --lib --no-default-features $PROFILE_FLAG --target "$t"; done
 
 GEN="$ROOT/build/gen"; TMP="$ROOT/build/gen.new"
 host build --lib --no-default-features   # the host library: bindgen reads its metadata
@@ -57,4 +59,5 @@ for t in "${TARGETS[@]}"; do
   case "$t" in aarch64-apple-ios-sim) SDK=iphonesimulator ;; *) SDK=iphoneos ;; esac
   sync_file "target/$t/$PROFILE_DIR/lib$CRATE.a" "$ROOT/build/lib/$SDK/lib$CRATE.a"
 done
+[ "$MODE" != release ] || ../scripts/check-local-paths.sh build/lib/iphoneos build/lib/iphonesimulator
 echo "OK ($MODE): ${TARGETS[*]}"

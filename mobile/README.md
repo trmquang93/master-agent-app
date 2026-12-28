@@ -53,6 +53,8 @@ MA_HUB_BIN=../target/debug/master-agent cargo test     # and against a real hub 
 ./build-ios.sh && (cd ios && xcodegen generate)        # then build the MasterAgent scheme
 ```
 
+A release names no folder of the builder's Mac, and its scripts fail if one gets in ([check](../scripts/check-local-paths.sh)). Android: `./gradlew :app:bundleRelease` as usual. iPhone: archive with `MA_EXPORT_OPTIONS=<ExportOptions.plist> ./archive-ios.sh <out dir>`, not from Xcode.
+
 | Path | |
 |---|---|
 | `src/` | screens, the hub protocol ([protocol.md](../docs/hub/protocol.md)), notifications |

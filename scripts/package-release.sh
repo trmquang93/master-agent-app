@@ -29,8 +29,9 @@ crate="$(cargo pkgid -p master-agent | sed 's/.*[#@]//')"
 
 mkdir dist
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-  CARGO_TARGET_DIR="$TARGET_DIR" MA_RELEASE_TARGET="$target" cargo build --release --locked --target "$target" -p master-agent
+  CARGO_TARGET_DIR="$TARGET_DIR" MA_RELEASE_TARGET="$target" scripts/remap-paths.sh cargo build --release --locked --target "$target" -p master-agent
   bin="$TARGET_DIR/$target/release/master-agent"
+  CARGO_TARGET_DIR="$TARGET_DIR" scripts/check-local-paths.sh "$bin"
   # the linker signs arm64 output; a cross-built x86_64 binary is unsigned until here. The updater refuses a binary whose signature does not verify.
   if [ "$IDENTITY" = - ]; then
     codesign --force --sign - --identifier "$IDENTIFIER" "$bin"

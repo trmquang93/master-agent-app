@@ -29,6 +29,9 @@ aggregateTargets:
     buildScripts:
       - name: Build Rust core
         script: |
+          if [ "$ACTION" = install ] && [ "$MA_PATHS_REMAPPED" != YES ]; then
+            echo "error: archive with mobile/archive-ios.sh, or the build carries the folders of this Mac" >&2; exit 1
+          fi
           MODE=dev
           [ "$CONFIGURATION" = "Release" ] && MODE=release
           "$SRCROOT/../build-ios.sh" "$MODE"
