@@ -133,7 +133,7 @@ pub struct Snap {
 
 fn child_env(cfg: &Config, spec: &SpawnReq, id: u32) -> std::collections::BTreeMap<String, String> {
     let mut env: std::collections::BTreeMap<String, String> =
-        spec.env.iter().filter(|(k, _)| !is_terminal_identity(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        spec.env.iter().filter(|(k, _)| !is_terminal_identity(k) && k.as_str() != "MASTER_AGENT_TOKEN").map(|(k, v)| (k.clone(), v.clone())).collect();
     env.insert("TERM".into(), cfg.term.clone().unwrap_or_else(|| "xterm-256color".into()));
     if cfg.truecolor {
         env.insert("COLORTERM".into(), cfg.colorterm.clone().unwrap_or_else(|| "truecolor".into()));

@@ -136,6 +136,22 @@ pub fn caller(m: &Manager, peer: Option<u32>, token_proved: bool) -> Option<Call
     token_proved.then(|| CallCtx { role: Role::Master, pane: m.master.load(std::sync::atomic::Ordering::SeqCst) })
 }
 
+fn is_master(m: &Manager, pane: u32) -> bool {
+    pane == m.master.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Whether a connection may drive the window: type into panes, start and end them, attach to it. `from`: the pane its process
+/// descends from. A process of a pane is judged by where it runs, not by a token it holds: the master pane's is the window's own
+/// home screen or the person's shell there, another pane's is refused. A process of no pane needs the token.
+fn may_drive(m: &Manager, from: Option<u32>, authed: bool) -> Result<(), &'static str> {
+    match from {
+        Some(p) if is_master(m, p) => Ok(()),
+        Some(_) => Err("a process of a pane other than the master may not drive the window"),
+        None if authed => Ok(()),
+        None => Err("say hello first (with the token)"),
+    }
+}
+
 /// Accept connections on a thread; returns at once. No tools: every tool call is answered "not implemented".
 pub fn serve(m: Arc<Manager>, listener: UnixListener) {
     serve_with(m, listener, Arc::new(NoTools))
@@ -168,6 +184,8 @@ fn client(m: Arc<Manager>, tools: Arc<dyn ToolLayer>, conn: UnixStream) {
     let token_free = m.cfg.token.is_none();
     let mut authed = token_free;
     let peer = peer_pid(&conn);
+    // looked up once, as the connection comes in: a pid that ends and is used again must not change who this is
+    let from = peer.and_then(|pid| pane_of_pid(&m, pid));
     let Ok(mut out) = conn.try_clone() else { return };
     for line in BufReader::new(conn).lines() {
         let Ok(line) = line else { break };
@@ -178,8 +196,8 @@ fn client(m: Arc<Manager>, tools: Arc<dyn ToolLayer>, conn: UnixStream) {
             Err(e) => err(&Value::Null, code::BAD_REQUEST, e),
             Ok(env) => {
                 if let Request::Attach { terminal } = &env.req {
-                    if !authed {
-                        let _ = writeln!(out, "{}", err(&env.id, code::UNAUTHORIZED, "say hello first (with the token)"));
+                    if let Err(why) = may_drive(&m, from, authed) {
+                        let _ = writeln!(out, "{}", err(&env.id, code::UNAUTHORIZED, why));
                         continue;
                     }
                     attach_session(&m, &env.id, terminal.as_deref(), &mut out);
@@ -192,7 +210,7 @@ fn client(m: Arc<Manager>, tools: Arc<dyn ToolLayer>, conn: UnixStream) {
                     }
                     continue;
                 };
-                handle(&m, &*tools, peer, &env.id, env.req, &mut authed)
+                handle(&m, &*tools, peer, from, &env.id, env.req, &mut authed)
             }
         };
         if writeln!(out, "{reply}").is_err() {
@@ -201,14 +219,15 @@ fn client(m: Arc<Manager>, tools: Arc<dyn ToolLayer>, conn: UnixStream) {
     }
 }
 
-fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value, req: Request, authed: &mut bool) -> Value {
+fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, from: Option<u32>, id: &Value, req: Request, authed: &mut bool) -> Value {
     match req {
         Request::Hello { proto, token, version } => {
             if proto != PROTO {
                 let theirs = version.map_or(String::new(), |v| format!(" (v{v})"));
                 return err(id, code::PROTO_MISMATCH, format!("server speaks proto {PROTO} (v{}), client {proto}{theirs}: quit the daemon (prefix q) and start again", daemon_version()));
             }
-            if let Some(want) = &m.cfg.token {
+            // (a process of the master pane proves itself by where it runs: it is not given the token)
+            if let Some(want) = m.cfg.token.as_ref().filter(|_| !from.is_some_and(|p| is_master(m, p))) {
                 if token.as_deref() != Some(want.as_str()) {
                     return err(id, code::UNAUTHORIZED, "bad token");
                 }
@@ -217,11 +236,9 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value
             return ok(id, json!({"proto": PROTO, "version": daemon_version(), "pid": std::process::id(), "hook_settings": m.hook_settings()}));
         }
         Request::Hook { pane, event, payload } => {
-            // the hook process descends from its pane: one that descends from another pane is a forgery (a worker posing as the master)
-            if let Some(real) = peer.and_then(|pid| pane_of_pid(m, pid)) {
-                if real != pane {
-                    return err(id, code::UNAUTHORIZED, format!("hook of pane {pane} from a process of pane {real}"));
-                }
+            // a hook counts only from its own pane's process tree: not from another pane, nor from a process of no pane
+            if from != Some(pane) {
+                return err(id, code::UNAUTHORIZED, format!("hook of pane {pane} from a process that is not of that pane"));
             }
             return match m.pane(pane) {
                 Ok(p) => {
@@ -288,8 +305,8 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, id: &Value
         }
         _ => {}
     }
-    if !*authed {
-        return err(id, code::UNAUTHORIZED, "say hello first (with the token)");
+    if let Err(why) = may_drive(m, from, *authed) {
+        return err(id, code::UNAUTHORIZED, why);
     }
     let r: Result<Value, ApiErr> = (|| match req {
         Request::Spawn(spec) => {

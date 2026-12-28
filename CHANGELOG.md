@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 - Phone app: it uses the one relay it was built with. For a relay of your own, build the app from source with its address; the panel and `master-agent hub status` say so when a paired phone needs that. Needs a hub restart and an app update.
+- A window accepts requests according to the pane the calling process runs in. Needs a window restart.
 
 ## [0.15.0] - 2026-12-28
 

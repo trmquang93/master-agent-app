@@ -292,6 +292,20 @@ impl Ctl {
     }
 }
 
+/// A request sent by the fake claude of `pane` itself (FAKE_RELAY=<relay>), as claude's own hooks are; its answer.
+fn from_pane(relay: &Path, pane: u64, req: &Value) -> Value {
+    let (tmp, file, reply) = (relay.join(format!("{pane}.tmp")), relay.join(format!("{pane}.req")), relay.join(format!("{pane}.reply")));
+    let _ = std::fs::remove_file(&reply);
+    std::fs::write(&tmp, req.to_string()).unwrap();
+    std::fs::rename(&tmp, &file).unwrap();
+    let mut got = None;
+    until("the pane's own request is answered", 20, || {
+        got = std::fs::read(&reply).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        got.is_some()
+    });
+    got.unwrap()
+}
+
 /// Make a snapshot independent of timing: "busy 12s" -> "busy Ns".
 fn norm(t: &str) -> String {
     let mut out = String::new();
@@ -5123,8 +5137,9 @@ fn ui_restart_box_does_not_wait_for_a_busy_cloud_pane() {
     o.wait_for("○ master");
     let mut c = o.ctl();
     wait_master_sid(&mut c);
-    let p = c.worker("cl", "idle", &[]);
-    let r = c.call(json!({"op": "hook", "pane": p, "event": "CloudState", "payload": {"task": "far away", "busy": true}}));
+    let relay = o.dir.display().to_string();
+    let p = c.worker("cl", "idle", &[("FAKE_RELAY", &relay)]);
+    let r = from_pane(&o.dir, p, &json!({"id": 1, "op": "hook", "pane": p, "event": "CloudState", "payload": {"task": "far away", "busy": true}}));
     assert_eq!(r["ok"], true, "{r}");
     o.wait("cloud pane busy", |t| t.contains("● cl"));
     o.send(PREFIX);
@@ -6670,7 +6685,8 @@ fn ui_a_clean_quit_leaves_the_last_work_and_choosing_it_brings_everything_back()
 fn ui_the_saved_state_follows_every_change_of_the_work() {
     let rx = Rx::new("follow", true);
     rx.fx.config("[[command]]\nname = \"claude\"\nline = \"claude\"\n\n[[command]]\nname = \"claude-b\"\nline = \"claude --model b\"\n");
-    let mut o = rx.launch("a", 160, 40);
+    let relay = rx.fx.dir.display().to_string();
+    let mut o = rx.launch_env("a", 160, 40, &[("FAKE_RELAY", &relay)]);
     assert!(rx.saved().is_none(), "the home screen alone saves nothing");
     o.send(b"\r");
     o.wait_for("Claude Code");
@@ -6696,14 +6712,14 @@ fn ui_the_saved_state_follows_every_change_of_the_work() {
     // the session of the master changes (a /clear): the new id. (A hook of the old session that is still on its way would take the id back, as a hook
     // of any session does; the fake claude goes on with its own id, a real one reports the new id from here on: so no turn of the master may be open)
     wait_master_quiet(&mut c);
-    let new_session = json!({"op": "hook", "pane": 1, "event": "SessionStart", "payload": {"session_id": "NEW-MASTER-SID", "source": "clear"}});
-    let r = c.call(new_session.clone());
+    let new_session = json!({"id": 1, "op": "hook", "pane": 1, "event": "SessionStart", "payload": {"session_id": "NEW-MASTER-SID", "source": "clear"}});
+    let r = from_pane(&rx.fx.dir, 1, &new_session);
     assert_eq!(r["ok"], true, "{r}");
     let submits = c.call(json!({"op": "state", "pane": 1}))["signals"]["submits"].as_u64().unwrap();
     // the workers' events wake the master 1.5 s or more after them, so a turn of the old session can still come and take the id back: say the new one again
     until("the new master session is saved", 30, || {
         if master_sid(&mut c).as_deref() != Some("NEW-MASTER-SID") {
-            c.call(new_session.clone());
+            from_pane(&rx.fx.dir, 1, &new_session);
         }
         rx.saved().is_some_and(|v| v["master"]["sid"] == "NEW-MASTER-SID")
     });

@@ -611,7 +611,7 @@ fn cloud_reader_dir() -> PathBuf {
 }
 
 /// Spawn the master pane: `-- <cmd>` as given, or the prompt that asks for the claude command. Returns the pane id and the shim dir (to remove at the end).
-fn spawn_master(m: &std::sync::Arc<Manager>, token: &str, claude: &[String], size: (u16, u16)) -> Result<(u32, Option<PathBuf>, bool)> {
+fn spawn_master(m: &std::sync::Arc<Manager>, claude: &[String], size: (u16, u16)) -> Result<(u32, Option<PathBuf>, bool)> {
     let ask = claude.is_empty();
     let shim = server::socket_dir().join(format!("shim-{}", std::process::id()));
     let mut argv = if ask {
@@ -633,7 +633,6 @@ fn spawn_master(m: &std::sync::Arc<Manager>, token: &str, claude: &[String], siz
         argv.extend(rest);
     }
     let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    env.insert("MASTER_AGENT_TOKEN".into(), token.to_string());
     if is_claude {
         env.insert(ENV_CLAUDE.into(), argv[0].clone());
     }
@@ -683,7 +682,7 @@ fn ui(cli: Cli) -> Result<()> {
         let _ = restore::NOTE.set(n.clone());
     }
     let claude = restart::master_argv(&cli.claude, restarted.as_ref());
-    let (master, shim, ask) = spawn_master(&m, &token, &claude, size)?;
+    let (master, shim, ask) = spawn_master(&m, &claude, size)?;
     restart::spawn_done();
     m.master.store(master, Ordering::SeqCst);
     // (before the saved state starts: it is not written while the question is open)
@@ -831,11 +830,11 @@ fn daemon(claude: Vec<String>, no_update: bool) -> Result<()> {
     if let Some(c) = std::env::var("MASTER_AGENT_COLORS").ok().and_then(|v| serde_json::from_str(&v).ok()) {
         base.colors = shared_colors(c);
     }
-    let (m, sock, token) = boot_with(Some(sock), &Some(state.clone()), base)?;
+    let (m, sock, _) = boot_with(Some(sock), &Some(state.clone()), base)?;
     let mut restarted = restart::take_from_env();
     let ask_account = restarted.as_mut().and_then(|mf| account::gate(&m, &claude, mf).ask);
     let claude = restart::master_argv(&claude, restarted.as_ref());
-    let (master, shim, ask) = spawn_master(&m, &token, &claude, (40, 120))?;
+    let (master, shim, ask) = spawn_master(&m, &claude, (40, 120))?;
     restart::spawn_done();
     m.master.store(master, Ordering::SeqCst);
     m.ask_master.store(ask, Ordering::SeqCst);

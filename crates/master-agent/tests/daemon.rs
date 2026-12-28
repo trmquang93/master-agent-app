@@ -550,13 +550,13 @@ fn window_resizes_reach_the_panes_in_the_daemon() {
     win.wait_for("Claude Code"); // and the window's own copy is still drawn
 }
 
-/// How a master started inside master-agent finds the window: $MASTER_AGENT_SOCK / $MASTER_AGENT_TOKEN in its environment (worker.py then
-/// picks the tui backend by itself). In daemon mode that is the daemon's socket, and it answers.
+/// How a master started inside master-agent finds the window: $MASTER_AGENT_SOCK in its environment. In daemon mode that is the daemon's
+/// socket, and it answers what runs in that pane, which is given no token.
 #[test]
-fn the_master_pane_in_the_daemon_gets_the_daemons_socket_and_token_and_they_work() {
+fn the_master_pane_in_the_daemon_gets_the_daemons_socket_and_it_answers_without_a_token() {
     let w = World::new("masterenv");
     let script = w.dir.join("dump-env");
-    std::fs::write(&script, format!("#!/bin/sh\nenv > {d}/master.env.tmp && mv {d}/master.env.tmp {d}/master.env\nsleep 120\n", d = w.dir.display())).unwrap();
+    std::fs::write(&script, format!("#!/bin/sh\n'{BIN}' ctl '{{\"op\":\"list\"}}' > {d}/list.txt 2>&1\nenv > {d}/master.env.tmp && mv {d}/master.env.tmp {d}/master.env\nsleep 120\n", d = w.dir.display())).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let _win = w.attach_cmd(120, 30, Some(script));
     let st = w.state();
@@ -568,12 +568,9 @@ fn the_master_pane_in_the_daemon_gets_the_daemons_socket_and_token_and_they_work
     let env = std::fs::read_to_string(&env_file).expect("the master pane ran");
     let var = |k: &str| env.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::to_string);
     assert_eq!(var("MASTER_AGENT_SOCK").as_deref(), st["sock"].as_str(), "{env}");
-    assert_eq!(var("MASTER_AGENT_TOKEN").as_deref(), st["token"].as_str());
-    // and what worker.py does with them: hello with that token on that socket
-    let s = UnixStream::connect(var("MASTER_AGENT_SOCK").unwrap()).unwrap();
-    let mut c = Ctl { r: BufReader::new(s.try_clone().unwrap()), w: s, hook_settings: String::new(), dir: w.dir.clone() };
-    let r = c.call(json!({"op": "hello", "proto": 1, "token": var("MASTER_AGENT_TOKEN").unwrap()}));
-    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(var("MASTER_AGENT_TOKEN"), None);
+    let list = std::fs::read_to_string(w.dir.join("list.txt")).unwrap();
+    assert!(list.contains("\"panes\""), "{list}");
 }
 
 #[test]

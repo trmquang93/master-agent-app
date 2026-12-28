@@ -29,7 +29,9 @@ Env: FAKE_LOG        jsonl, one line per submitted message: {"text": ..., "nbyte
      FAKE_SESSIONS   a folder of started sessions: `--resume X` of an unknown X prints "No conversation found with session ID" and exits 1. Also switches
                      the transcript on (~/.claude/projects/fake/<session id>.jsonl unless FAKE_TRANSCRIPT): a user record with a uuid per submit, an
                      assistant end_turn record when the turn ends (a turn cut by SIGTERM has none)
-     FAKE_BUSY_FOOTER=1 while a turn runs, "esc to interrupt" opens the footer line (a narrow pane would cut it off and read as idle)
+     FAKE_RELAY=dir   a request the test drops into dir/<pane id>.req is sent over the window's socket from this process (the window takes some
+                     requests only from a pane's own processes); the answer is dir/<pane id>.reply
+    FAKE_BUSY_FOOTER=1 while a turn runs, "esc to interrupt" opens the footer line (a narrow pane would cut it off and read as idle)
      `auth status`   answers from $CLAUDE_CONFIG_DIR/fake-account.json (else ~/.claude/fake-account.json), like claude does about its sign-in;
                      without the file: an account named after the folder
      FAKE_MODE=owner the question of a session started by another account (the captured 2.1.358 screen): input is logged and ignored
@@ -54,6 +56,7 @@ import re
 import os
 import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -724,7 +727,29 @@ if os.environ.get("FAKE_MOUSE"):  # claude asks for every mouse event (1003) in 
 if MODE not in ("trust", "owner", "owner1"):
     session_start()
 draw()
+def relay():
+    d, pane = os.environ.get("FAKE_RELAY"), os.environ.get("MASTER_AGENT_PANE")
+    if not d or not pane:
+        return
+    req = os.path.join(d, pane + ".req")
+    try:
+        with open(req, "rb") as f:
+            line = f.read()
+    except OSError:
+        return
+    os.remove(req)
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect(os.environ["MASTER_AGENT_SOCK"])
+        s.sendall(line + b"\n")
+        reply = s.makefile("rb").readline()
+    with open(req + ".tmp", "wb") as f:
+        f.write(reply)
+    os.rename(req + ".tmp", os.path.join(d, pane + ".reply"))
+
+
 while True:
+    relay()
     timeout = 0.05
     try:
         ready, _, _ = select.select([fd], [], [], timeout)

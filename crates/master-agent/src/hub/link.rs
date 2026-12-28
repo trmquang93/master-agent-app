@@ -34,7 +34,7 @@ fn run(m: Arc<Manager>, paths: Paths) {
     let mut started: Option<Instant> = None;
     while !m.shutdown.load(Ordering::SeqCst) {
         if let Ok(s) = UnixStream::connect(&paths.sock) {
-            if ma_core::server::peer_is_me(&s) {
+            if ma_core::server::peer_is_me(&s) && !from_a_pane(&m, &s) {
                 session(&m, &images, &id, s);
             }
         } else if started.is_none_or(|t| t.elapsed() >= START_EVERY) && paths.may_autostart() && super::store::paired(&paths.dir) {
@@ -44,6 +44,11 @@ fn run(m: Arc<Manager>, paths: Paths) {
         }
         std::thread::sleep(RETRY);
     }
+}
+
+/// The other end is a process of one of this window's panes: that is never the hub, which would be able to type into every pane.
+fn from_a_pane(m: &Manager, s: &UnixStream) -> bool {
+    ma_core::server::peer_pid(s).is_some_and(|pid| ma_core::server::pane_of_pid(m, pid).is_some())
 }
 
 /// The folder of the window's work: the master pane's, which every worker was started from.

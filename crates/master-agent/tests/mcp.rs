@@ -270,6 +270,99 @@ fn a_worker_cannot_forge_a_hook_of_the_master_pane() {
 }
 
 #[test]
+fn a_hook_counts_only_from_its_panes_process_tree() {
+    let d = Daemon::start("hook-tree", &["sh", "-c", "sleep 300"], &[]);
+    let hook = json!({"pane": 1, "event": "Stop", "payload": {}});
+    // the test process is in no pane: neither without the token nor with it
+    for mut c in [Conn::open(&d.sock), d.ctl()] {
+        let r = c.req("hook", hook.clone());
+        assert_eq!((r["ok"].clone(), r["code"].clone()), (json!(false), json!("unauthorized")), "{r}");
+    }
+    assert_eq!(d.ctl().req("state", json!({"pane": 1}))["signals"]["stops"], 0);
+}
+
+/// `sh -c` of a pane: `ctl` runs with no token, then with the window's token; what each printed.
+fn ctl_from_a_pane(out: &Path, token_file: &Path, args: &str) -> String {
+    format!(
+        "env -u MASTER_AGENT_TOKEN '{BIN}' ctl '{args}' > '{out}.anon' 2>&1; MASTER_AGENT_TOKEN=$(sed 's/.*\"token\":\"\\([0-9a-f]*\\)\".*/\\1/' '{token}') '{BIN}' ctl '{args}' > '{out}.token' 2>&1; touch '{out}.done'; sleep 300",
+        out = out.display(),
+        token = token_file.display()
+    )
+}
+
+#[test]
+fn only_the_master_pane_may_drive_the_window_and_it_needs_no_token() {
+    let dir = PathBuf::from("/tmp/ma-mcp-fx-drive");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = PathBuf::from("/tmp/ma-mcp-drive/daemon.json");
+    let master = dir.join("master");
+    // (the master waits for the window to be up before it asks)
+    let script = format!("sleep 1; {}", ctl_from_a_pane(&master, &token, r#"{"op":"list"}"#));
+    let d = Daemon::start("drive", &["sh", "-c", &script], &[]);
+    let read = |p: &Path, kind: &str| std::fs::read_to_string(format!("{}.{kind}", p.display())).unwrap();
+    let ran = |p: &Path| PathBuf::from(format!("{}.done", p.display())).exists().then_some(());
+    wait_for("the master pane's ctl", 20, || ran(&master));
+    assert!(read(&master, "anon").contains("\"panes\""), "{}", read(&master, "anon"));
+    for (i, op) in [r#"{"op":"list"}"#, r#"{"op":"input","pane":1,"data":"eAo="}"#, r#"{"op":"send","pane":1,"text":"x"}"#, r#"{"op":"attach"}"#, r#"{"op":"shutdown"}"#].iter().enumerate() {
+        let out = dir.join(format!("worker{i}"));
+        spawn_worker(&d, &format!("w{i}"), &ctl_from_a_pane(&out, &token, op));
+        wait_for("the worker pane's ctl", 20, || ran(&out));
+        assert!(!read(&out, "anon").contains("\"ok\":true"), "{op}: {}", read(&out, "anon"));
+        assert!(read(&out, "token").contains("may not drive the window"), "{op}: {}", read(&out, "token"));
+    }
+    assert_eq!(d.ctl().req("list", json!({}))["ok"], true, "the daemon is still there");
+}
+
+#[test]
+fn no_pane_is_given_the_windows_token() {
+    let dir = PathBuf::from("/tmp/ma-mcp-fx-no-token");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (master, worker) = (dir.join("master.env"), dir.join("worker.env"));
+    let dump = |p: &Path| format!("env > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 300", p.display());
+    // one that the window itself was started with (a window inside another one's master pane) goes no further either
+    let d = Daemon::start("no-token", &["sh", "-c", &dump(&master)], &[("MASTER_AGENT_TOKEN", "from-outside")]);
+    spawn_worker(&d, "w1", &dump(&worker));
+    for f in [&master, &worker] {
+        let env = wait_for("the pane's environment", 10, || std::fs::read_to_string(f).ok());
+        assert!(env.contains("MASTER_AGENT_SOCK=") && !env.contains("MASTER_AGENT_TOKEN"), "{env}");
+    }
+}
+
+/// A listener where the window looks for the hub: a process of a pane is not taken for one.
+#[test]
+fn a_window_does_not_take_a_process_of_its_pane_for_the_hub() {
+    let dir = PathBuf::from("/tmp/ma-mcp-fx-hub-pane");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let hubdir = dir.join("hubdir");
+    let d = Daemon::start("hub-pane", &["sh", "-c", "sleep 300"], &[("MASTER_AGENT_HUB_DIR", hubdir.to_str().unwrap())]);
+    let sock = d.dir.join("hub.sock");
+    let (seen, said) = (dir.join("seen"), dir.join("said"));
+    // every connection is noted, and what it says before it hangs up
+    let listener = format!(
+        "import socket\ns = socket.socket(socket.AF_UNIX)\ns.bind('{}')\ns.listen(8)\nwhile True:\n    c, _ = s.accept()\n    open('{}', 'a').write('x')\n    c.settimeout(3)\n    try:\n        line = c.makefile().readline()\n    except OSError:\n        line = 'still open'\n    open('{}', 'a').write(line)\n",
+        sock.display(),
+        seen.display(),
+        said.display()
+    );
+    std::fs::write(dir.join("listener.py"), listener).unwrap();
+    let w = spawn_worker(&d, "w1", &format!("exec python3 -I '{}'", dir.join("listener.py").display()));
+    wait_for("two tries of the window", 20, || (std::fs::read_to_string(&seen).unwrap_or_default().len() >= 2).then_some(()));
+    assert_eq!(std::fs::read_to_string(&said).unwrap_or_default(), "", "the window said nothing to it");
+    // the same listener as no pane's process is taken for the hub
+    d.ctl().req("kill", json!({"pane": w}));
+    std::fs::remove_file(&sock).unwrap();
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let (c, _) = l.accept().unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut line = String::new();
+    BufReader::new(c).read_line(&mut line).unwrap();
+    assert!(line.contains("\"source\""), "{line}");
+}
+
+#[test]
 fn doctor_in_a_pane_reports_the_window_the_shim_and_the_mcp_server() {
     let dir = PathBuf::from("/tmp/ma-mcp-fx-doctor");
     let _ = std::fs::remove_dir_all(&dir);
@@ -613,6 +706,27 @@ impl ToolLayer for Recorder {
     }
 }
 
+/// A pane that runs `master-agent` when the test asks, so that the command is of that pane's process tree: the arguments are in `<dir>/args`,
+/// stdin in `<dir>/in`, and `<dir>/go` starts it.
+fn runner_pane(m: &std::sync::Arc<ma_core::Manager>, dir: &Path) -> u32 {
+    let script = format!("echo $$ > pid; while :; do if [ -f go ]; then rm go; '{BIN}' $(cat args) <in >out 2>err; echo $? >code.tmp; mv code.tmp code; fi; sleep 0.02; done");
+    let req = ma_proto::SpawnReq { name: "master".into(), argv: vec!["sh".into(), "-c".into(), script], cwd: dir.display().to_string(), env: [("PATH".to_string(), std::env::var("PATH").unwrap())].into(), ..Default::default() };
+    let pane = m.spawn(req).unwrap().id;
+    m.master.store(pane, std::sync::atomic::Ordering::SeqCst);
+    pane
+}
+
+/// (exit code, stdout, stderr) of `master-agent <args>` run by the runner pane
+fn run_in(dir: &Path, args: &str, stdin: &str) -> (Option<i32>, String, String) {
+    let _ = std::fs::remove_file(dir.join("code"));
+    std::fs::write(dir.join("args"), args).unwrap();
+    std::fs::write(dir.join("in"), stdin).unwrap();
+    std::fs::write(dir.join("go"), "").unwrap();
+    let code = wait_for("the pane's command", 20, || std::fs::read_to_string(dir.join("code")).ok());
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    (code.trim().parse().ok(), read("out"), read("err"))
+}
+
 #[test]
 fn hook_reply_is_printed_and_its_exit_code_is_the_hooks() {
     use ma_core::{server, Config, Manager};
@@ -622,22 +736,17 @@ fn hook_reply_is_printed_and_its_exit_code_is_the_hooks() {
     let m = Manager::new(Config { exe: PathBuf::from(BIN), sock: Some(sock.clone()), token: None, ..Config::default() });
     let rec = std::sync::Arc::new(Recorder(Default::default()));
     server::serve_with(m.clone(), server::bind(&sock).unwrap(), rec.clone());
-    let pane = m.spawn(ma_proto::SpawnReq { name: "master".into(), argv: vec!["sleep".into(), "60".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), std::env::var("PATH").unwrap())].into(), ..Default::default() }).unwrap().id;
-    m.master.store(pane, std::sync::atomic::Ordering::SeqCst);
-    let hook = |event: &str, payload: &str| {
-        let mut c = Command::new(BIN).args(["hook", event]).env("MASTER_AGENT_SOCK", &sock).env("MASTER_AGENT_PANE", pane.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        c.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
-        c.wait_with_output().unwrap()
-    };
-    let o = hook("PreToolUse", r#"{"tool_name":"Edit"}"#);
-    assert_eq!(o.status.code(), Some(2), "a blocking reply is the hook's exit code");
-    assert_eq!(String::from_utf8_lossy(&o.stderr), "blocked by the window");
-    let o = hook("UserPromptSubmit", r#"{"prompt":"hi"}"#);
-    assert_eq!(o.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&o.stdout).contains("additionalContext"), "{o:?}");
+    let pane = runner_pane(&m, &dir);
+    let hook = |event: &str, payload: &str| run_in(&dir, &format!("hook {event}"), payload);
+    let (code, _, err) = hook("PreToolUse", r#"{"tool_name":"Edit"}"#);
+    assert_eq!(code, Some(2), "a blocking reply is the hook's exit code");
+    assert_eq!(err, "blocked by the window");
+    let (code, out, _) = hook("UserPromptSubmit", r#"{"prompt":"hi"}"#);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("additionalContext"), "{out}");
     // no reply: silent, exit 0 (what every hook did before)
     let o = hook("Stop", "{}");
-    assert!(o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
+    assert_eq!(o, (Some(0), String::new(), String::new()));
     // the layer saw each hook with the caller's role and pane
     let seen = rec.0.lock().unwrap().clone();
     assert_eq!(seen, [(Role::Master, pane, "hook:PreToolUse:Edit".to_string()), (Role::Master, pane, "hook:UserPromptSubmit:".to_string()), (Role::Master, pane, "hook:Stop:".to_string())]);
@@ -671,20 +780,17 @@ fn wait_events_waits_for_the_message_and_ends_with_its_claude() {
     let m = Manager::new(Config { exe: PathBuf::from(BIN), sock: Some(sock.clone()), token: None, ..Config::default() });
     let waker = std::sync::Arc::new(Waker(Default::default()));
     server::serve_with(m.clone(), server::bind(&sock).unwrap(), waker.clone());
-    let pane = m.spawn(ma_proto::SpawnReq { name: "master".into(), argv: vec!["sleep".into(), "60".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), std::env::var("PATH").unwrap())].into(), ..Default::default() }).unwrap().id;
+    let pane = runner_pane(&m, &dir);
+    let shell: u32 = wait_for("the pane's shell", 10, || std::fs::read_to_string(dir.join("pid")).ok()?.trim().parse().ok());
     let before = m.pane(pane).unwrap().state()["signals"].clone();
-    let run = |payload: &str| {
-        let mut c = Command::new(BIN).arg("wait-events").env("MASTER_AGENT_SOCK", &sock).env("MASTER_AGENT_PANE", pane.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        c.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
-        c.wait_with_output().unwrap()
-    };
-    let o = run(r#"{"agent_id":"a1"}"#);
-    assert!(o.status.success() && o.stderr.is_empty() && waker.0.lock().unwrap().is_empty(), "a subagent's: {o:?}");
-    let o = run("{}");
-    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stderr).as_ref()), (Some(2), "the events"));
+    let run = |payload: &str| run_in(&dir, "wait-events", payload);
+    let (code, _, err) = run(r#"{"agent_id":"a1"}"#);
+    assert!(code == Some(0) && err.is_empty() && waker.0.lock().unwrap().is_empty(), "a subagent's: {code:?} {err}");
+    let (code, _, err) = run("{}");
+    assert_eq!((code, err.as_str()), (Some(2), "the events"));
     let seen = waker.0.lock().unwrap().clone();
     assert_eq!(seen.iter().map(|p| p["first"] == true).collect::<Vec<_>>(), [true, false, false]);
-    assert!(seen.iter().all(|p| p["claude"] == std::process::id()), "{seen:?}");
+    assert!(seen.iter().all(|p| p["claude"] == shell), "{seen:?}");
     let after = m.pane(pane).unwrap().state()["signals"].clone();
     assert_eq!((&before["submits"], &before["stops"]), (&after["submits"], &after["stops"]), "no event of claude's");
     // the parent (a shell that puts it in the background) is gone; the window's answers never come
