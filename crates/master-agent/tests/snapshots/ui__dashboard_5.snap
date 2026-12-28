@@ -51,4 +51,4 @@ expression: dash
   v2.1.348  ◇ Concise                                                                                         ││                 │ │                                               │ │                 │
   ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents                                                ││                 │ │                                               │ │                 │
                                                                                                               │╰─────────────────╯ ╰───────────────────────────────────────────────╯ ╰─────────────────╯
-prefix: Ctrl-]  1[○master]  Tab next  z full  c col  [ copy  t log  p paste  ] key  r revive  u update  m phone  b bell  R restart  q quit  ? help                                            l [ dash ]
+prefix: Ctrl-]  1[○master]  Tab next  z full  s side  c col  [ copy  t log  p paste  ] key  r revive  u update  m phone  b bell  a account  R restart  q quit  ? help                         l [ dash ]

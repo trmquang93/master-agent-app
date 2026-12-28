@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - Phone app: it uses the one relay it was built with. For a relay of your own, build the app from source with its address; the panel and `master-agent hub status` say so when a paired phone needs that. Needs a hub restart and an app update.
 - A window accepts requests according to the pane the calling process runs in. Needs a window restart.
 
+### Fixed
+- The status bar now shows **a account** and **s side** with the other commands of the prefix key: a click, or `Ctrl-] a` / `Ctrl-] s`, opens the account list or moves the master pane to its next side. They were listed only in the help. Needs a window restart.
+
 ## [0.15.0] - 2026-12-28
 
 ### Added

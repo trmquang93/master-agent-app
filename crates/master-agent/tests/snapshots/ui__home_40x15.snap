@@ -13,7 +13,7 @@ expression: t
  │    Quit                    ctrl+q  │
  ╰────────────────────────────────────╯
 prefix: Ctrl-]  1[◌master]  Tab next
-z full  l layout  c col  [ copy  t log
-p paste  ] key  r revive  u update
-m phone  b bell  R restart  q quit
-? help
+z full  l layout  s side  c col  [ copy
+t log  p paste  ] key  r revive
+u update  m phone  b bell  a account
+R restart  q quit  ? help

@@ -382,7 +382,9 @@ fn bar_act_name(a: BarAct) -> String {
             'r' => "revive",
             'u' => "menu:update",
             'm' => "menu:phone",
+            's' => "master_side",
             'b' => "menu:notify",
+            'a' => "menu:account",
             'd' => "detach",
             'R' => "restart",
             'q' => "quit",
@@ -1838,6 +1840,7 @@ impl App {
             Entry { text: "1".into(), act: Some(BarAct::Focus(self.master)), tab: Some(self.info.get(&self.master).cloned().unwrap_or_default()) },
             item("Tab next", BarAct::Key(KeyCode::Tab)),
             key(if self.lopts.zoom { "z back" } else { "z full" }, 'z'),
+            key("s side", 's'),
             key("c col", 'c'),
             key("[ copy", '['),
             key("t log", 't'),
@@ -1847,6 +1850,7 @@ impl App {
             key("u update", 'u'),
             key("m phone", 'm'),
             key("b bell", 'b'),
+            key("a account", 'a'),
         ];
         // (the grid / dash chip is the "l" of the menu where there is one)
         if self.chip_rect().is_none() {

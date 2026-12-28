@@ -30,8 +30,8 @@ expression: "format!(\"{}\\n--- styles inside the box (row col-col style text) -
 │              ╰─ Ctrl-] x close · Ctrl-] z full screen ──────────────────────────────────────╯              │
 │                    │ │                                                              │ │                    │
 ╰────────────────────╯ ╰──────────────────────────────────────────────────────────────╯ ╰────────────────────╯
-prefix: Ctrl-]  1 ○master   Tab next  z full  c col  [ copy  t log  p paste  ] key  r revive  u update
-m phone  b bell  R restart  q quit  ? help                                                          l [ dash ]
+prefix: Ctrl-]  1 ○master   Tab next  z full  s side  c col  [ copy  t log  p paste  ] key  r revive  u update
+m phone  b bell  a account  R restart  q quit  ? help                                               l [ dash ]
 --- styles inside the box (row col-col style text) ---
  2   2-2   fg=6                     "●"
  2   4-13  bold                     "Open items"

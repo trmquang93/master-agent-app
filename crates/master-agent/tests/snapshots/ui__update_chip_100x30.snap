@@ -2,4 +2,4 @@
 source: crates/master-agent/tests/ui.rs
 expression: last_line(&o)
 ---
-r revive  u update  m phone  b bell  R restart  q quit  ? help                            ↻ v99.0.0
+r revive  u update  m phone  b bell  a account  R restart  q quit  ? help                 ↻ v99.0.0

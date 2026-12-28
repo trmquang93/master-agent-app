@@ -2390,7 +2390,7 @@ fn ui_fullscreen_button_zooms_and_restores() {
     assert_eq!(t.matches("[ back ]").count(), 1, "{t}");
     let info = fs_info(&mut c);
     assert_eq!((info["zoom"].clone(), info["focus"].clone()), (json!(true), json!(ana)), "{info}");
-    fs_until(&mut c, "ana's pty has the whole body", |c| fs_size(c, "ana") == json!([38, 160]));
+    fs_until(&mut c, "ana's pty has the whole body", |c| fs_size(c, "ana") == json!([37, 160]));
     assert_eq!(fs_size(&mut c, "master"), master_size, "the hidden master keeps its size");
     o.settle();
     insta::assert_snapshot!("fullscreen_worker", snap(&o));
@@ -2531,8 +2531,8 @@ fn ui_status_bar_lists_no_worker_and_shows_the_whole_menu_at_every_width() {
         assert_eq!(r["ok"], true, "{r}");
     }
     o.wait("a clean exit is done, a crash a cross", |t| t.contains("✓ fin") && t.contains("✗ bad"));
-    let entries = ["prefix: Ctrl-]", "1[○master]", "Tab next", "z full", "c col", "[ copy", "t log", "p paste", "] key", "r revive", "u update", "m phone", "b bell", "R restart", "q quit", "? help"];
-    for (cols, rows_wanted) in [(200u16, 1), (100, 2), (60, 3), (40, 5)] {
+    let entries = ["prefix: Ctrl-]", "1[○master]", "Tab next", "z full", "c col", "[ copy", "t log", "p paste", "] key", "r revive", "u update", "m phone", "b bell", "a account", "s side", "R restart", "q quit", "? help"];
+    for (cols, rows_wanted) in [(200u16, 1), (100, 2), (60, 4), (40, 5)] {
         o.resize(cols, 30);
         // (a narrow grid has no grid / dash chip: "l layout" is an entry of the menu)
         let chip = if cols >= 100 { "l [ grid ]" } else { "l layout" };
@@ -5990,7 +5990,7 @@ fn ui_status_bar_items_with_a_key_open_the_same_action_on_click() {
     let ana = c.worker("ana", "idle", &[]);
     o.wait_for("l [ grid ]");
     let by = |items: &[(String, u64, u64, u64)], act: &str| items.iter().find(|i| i.0 == act).cloned();
-    for (act, text, mode) in [("quit", "q quit", "quit"), ("restart", "R restart", "restart"), ("help", "? help", "help"), ("menu:update", "u update", "update"), ("menu:notify", "b bell", "notify")] {
+    for (act, text, mode) in [("quit", "q quit", "quit"), ("restart", "R restart", "restart"), ("help", "? help", "help"), ("menu:update", "u update", "update"), ("menu:notify", "b bell", "notify"), ("menu:account", "a account", "account")] {
         let (x, y, w) = bar_item(&mut c, act);
         cells_are(&o, x, y, w, text); // the hit area of each is exactly its text
         for at in [x + w - 1, x] {
@@ -6028,6 +6028,14 @@ fn ui_status_bar_items_with_a_key_open_the_same_action_on_click() {
     let (x, y, _) = bar_item(&mut c, "column");
     click(&mut o, x, y);
     wait_info(&mut c, "column shown", |i| i["column"] == json!(true));
+    // s side: a click moves the master pane on to its next side, as prefix s does (four clicks: the whole round)
+    for side in ["right", "top", "bottom", "left"] {
+        let (x, y, w) = bar_item(&mut c, "master_side");
+        cells_are(&o, x, y, w, "s side");
+        click(&mut o, x, y);
+        wait_info(&mut c, &format!("master {side}"), |i| i["master_at"] == side);
+    }
+    o.wait("the banner is gone", |t| t.contains("prefix:")); // ("master: left" covers the start of the bar for a while)
     // the layout chip and its "l" are the same click as l
     let (x, y, w) = bar_item(&mut c, "layout");
     cells_are(&o, x - 2, y, w + 2, "l [ grid ]");
@@ -6063,7 +6071,7 @@ fn ui_status_bar_items_with_a_key_open_the_same_action_on_click() {
         std::thread::sleep(Duration::from_millis(50));
     };
     // (a narrow grid has no grid / dash chip: "l layout" is an entry of the menu)
-    for act in ["next", "zoom", "menu:layout", "column", "copy", "log", "paste", "send_prefix", "revive", "menu:update", "menu:phone", "menu:notify", "restart", "quit", "help"] {
+    for act in ["next", "zoom", "menu:layout", "master_side", "column", "copy", "log", "paste", "send_prefix", "revive", "menu:update", "menu:phone", "menu:notify", "menu:account", "restart", "quit", "help"] {
         assert!(by(&items, act).is_some(), "{act} is missing at 60 columns: {items:?}");
     }
     let (_, x, y, w) = by(&items, "help").unwrap();
@@ -7448,7 +7456,7 @@ fn type_into(c: &mut Ctl, pane: u64, s: &str) {
 fn standalone_r_y_hands_the_panes_to_a_daemon_and_they_keep_running() {
     let d = format!("/tmp/ma-ui-{}-hand1", std::process::id());
     let bridge = format!("{d}/claude");
-    let mut o = restartable("hand1", 180, 40, &[("BRIDGE_CLAUDE", &bridge)]); // (wide: the status bar keeps one row when attach adds "d detach")
+    let mut o = restartable("hand1", 200, 40, &[("BRIDGE_CLAUDE", &bridge)]); // (wide: the status bar keeps one row when attach adds "d detach")
     let _left = Leftovers(PathBuf::from(&d), vec![]);
     o.wait_for("○ master");
     assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).arg(&o.dir).status().unwrap().success());

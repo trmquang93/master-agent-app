@@ -7,11 +7,10 @@ expression: snap(&o)
 ▝▜██████▀  Sonnet 5.5 with high effort                                                  │ Accessing workspace:
  ▝▝   ▝▝   <dir>                                                                        │
                                                                                         │ <dir>
-                                                                                        │
-                            ╭─ master-agent keys ──────────────────────────────────────────────────────────────────────────────────╮created or one you trust?
-                            │ prefix (default Ctrl-]) then:                                                                        │
-                            │   Tab / o     next pane (dashboard: next card)   1-9  pane by number (1 = master)                    │execute files here.
-                            │   z           fullscreen the focused pane / the card's worker / the quick look (again: back)         │
+                            ╭─ master-agent keys ──────────────────────────────────────────────────────────────────────────────────╮
+                            │ prefix (default Ctrl-]) then:                                                                        │created or one you trust?
+                            │   Tab / o     next pane (dashboard: next card)   1-9  pane by number (1 = master)                    │
+                            │   z           fullscreen the focused pane / the card's worker / the quick look (again: back)         │execute files here.
                             │   l / s       grid of panes / dashboard board (or click the chip) · master: left, right, top, bottom │
                             │   arrows      the keyboard that way on screen · with Shift: move the divider                         │
                             │   dashboard:  arrows Home End · Tab card · Enter / Space / click: quick look (x closes) · Esc master │
@@ -41,4 +40,5 @@ expression: snap(&o)
   v2.1.348  ◇ Concise                                                                   │
   ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents                          │
                                                                                         │
-prefix: Ctrl-]  1[○master]  Tab next  z full  c col  [ copy  t log  p paste  ] key  r revive  u update  m phone  b bell  R restart  q quit  ? help    l [ grid ]
+prefix: Ctrl-]  1[○master]  Tab next  z full  s side  c col  [ copy  t log  p paste  ] key  r revive  u update  m phone  b bell  a account  R restart  q quit
+? help                                                                                                                                                l [ grid ]
