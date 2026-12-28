@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-28
+
 ### Added
 - Phone app: a picture opens full screen together with the other pictures of its turn: swipe left or right, or tap one in the strip of thumbnails at the bottom. The pictures you attached to a message are a set of their own. A swipe back from the edge now closes the picture and leaves the chat open. Needs an app update only.
 - Phone app: **Rate Master Agent** in Settings, and the store's own rating prompt now and then; **Redeem code** for an offer code (iPhone, iPad). Needs an app update only.
@@ -370,6 +372,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.15.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.1
 [0.15.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.0
 [0.14.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.1
 [0.14.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.0
