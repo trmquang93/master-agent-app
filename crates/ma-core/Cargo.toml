@@ -17,7 +17,7 @@ ma-agent = { version = "0.15.1", path = "../ma-agent" }
 ma-proto = { version = "0.15.1", path = "../ma-proto" }
 portable-pty = "0.9.0"
 regex = "1.13.2"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 vt100 = "0.18.1"

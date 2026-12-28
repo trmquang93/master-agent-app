@@ -1288,7 +1288,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "vt100",
 ]
 
@@ -1323,7 +1323,7 @@ dependencies = [
  "ma-update",
  "regex",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
 ]
 
@@ -1346,7 +1346,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "unicode-normalization",
 ]
@@ -1386,7 +1386,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
 ]
 
@@ -1432,7 +1432,7 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "tungstenite",
  "unicode-width",
