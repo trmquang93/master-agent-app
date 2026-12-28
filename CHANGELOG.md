@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - The status bar now shows **a account** and **s side** with the other commands of the prefix key: a click, or `Ctrl-] a` / `Ctrl-] s`, opens the account list or moves the master pane to its next side. They were listed only in the help. Needs a window restart.
+- A window could stop updating the phone and the browser after some very long lines of text. Needs a window restart.
 
 ## [0.15.0] - 2026-12-28
 

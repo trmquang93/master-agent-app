@@ -1314,7 +1314,6 @@ dependencies = [
 name = "ma-master"
 version = "0.15.0"
 dependencies = [
- "fancy-regex",
  "libc",
  "ma-agent",
  "ma-core",

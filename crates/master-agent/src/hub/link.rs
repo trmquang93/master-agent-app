@@ -106,24 +106,31 @@ fn session(m: &Arc<Manager>, images: &Arc<remote::images::Store>, id: &str, s: U
             closed.store(true, Ordering::SeqCst);
         });
     }
+    report(m, &watched, &closed, || state(m), write);
+    let _ = s.shutdown(std::net::Shutdown::Both);
+}
+
+/// Tells the hub what `build` says whenever that changes, until the link closes. A panic in `build` costs that one look: were this
+/// thread to end, the hub would keep the window's last state for good.
+fn report(m: &Manager, watched: &AtomicBool, closed: &AtomicBool, mut build: impl FnMut() -> Value, write: impl Fn(&Value) -> bool) {
     let (mut sent, mut at): (Option<Value>, Instant) = (None, Instant::now());
     let mut looked: Option<Instant> = None;
     while !closed.load(Ordering::SeqCst) && !m.shutdown.load(Ordering::SeqCst) {
         let every = if watched.load(Ordering::SeqCst) { WATCHED } else { UNWATCHED };
         if looked.is_none_or(|t| t.elapsed() >= every) {
             looked = Some(Instant::now());
-            let state = state(m);
-            let key = without_ages(&state);
-            if sent.as_ref() != Some(&key) || at.elapsed() >= AGAIN {
-                if !write(&json!({"t": "state", "state": state})) {
-                    break;
+            if let Ok(state) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut build)) {
+                let key = without_ages(&state);
+                if sent.as_ref() != Some(&key) || at.elapsed() >= AGAIN {
+                    if !write(&json!({"t": "state", "state": state})) {
+                        break;
+                    }
+                    (sent, at) = (Some(key), Instant::now());
                 }
-                (sent, at) = (Some(key), Instant::now());
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = s.shutdown(std::net::Shutdown::Both);
 }
 
 /// Screen text for a device: redacted, no control characters.
@@ -339,6 +346,26 @@ mod tests {
             p.feed(format!("\x1b]0;{turned}Fix the passkey login\x07").as_bytes());
             assert_eq!(super::without_ages(&super::state(&m)), seen, "{turned:?}");
         }
+    }
+
+    /// A panic while the state is built ended the thread that tells the hub, and the window stayed as the hub last saw it.
+    #[test]
+    fn a_panic_while_the_state_is_built_does_not_end_the_reports() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let m = ma_core::Manager::new(ma_core::config::Config::default());
+        let (watched, closed) = (AtomicBool::new(true), AtomicBool::new(false));
+        let (mut looks, sent) = (0, std::cell::RefCell::new(vec![]));
+        let build = || {
+            looks += 1;
+            assert!(looks > 1, "the first look panics");
+            json!({"n": looks})
+        };
+        super::report(&m, &watched, &closed, build, |v| {
+            sent.borrow_mut().push(v.clone());
+            closed.store(true, Ordering::SeqCst);
+            true
+        });
+        assert_eq!(sent.into_inner(), [json!({"t": "state", "state": {"n": 2}})]);
     }
 
     #[test]
