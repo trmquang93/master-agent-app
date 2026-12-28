@@ -27,12 +27,13 @@ pub use kit::cut_lines as lines_cut;
 pub(crate) use items::{reveal, STRIP};
 
 use crate::model::{Ask, Master, Pane};
+use crate::pictures;
 use crate::{Action, Key, Phone, Screen, Sheet, Tab};
 use kit::*;
 use rustcanvas::text::{measure, wrap, wrap_code};
 use rustcanvas::*;
 
-pub(crate) use chat::Spot;
+pub(crate) use chat::{gallery, Shot, Spot};
 pub(crate) use items::first as first_item;
 pub(crate) use tablet::{class, widths, ONE_W};
 
@@ -180,20 +181,121 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
     overlays(app, &mut p);
 }
 
-/// A picture of the chat, full screen: pinch or tap to zoom, drag to look around.
+/// A thumbnail of the strip, and the space between two.
+const THUMB: f32 = 52.0;
+const THUMB_GAP: f32 = 6.0;
+const THUMB_ROUND: f32 = 10.0;
+/// The scroll area of the thumbnails.
+const GALLERY: &str = "gallery";
+
+/// A picture of the chat, full screen: pinch or tap to zoom, drag to look around; fitted, a swipe goes to the next one of its turn, and
+/// the strip below shows them all.
 fn viewer(app: &Phone, p: &mut P) {
     let Some(v) = &app.viewer else { return };
-    let screen = p.ui.viewport;
-    let all = Rect::new(0.0, 0.0, screen.w, screen.h);
+    let (screen, insets) = (p.ui.viewport, p.ui.insets);
+    let shots = app.gallery();
+    let Some(at) = shots.iter().position(|(_, s)| s.of() == v.of) else { return };
+    let strip = if shots.len() > 1 { THUMB + 24.0 + insets.bottom } else { 0.0 };
+    let area = (screen.w, screen.h - strip);
+    v.area.set(area);
     p.fill(0.0, 0.0, screen.w, screen.h, 0.0, 0xFF000000);
-    let (x, y, w, h) = v.rect(app.pictures.get(&v.name).copied().unwrap_or((1, 1)), (screen.w, screen.h));
-    p.ui.sprite(&v.name, Rect::new(x, y, w, h));
-    p.hit(0.0, 0.0, screen.w, screen.h, "Zoom the picture", Action::ZoomPic);
-    p.ui.gesture("viewer", all, Kinds::DRAG | Kinds::PINCH);
-    let (bx, by) = (screen.w - 52.0, p.ui.insets.top + 6.0);
+
+    let pulled = v.offset(app.now);
+    if let Some(until) = v.slides_until().filter(|until| *until > app.now) {
+        p.ui.animate_until(until);
+    }
+    for k in at.saturating_sub(1)..(at + 2).min(shots.len()) {
+        let off = (k as f32 - at as f32) * (screen.w + pictures::PAGE_GAP) + pulled;
+        if off.abs() < screen.w {
+            picture(app, p, v, &shots[k], k == at, area, off);
+        }
+    }
+    p.hit(0.0, 0.0, screen.w, area.1, "Zoom the picture", Action::ZoomPic);
+    p.ui.gesture("viewer", Rect::new(0.0, 0.0, screen.w, area.1), Kinds::DRAG | Kinds::PINCH);
+    if strip > 0.0 {
+        // a zoomed picture ends where the strip begins
+        p.fill(0.0, area.1, screen.w, strip, 0.0, 0xFF000000);
+        thumbnails(app, p, v, &shots, at, area.1);
+    }
+    let (bx, by) = (screen.w - 52.0, insets.top + 6.0);
     p.fill(bx, by, 40.0, 40.0, 20.0, 0xB0303030);
     p.ic("x", bx + 9.0, by + 9.0, 22.0, 0xFFFFFFFF);
     p.hit(bx - 4.0, by - 4.0, 48.0, 48.0, "Close the picture", Action::ClosePic);
+}
+
+/// One picture of the set, `off` points aside of the middle. One that is not here yet is asked for, and says so meanwhile.
+fn picture(app: &Phone, p: &mut P, v: &pictures::Viewer, (entry, shot): &chat::Shot, current: bool, area: (f32, f32), off: f32) {
+    let c = p.c;
+    match app.drawn(&v.key, shot) {
+        Some((name, size)) => {
+            let fitted = pictures::Viewer::new(v.key.clone(), *entry, String::new());
+            let (x, y, w, h) = if current { v } else { &fitted }.rect(size, area);
+            p.ui.sprite(name, Rect::new(x + off, y, w, h));
+        }
+        None => {
+            let (x, y) = (area.0 / 2.0 + off, area.1 / 2.0);
+            p.ic("image", x - 16.0, y - 30.0, 32.0, c.faint);
+            p.t(if shot.gone { "Not available" } else { "Loading…" }, x - 90.0, y + 10.0, 180.0, 14.0, false, 0xFFB0B0B0, C);
+            if !shot.gone && shot.name.is_none() {
+                app.want_picture(p.ui, *entry, shot.id);
+            }
+        }
+    }
+}
+
+/// The strip of the set under the picture: the one shown is bright and kept in the middle.
+fn thumbnails(app: &Phone, p: &mut P, v: &pictures::Viewer, shots: &[chat::Shot], at: usize, top: f32) {
+    let c = p.c;
+    let w = p.ui.viewport.w;
+    let step = THUMB + THUMB_GAP;
+    // room on both sides, so that the first and the last can be in the middle too
+    let content = (shots.len() - 1) as f32 * step + w;
+    if v.follow.replace(false) {
+        let was = p.ui.scroll_offsets.get(GALLERY).copied().unwrap_or(0.0);
+        p.ui.scroll_shifts.insert(GALLERY.into(), at as f32 * step - was);
+        p.ui.animate_until(app.now + 100);
+    }
+    p.ui.hscroll_area_bare(GALLERY, Rect::new(0.0, top + 12.0, w, THUMB), content, |ui, rect| {
+        let mut p = P { ui, c, draw: true };
+        for (i, (entry, shot)) in shots.iter().enumerate() {
+            let x = rect.x + (w - THUMB) / 2.0 + i as f32 * step;
+            if x + THUMB < 0.0 || x > w {
+                continue;
+            }
+            let r = Rect::new(x, rect.y, THUMB, THUMB);
+            match shot.name.as_ref().and_then(|n| Some((n, *app.pictures.get(n)?))).filter(|(_, s)| s.0 > 0) {
+                // the middle square of it, dimmed unless it is the one shown
+                Some((name, (pw, ph))) => {
+                    let side = pw.min(ph);
+                    let src = Some([((pw - side) / 2) as f32, ((ph - side) / 2) as f32, side as f32, side as f32]);
+                    let tint = (i != at).then_some(0x66FF_FFFF);
+                    p.ui.sprite_with(name, r, SpriteOpts { src, tint, ..Default::default() });
+                }
+                None => {
+                    p.fill(x, rect.y, THUMB, THUMB, THUMB_ROUND, if i == at { 0xFF505050 } else { 0xFF262626 });
+                    p.ic("image", x + THUMB / 2.0 - 10.0, rect.y + THUMB / 2.0 - 10.0, 20.0, 0xFFB0B0B0);
+                    if !shot.gone && shot.name.is_none() {
+                        app.want_picture(p.ui, *entry, shot.id);
+                    }
+                }
+            }
+            round_corners(&mut p, r, THUMB_ROUND, 0xFF000000);
+            p.hit(x - THUMB_GAP / 2.0, rect.y, step, THUMB, &format!("Picture {} of {}", i + 1, shots.len()), Action::GoPic(i));
+        }
+    });
+}
+
+/// Paints what lies outside the rounded corners of `r` with the background's colour: the canvas clips to rectangles only.
+fn round_corners(p: &mut P, r: Rect, radius: f32, color: u32) {
+    let (l, t, rt, b) = (r.x, r.y, r.x + r.w, r.y + r.h);
+    for (cx, cy, dx, dy) in [(l, t, 1.0, 1.0), (rt, t, -1.0, 1.0), (l, b, 1.0, -1.0), (rt, b, -1.0, -1.0)] {
+        let mut points = vec![(cx - dx * 0.5, cy - dy * 0.5)];
+        points.extend((0..=8).map(|n| {
+            let a = (n as f32 * 90.0 / 8.0).to_radians();
+            (cx + dx * radius * (1.0 - a.sin()), cy + dy * radius * (1.0 - a.cos()))
+        }));
+        p.ui.path(&points, PathOpts { closed: true, fill: color, stroke: 0, width: 0.0 });
+    }
 }
 
 /// A swipe that starts on something floating over a list stays there: it does not scroll the list underneath.

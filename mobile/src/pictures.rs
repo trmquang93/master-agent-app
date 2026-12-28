@@ -4,6 +4,7 @@
 use crate::model::Entry;
 use base64::Engine as _;
 use serde_json::Value;
+use std::cell::Cell;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 /// More base64 than this is not one picture of the Mac's (it sends at most 150 kB of JPEG; a photo of the sample is smaller).
@@ -25,6 +26,16 @@ pub struct Listed<'a> {
     pub size: (u32, u32),
     /// it was asked for and the Mac has it no longer
     pub gone: bool,
+}
+
+impl Listed<'_> {
+    /// What tells it from the others of its set: its id, or its name from a Mac that says none.
+    pub fn of(&self) -> &str {
+        match &self.name {
+            Some(name) if self.id.is_empty() => name,
+            _ => self.id,
+        }
+    }
 }
 
 /// The pictures of one entry, in order: those here, and those still to be asked for.
@@ -154,20 +165,79 @@ pub fn thumb_of(d: &str) -> Option<Vec<u8>> {
     png_rgb(&small, out, out)
 }
 
-/// The picture shown full screen: how far it is zoomed and moved, and where that stood when the fingers went down.
-#[derive(Clone, Debug, PartialEq)]
+/// The picture shown full screen, one of the set of its turn (or of its message): which it is, how far it is zoomed and moved, where that
+/// stood when the fingers went down, and how far a swipe has the pages pulled.
+#[derive(Clone, Debug)]
 pub struct Viewer {
-    pub name: String,
+    pub key: crate::Key,
+    /// the entry that lists it, which names the set
+    pub entry: (u64, u64),
+    /// which of the set: see [`Listed::of`]
+    pub of: String,
     pub zoom: f32,
     pub pan: (f32, f32),
     pub from: (f32, (f32, f32)),
+    /// points the finger has pulled the pages sideways
+    pub swipe: f32,
+    /// the drag under way turns the page: it began on a fitted picture
+    pub paging: bool,
+    /// the pages on their way to rest: from how far, since when
+    pub slide: Option<(f32, u64)>,
+    /// the strip is to bring the picture to its middle
+    pub follow: Cell<bool>,
+    /// the part of the screen the picture is fitted in: all of it, less the strip
+    pub area: Cell<(f32, f32)>,
 }
 
 pub const MAX_ZOOM: f32 = 5.0;
+/// Between two pages of a swipe.
+pub const PAGE_GAP: f32 = 16.0;
+const SLIDE_MS: u64 = 220;
+/// A flick this fast (points per ms) turns the page however short it was.
+const FLICK: f32 = 0.4;
 
 impl Viewer {
-    pub fn new(name: String) -> Viewer {
-        Viewer { name, zoom: 1.0, pan: (0.0, 0.0), from: (1.0, (0.0, 0.0)) }
+    pub fn new(key: crate::Key, entry: (u64, u64), of: String) -> Viewer {
+        let (follow, area) = (Cell::new(true), Cell::new((0.0, 0.0)));
+        Viewer { key, entry, of, zoom: 1.0, pan: (0.0, 0.0), from: (1.0, (0.0, 0.0)), swipe: 0.0, paging: false, slide: None, follow, area }
+    }
+
+    /// Another picture of the set, fitted.
+    pub fn show(&mut self, entry: (u64, u64), of: String) {
+        (self.entry, self.of, self.zoom, self.pan, self.swipe, self.paging) = (entry, of, 1.0, (0.0, 0.0), 0.0, false);
+        self.follow.set(true);
+    }
+
+    /// The finger's travel as the pages follow it: held back where there is no page that way.
+    pub fn pull(&mut self, dx: f32, at: usize, count: usize) {
+        let past = (dx > 0.0 && at == 0) || (dx < 0.0 && at + 1 >= count);
+        self.swipe = if past { dx * 0.3 } else { dx };
+    }
+
+    /// The finger lifted: which page to go to (-1, 0, 1), after a quarter of the screen or a flick.
+    pub fn turn(&self, vx: f32, width: f32, at: usize, count: usize) -> isize {
+        let far = self.swipe.abs() > width * 0.25;
+        if self.swipe < 0.0 && at + 1 < count && (far || vx < -FLICK) {
+            1
+        } else if self.swipe > 0.0 && at > 0 && (far || vx > FLICK) {
+            -1
+        } else {
+            0
+        }
+    }
+
+    /// How far the pages are from rest at `now`.
+    pub fn offset(&self, now: u64) -> f32 {
+        let slid = self.slide.map_or(0.0, |(from, since)| {
+            let left = 1.0 - (now.saturating_sub(since) as f32 / SLIDE_MS as f32).min(1.0);
+            from * left * left
+        });
+        self.swipe + slid
+    }
+
+    /// When the pages stop moving.
+    pub fn slides_until(&self) -> Option<u64> {
+        self.slide.map(|(_, since)| since + SLIDE_MS)
     }
 
     /// Where a picture of `size` pixels sits on a screen of `screen` points.
@@ -204,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_zoomed_picture_is_not_moved_past_its_edges() {
-        let mut v = Viewer::new("pic:x".into());
+        let mut v = Viewer::new(crate::Key::new("m", "w", 1), (0, 0), "x".into());
         v.pan = (50.0, 50.0);
         v.hold((200, 100), (400.0, 800.0));
         assert_eq!(v.pan, (0.0, 0.0), "fitted, it stays put");
@@ -212,5 +282,18 @@ mod tests {
         v.hold((200, 100), (400.0, 800.0));
         assert_eq!(v.pan, (400.0, 0.0), "three screens wide, still shorter than the screen");
         assert_eq!(v.rect((200, 100), (400.0, 800.0)), (0.0, 100.0, 1200.0, 600.0));
+    }
+
+    #[test]
+    fn a_page_turns_after_a_quarter_of_the_screen_or_a_flick_and_not_past_the_ends() {
+        let mut v = Viewer::new(crate::Key::new("m", "w", 1), (0, 0), "x".into());
+        let mut turn = |dx, vx, at| {
+            v.pull(dx, at, 3);
+            v.turn(vx, 400.0, at, 3)
+        };
+        assert_eq!((turn(-99.0, 0.0, 1), turn(-101.0, 0.0, 1), turn(101.0, 0.0, 1)), (0, 1, -1));
+        assert_eq!((turn(-30.0, -1.0, 1), turn(30.0, 1.0, 1), turn(-30.0, 1.0, 1)), (1, -1, 0), "a flick, but not one back");
+        assert_eq!((turn(300.0, 2.0, 0), turn(-300.0, -2.0, 2)), (0, 0));
+        assert_eq!(v.swipe, -90.0, "past the end it gives only a little");
     }
 }

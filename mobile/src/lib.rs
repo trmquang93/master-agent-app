@@ -149,6 +149,8 @@ pub enum Action {
     ViewPic(String),
     ZoomPic,
     ClosePic,
+    /// the picture at this place of the set on the full screen
+    GoPic(usize),
     /// A link of an answer that was tapped, as written.
     OpenLink(String),
     /// The master's conversation with the item's id in its message box, not sent.
@@ -317,8 +319,8 @@ enum Pending {
     File { gen: u64 },
     /// one picture a feed left for later; `open`: a tap on its link waits to show it
     Pic { key: Key, id: String, open: bool },
-    /// the picture on the full screen with the source's pixels; `light`: the copy the viewer shows until then
-    Full { key: Key, id: String, light: String },
+    /// the picture on the full screen with the source's pixels
+    Full { key: Key, id: String },
     Answer(Key),
     Keys,
     Ticket,
@@ -684,20 +686,47 @@ impl App for Phone {
         ui::view(self, ui);
     }
 
-    /// The full-screen picture is pinched and dragged.
-    fn on_gesture(&mut self, id: &str, event: GestureEvent, _cx: &mut Cx) -> bool {
+    /// The full-screen picture is pinched and dragged: zoomed, a drag looks around; fitted, it swipes to the next one.
+    fn on_gesture(&mut self, id: &str, event: GestureEvent, cx: &mut Cx) -> bool {
         if id != "viewer" {
             return false;
         }
-        let screen = self.screen_size.get();
+        let shots = self.gallery();
+        let Some(at) = self.viewer.as_ref().and_then(|v| shots.iter().position(|(_, s)| s.of() == v.of)) else { return false };
+        let count = shots.len();
+        drop(shots);
+        let size = self.viewed_size();
+        let (width, now) = (self.screen_size.get().0, self.now);
         let Some(v) = self.viewer.as_mut() else { return false };
         match event {
-            GestureEvent::DragStart { .. } | GestureEvent::Pinch { phase: PinchPhase::Begin, .. } => v.from = (v.zoom, v.pan),
+            GestureEvent::DragStart { .. } => {
+                v.from = (v.zoom, v.pan);
+                v.slide = None;
+                v.paging = v.zoom <= 1.0 && count > 1;
+            }
+            // two fingers zoom: a swipe one of them had begun is off
+            GestureEvent::Pinch { phase: PinchPhase::Begin, .. } => (v.from, v.swipe, v.paging) = ((v.zoom, v.pan), 0.0, false),
+            GestureEvent::DragMove { dx, .. } if v.paging => v.pull(dx, at, count),
             GestureEvent::DragMove { dx, dy, .. } => v.pan = (v.from.1 .0 + dx, v.from.1 .1 + dy),
             GestureEvent::Pinch { phase: PinchPhase::Change, scale, .. } => v.zoom = v.from.0 * scale,
+            GestureEvent::DragEnd { vx, .. } if v.paging => {
+                let step = v.turn(vx, width, at, count);
+                let from = v.swipe + step as f32 * (width + pictures::PAGE_GAP);
+                (v.swipe, v.paging) = (0.0, false);
+                if step != 0 {
+                    self.go_picture(at.saturating_add_signed(step), cx);
+                }
+                if let Some(v) = self.viewer.as_mut() {
+                    v.slide = Some((from, now));
+                }
+                cx.animate(300.0);
+                return true;
+            }
             _ => return false,
         }
-        v.hold(self.pictures.get(&v.name).copied().unwrap_or((1, 1)), screen);
+        if let Some(size) = size {
+            v.hold(size, v.area.get());
+        }
         true
     }
 
@@ -759,6 +788,13 @@ impl App for Phone {
     }
 
     fn back_drag(&mut self, event: BackDrag, cx: &mut Cx) -> bool {
+        // the swipe back from the edge closes the picture; the chat under it stays where it is
+        if self.viewer.is_some() {
+            if matches!(event, BackDrag::Commit { .. }) {
+                self.viewer = None;
+            }
+            return true;
+        }
         let moved = self.nav.back_drag(event, cx);
         self.watch();
         moved
@@ -874,6 +910,7 @@ impl App for Phone {
             A::ViewPic(name) => format!("view:{name}"),
             A::ZoomPic => "zoom-pic".into(),
             A::ClosePic => "close-pic".into(),
+            A::GoPic(at) => format!("pic:{at}"),
             A::OpenLink(to) => format!("link:{to}"),
             A::AskMaster(m, w, i) => format!("ask-master:{m}/{w}/{i}"),
             A::Answer(n, ask) => format!("answer:{n}:{ask}"),
@@ -958,6 +995,7 @@ impl App for Phone {
             "view" => A::ViewPic(arg.into()),
             "zoom-pic" => A::ZoomPic,
             "close-pic" => A::ClosePic,
+            "pic" => A::GoPic(arg.parse().ok()?),
             "link" => A::OpenLink(arg.into()),
             "item" | "ask-master" => {
                 let (m, rest) = arg.split_once('/')?;
@@ -1247,47 +1285,80 @@ impl Phone {
         self.request(&mac, req, Pending::Pic { key, id, open }, cx);
     }
 
-    /// The viewer opened on the chat's light copy of picture `name`: the one with the source's pixels is shown in its place, from here or from
-    /// the Mac. The light copy stays on screen until it arrives, and for good with a Mac that cannot send it.
-    fn ask_full(&mut self, name: &str, cx: &mut Cx) {
-        let Some(key) = self.open_chat().cloned() else { return };
-        let found = self.chats.get(&key).and_then(|c| {
-            c.items.iter().find_map(|e| pictures::listed(e).into_iter().find(|p| p.name.as_deref() == Some(name)).map(|p| ((e.o, e.i), p.id.to_string())))
-        });
-        let Some(((o, i), id)) = found.filter(|(_, id)| !id.is_empty()) else { return };
-        if let Some(full) = self.full.as_ref().filter(|f| f.key == key && f.id == id) {
-            if let Some(v) = self.viewer.as_mut() {
-                v.name = full.name.clone();
-            }
+    /// The set of the picture on the full screen, as its chat has it now.
+    pub(crate) fn gallery(&self) -> Vec<ui::Shot<'_>> {
+        let Some(v) = &self.viewer else { return Vec::new() };
+        self.chats.get(&v.key).map(|c| ui::gallery(c, v.entry, &self.pictures)).unwrap_or_default()
+    }
+
+    /// The name and size a picture of a chat is drawn with full screen: the source's own pixels once they are here, else the light copy.
+    pub(crate) fn drawn<'a>(&'a self, key: &Key, shot: &'a pictures::Listed) -> Option<(&'a str, (u32, u32))> {
+        let full = self.full.as_ref().filter(|f| f.key == *key && f.id == shot.id).map(|f| &f.name);
+        let name = full.or(shot.name.as_ref())?;
+        self.pictures.get(name).filter(|s| s.0 > 0).map(|s| (name.as_str(), *s))
+    }
+
+    /// The name of the picture on the full screen; None while it is not here yet.
+    pub fn viewed(&self) -> Option<String> {
+        let v = self.viewer.as_ref()?;
+        self.gallery().iter().find(|(_, s)| s.of() == v.of).and_then(|(_, s)| self.drawn(&v.key, s).map(|d| d.0.to_string()))
+    }
+
+    fn viewed_size(&self) -> Option<(u32, u32)> {
+        self.viewed().and_then(|name| self.pictures.get(&name).copied())
+    }
+
+    /// Another picture of the set on the full screen.
+    fn go_picture(&mut self, at: usize, cx: &mut Cx) {
+        let Some((entry, of)) = self.gallery().get(at).map(|(e, s)| (*e, s.of().to_string())) else { return };
+        if let Some(v) = self.viewer.as_mut().filter(|v| v.of != of) {
+            v.show(entry, of);
+            self.ask_full(cx);
+        }
+    }
+
+    /// The viewer is on a picture the chat holds a light copy of: the one with the source's pixels is asked for and shown in its place. The
+    /// light copy stays on screen until it arrives, and for good with a Mac that cannot send it. One is asked for at a time, so that swiping
+    /// past a row does not fetch it all.
+    fn ask_full(&mut self, cx: &mut Cx) {
+        let Some(v) = &self.viewer else { return };
+        let key = v.key.clone();
+        let found = self.gallery().iter().find(|(_, s)| s.of() == v.of).map(|((o, i), s)| (*o, *i, s.id.to_string()));
+        let Some((o, i, id)) = found.filter(|(.., id)| !id.is_empty()) else { return };
+        if self.full.as_ref().is_some_and(|f| f.key == key && f.id == id) {
             return;
         }
-        let asked = self.pending.values().any(|(_, p)| matches!(p, Pending::Full { key: k, id: x, .. } if *k == key && *x == id));
+        let asked = self.pending.values().any(|(_, p)| matches!(p, Pending::Full { .. }));
         if asked || !self.mac(&key.mac).is_some_and(|m| m.net == Net::Online) {
             return;
         }
         let (mac, req) = (key.mac.clone(), json!({"op": "pic", "master": key.master, "pane": key.pane, "o": o, "i": i, "pic": id, "full": true}));
-        self.request(&mac, req, Pending::Full { key, id, light: name.to_string() }, cx);
+        self.request(&mac, req, Pending::Full { key, id }, cx);
     }
 
-    /// The full picture arrived: it takes the place of the one kept before, and of the light copy if the viewer still shows that.
-    fn keep_full(&mut self, key: Key, id: String, light: &str, d: &str, cx: &mut Cx) {
+    /// The full picture arrived: it takes the place of the one kept before.
+    fn keep_full(&mut self, key: Key, id: String, d: &str, cx: &mut Cx) {
+        // late, after the swipe went on: it must not push out the one of the picture now shown
+        let on_screen = |f: &pictures::Full| self.viewer.as_ref().is_some_and(|v| v.key == f.key && v.of == f.id && v.of != id);
+        if self.full.as_ref().is_some_and(on_screen) {
+            return;
+        }
         let name = format!("full:{}.{id}", key.pane);
         let Some(size) = pictures::png_of(d).and_then(|png| cx.put_image(name.clone(), png)) else { return };
+        let shown = self.viewer.as_ref().is_some_and(|v| v.key == key && v.of == id);
         if let Some(old) = self.full.replace(pictures::Full { key, id, name: name.clone() }).filter(|old| old.name != name) {
             cx.remove_image(old.name.clone());
             self.pictures.remove(&old.name);
         }
-        self.pictures.insert(name.clone(), size);
-        let screen = self.screen_size.get();
-        if let Some(v) = self.viewer.as_mut().filter(|v| v.name == light) {
-            v.name = name;
-            v.hold(size, screen);
+        self.pictures.insert(name, size);
+        if let Some(v) = self.viewer.as_mut().filter(|_| shown) {
+            v.hold(size, v.area.get());
         }
     }
 
     /// The name the canvas draws picture `id` of a chat by, once it is here.
     fn picture_named(&self, key: &Key, id: &str) -> Option<String> {
-        self.chats.get(key)?.items.iter().find_map(|e| pictures::listed(e).into_iter().find(|p| p.id == id)?.name)
+        self.chats.get(key)?.items.iter().rev().find_map(|e| pictures::listed(e).into_iter().find(|p| p.id == id)?.name)
     }
 
     /// A tap on a link of an answer that names a picture: shown, or asked for first.
@@ -1489,19 +1560,27 @@ impl Phone {
                 }
             }
             Action::ViewPic(name) => {
-                if self.pictures.get(&name).is_some_and(|s| s.0 > 0) {
+                let found = self.open_chat().filter(|_| self.pictures.get(&name).is_some_and(|s| s.0 > 0)).and_then(|key| {
+                    let items = &self.chats.get(key)?.items;
+                    let (entry, of) = items.iter().find_map(|e| {
+                        pictures::listed(e).into_iter().find(|p| p.name.as_ref() == Some(&name)).map(|p| ((e.o, e.i), p.of().to_string()))
+                    })?;
+                    Some(pictures::Viewer::new(key.clone(), entry, of))
+                });
+                if let Some(v) = found {
                     cx.dismiss_keyboard();
-                    self.viewer = Some(pictures::Viewer::new(name.clone()));
-                    self.ask_full(&name, cx);
+                    self.viewer = Some(v);
+                    self.ask_full(cx);
                 }
             }
             Action::ZoomPic => {
-                let screen = self.screen_size.get();
-                if let Some(v) = self.viewer.as_mut() {
+                let size = self.viewed_size();
+                if let Some((v, size)) = self.viewer.as_mut().zip(size) {
                     (v.zoom, v.pan) = (if v.zoom > 1.0 { 1.0 } else { 2.5 }, (0.0, 0.0));
-                    v.hold(self.pictures.get(&v.name).copied().unwrap_or((1, 1)), screen);
+                    v.hold(size, v.area.get());
                 }
             }
+            Action::GoPic(at) => self.go_picture(at, cx),
             Action::ClosePic => self.viewer = None,
             Action::OpenLink(to) => {
                 if links::web(&to) {
@@ -2200,7 +2279,12 @@ impl Phone {
             cx.remove_image(name.clone());
             self.pictures.remove(&name);
         }
-        if self.viewer.as_ref().is_some_and(|v| !self.pictures.contains_key(&v.name)) {
+        // the chat no longer lists the picture on the full screen
+        let listed = |v: &pictures::Viewer| {
+            let items = self.chats.get(&v.key).map(|c| &c.items);
+            items.is_some_and(|items| items.iter().any(|e| (e.o, e.i) == v.entry && pictures::listed(e).iter().any(|p| p.of() == v.of)))
+        };
+        if self.viewer.as_ref().is_some_and(|v| !listed(v)) {
             self.viewer = None;
         }
     }
@@ -3308,10 +3392,14 @@ impl Phone {
                     self.say(why, cx);
                 }
             }
-            Pending::Full { key, id, light } => {
+            Pending::Full { key, id } => {
                 if let Some(d) = msg["pic"]["d"].as_str().filter(|_| ok) {
-                    self.keep_full(key, id, &light, d, cx);
+                    self.keep_full(key, id.clone(), d, cx);
                     cx.animate(50.0);
+                }
+                // the swipe went on while this one was on its way
+                if self.viewer.as_ref().is_some_and(|v| v.of != id) {
+                    self.ask_full(cx);
                 }
             }
             Pending::Pic { key, id, open } => {

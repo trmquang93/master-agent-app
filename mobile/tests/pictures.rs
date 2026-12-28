@@ -282,8 +282,19 @@ fn run(name: &str, over_relay: bool) {
     assert!(app.rt.app.viewer.is_some(), "{}", app.see());
     app.act(Action::ClosePic);
 
+    // full screen, a swipe goes on through the turn: each picture is fetched when it is reached, the source's pixels too
+    app.act(Action::OpenLink("d.png".into()));
+    app.act(Action::GoPic(0));
+    for n in 0..10 {
+        app.until(&format!("picture {n} of the turn"), |a| a.rt.app.viewed().is_some_and(|name| name.starts_with("full:")));
+        let was = app.rt.app.viewer.as_ref().unwrap().of.clone();
+        app.cmd("drag 340 600 40 600");
+        assert_eq!(app.rt.app.viewer.as_ref().unwrap().of != was, n < 9, "after picture {n}");
+    }
+    app.act(Action::ClosePic);
+
     // a screenshot with small text: the chat has a light copy of it, full screen gets every pixel of the file
-    let shown = |a: &App| a.rt.app.viewer.as_ref().and_then(|v| a.rt.app.pictures.get(&v.name).copied());
+    let shown = |a: &App| a.rt.app.viewed().and_then(|name| a.rt.app.pictures.get(&name).copied());
     app.act(Action::OpenLink("e.png".into()));
     app.until("the screenshot full screen", |a| a.rt.app.viewer.is_some());
     app.until("as sharp as the file", |a| shown(a) == Some((1600, 3000)));

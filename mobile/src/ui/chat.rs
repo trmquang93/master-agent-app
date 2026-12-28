@@ -549,6 +549,39 @@ fn bubble(p: &mut P, text: &str, from: Option<&str>, x: f32, y: f32, w: f32) -> 
     head + bh
 }
 
+/// A picture and the entry it is listed by.
+pub(crate) type Shot<'a> = ((u64, u64), crate::pictures::Listed<'a>);
+
+/// The pictures of one row, each once; a copy that has its bytes stands for one that does not. True: an entry stands for one the Mac did not send.
+fn once<'a>(list: &[&'a Entry]) -> (Vec<Shot<'a>>, bool) {
+    let mut shown: Vec<Shot> = Vec::new();
+    let mut missing = false;
+    for e in list {
+        let listed = crate::pictures::listed(e);
+        missing |= listed.is_empty();
+        for new in listed {
+            match shown.iter_mut().find(|(_, s)| (!new.id.is_empty() && s.id == new.id) || (new.d.is_some() && s.d == new.d)) {
+                Some(s) if s.1.name.is_none() && new.name.is_some() => *s = ((e.o, e.i), new),
+                Some(_) => {}
+                None => shown.push(((e.o, e.i), new)),
+            }
+        }
+    }
+    (shown, missing)
+}
+
+/// The set the full screen swipes through: the pictures of the row that `entry`'s are in (those of one turn, or of one message of the
+/// person's), less any the canvas cannot draw.
+pub(crate) fn gallery<'a>(chat: &'a Chat, entry: (u64, u64), held: &std::collections::HashMap<String, (u32, u32)>) -> Vec<Shot<'a>> {
+    let row = blocks(chat, &[], false).into_iter().find_map(|b| match b {
+        Block::Pics(list, _) if list.iter().any(|e| (e.o, e.i) == entry) => Some(once(&list).0),
+        _ => None,
+    });
+    let mut row = row.unwrap_or_default();
+    row.retain(|(_, s)| s.name.as_ref().and_then(|n| held.get(n)) != Some(&(0, 0)));
+    row
+}
+
 /// A place in a row: its width and height, and the picture in it with its drawn size (None: what the Mac did not send).
 type Place<'a> = (f32, f32, Option<(crate::pictures::Listed<'a>, (f32, f32))>);
 
@@ -561,22 +594,10 @@ const ROW_H: f32 = 200.0;
 fn pictures(app: &Phone, p: &mut P, list: &[&Entry], mine: bool, x: f32, y: f32, w: f32, id: &str) -> f32 {
     let c = p.c;
     let (most_w, most_h) = ((w * 0.78).min(320.0), 260.0);
-    let mut shown: Vec<crate::pictures::Listed> = Vec::new();
-    let mut missing = false;
-    for e in list {
-        let listed = crate::pictures::listed(e);
-        missing |= listed.is_empty();
-        for new in listed {
-            match shown.iter_mut().find(|s| (!new.id.is_empty() && s.id == new.id) || (new.d.is_some() && s.d == new.d)) {
-                Some(s) if s.name.is_none() && new.name.is_some() => *s = new,
-                Some(_) => {}
-                None => shown.push(new),
-            }
-        }
-    }
+    let (shown, mut missing) = once(list);
     let row = shown.len() + usize::from(missing) > 1;
     let mut boxes: Vec<Place> = Vec::new();
-    for s in shown {
+    for (_, s) in shown {
         let held = s.name.as_ref().and_then(|n| app.pictures.get(n)).copied();
         // the canvas could not draw it
         if held == Some((0, 0)) {
