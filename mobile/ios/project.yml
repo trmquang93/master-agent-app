@@ -10,8 +10,8 @@ settings:
     DEVELOPMENT_TEAM: WVYA86B7LC
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "18"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "19"
 packages:
   RustCanvasPluginKit:
     path: ../vendor/rustcanvas/hosts/ios/RustCanvasPluginKit
