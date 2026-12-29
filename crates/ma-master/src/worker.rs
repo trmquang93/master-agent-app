@@ -20,6 +20,8 @@ pub const TOOLS: &[&str] = &["worker_start", "worker_send", "worker_keys", "work
 /// the prompts the user really typed in the master pane; [`AnyQuote`] only demands that there is one.
 pub trait QuoteGate: Send + Sync {
     fn accept(&self, ctx: &CallCtx, quote: &str) -> Result<(), String>;
+    /// Words the user took back (the rule that held them is gone): a prompt still remembered no longer allows anything with them.
+    fn forget(&self, _words: &str) {}
 }
 
 pub struct AnyQuote;
@@ -52,6 +54,9 @@ pub trait WorkerEvents: Send + Sync {
 pub struct NoEvents;
 impl WorkerEvents for NoEvents {}
 
+/// The account a saved start command of the home screen is signed in to, by the command's name; Err: what to tell the master.
+pub type Accounts = Arc<dyn Fn(&str) -> Result<ma_core::account::Status, String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct WorkerCfg {
     pub words: Words,
@@ -75,6 +80,8 @@ pub struct WorkerCfg {
     pub cloud_wait: Duration,
     /// ui.toml, for the user's settings; None: none
     pub prefs: Option<PathBuf>,
+    /// the saved commands `worker_start account=` may name; None: none
+    pub accounts: Option<Accounts>,
 }
 
 impl Default for WorkerCfg {
@@ -92,6 +99,7 @@ impl Default for WorkerCfg {
             viewer: None,
             cloud_wait: Duration::from_secs(120),
             prefs: None,
+            accounts: None,
         }
     }
 }

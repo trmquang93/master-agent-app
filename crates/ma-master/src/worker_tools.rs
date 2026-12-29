@@ -3,6 +3,7 @@
 use crate::cloud_tools::{in_window, is_cloud};
 use crate::done::clean_summary;
 use crate::worker::{Inner, Out};
+use crate::worker_account::own_account;
 use crate::worker_codex::{agent_of, is_codex, Mode};
 use crate::worker_files::*;
 use crate::worker_redact::redact;
@@ -359,8 +360,8 @@ impl Inner {
     }
 
     // -- the claude command ----------------------------------------------------------------------------------------------
-    fn claude_argv(&self, ctx: &CallCtx, meta: &Value, resume: bool) -> Vec<String> {
-        let env = self.master_env(ctx);
+    /// The claude this window's workers run (BRIDGE_CLAUDE in the master's environment, else `claude` on its PATH).
+    pub(crate) fn claude_program(&self, env: &BTreeMap<String, String>) -> Vec<String> {
         let mut claude = self.cfg.claude.clone().unwrap_or_else(|| {
             let c = shlex_split(env.get("BRIDGE_CLAUDE").map(String::as_str).unwrap_or(""));
             if c.is_empty() { vec!["claude".into()] } else { c }
@@ -369,6 +370,11 @@ impl Inner {
             let found = which(&claude[0], env.get("PATH").map(String::as_str).unwrap_or(""));
             claude[0] = found.unwrap_or_else(|| claude[0].clone());
         }
+        claude
+    }
+
+    fn claude_argv(&self, ctx: &CallCtx, meta: &Value, resume: bool) -> Vec<String> {
+        let mut claude = self.claude_program(&self.master_env(ctx));
         let sid = meta["session_id"].as_str().unwrap_or("").to_string();
         // resumed on another account: a fork of the old conversation, until the fork has a transcript of its own
         match meta["fork_of"].as_str().filter(|_| resume && self.transcript(meta).is_none()) {
@@ -409,7 +415,7 @@ impl Inner {
             name: meta["name"].as_str().unwrap_or("").to_string(),
             argv: self.argv(ctx, meta, resume),
             cwd: meta["cwd"].as_str().unwrap_or("").to_string(),
-            env: worker_env(&self.master_env(ctx), account),
+            env: self.pane_env(ctx, own_account(meta), account),
             agent,
             // Codex names its sessions itself: its hooks are told under the window's id
             session: (!agent.is_claude()).then(|| meta["session_id"].as_str().unwrap_or("").to_string()),
@@ -824,6 +830,7 @@ impl Inner {
     #[allow(clippy::too_many_arguments)]
     fn start_locked(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, old: &Value, brief: &str, focus: &str, cwd: &str) -> R<()> {
         // refused or set up before anything of an earlier worker of this name is removed
+        let own = self.pick_account(ctx, a, cwd)?;
         let codex = if sarg(a, "agent") == Some("codex") {
             let mode = self.codex_mode(ctx, a, None)?;
             self.codex_ready(ctx, o)?;
@@ -849,7 +856,11 @@ impl Inner {
         }
         let sid = uuid4();
         // (a Codex worker has no Claude account)
-        let account = if codex.is_some() { String::new() } else { self.account(ctx) };
+        let account = match &own {
+            _ if codex.is_some() => String::new(),
+            Some(own) => own.dir.clone(),
+            None => self.account(ctx),
+        };
         let mut meta = json!({
             "name": name, "backend": "tui", "cwd": cwd, "session_id": sid, "model": sarg(a, "model").unwrap_or(""),
             "permission_mode": codex.map_or("bypassPermissions", Mode::name), "session": format!("bridge-{focus}"), "focus": focus, "started": now_iso(),
@@ -858,6 +869,9 @@ impl Inner {
         });
         if codex.is_some() {
             meta["agent"] = json!("codex");
+        } else if let Some(own) = &own {
+            meta["own_account"] = json!(own.name);
+            meta["who"] = own.who.json();
         } else if let Some(who) = self.m.master_who() {
             meta["who"] = who.json();
         }
@@ -877,6 +891,9 @@ impl Inner {
         o.out(&["STARTED", name, &sid, "tui", &pane.to_string()]);
         if let Some(mode) = codex {
             o.out(&["AGENT", name, "codex", mode.name()]);
+        }
+        if let Some(own) = &own {
+            o.out(&["WORKER_ACCOUNT", name, &own.name]);
         }
         self.register(ctx, o, &sid, name)?; // before the brief: the worker's first Stop is then `stop`, never `unowned`
         self.first_message(o, name, d, &meta, brief)
@@ -936,9 +953,11 @@ impl Inner {
         if state == "alive" || state == "dialog" {
             return Err(BErr(format!("worker {name} is running (pane {}): send to it", meta["pane"])));
         }
+        self.check_account(ctx, a, name, &meta)?;
+        let own = own_account(&meta).map(String::from);
         let acct = if codex { String::new() } else { self.resume_account(ctx, &meta) };
         let master = if codex { String::new() } else { self.account(ctx) };
-        if acct != master {
+        if acct != master && own.is_none() {
             let show = |s: &str| if s.is_empty() { "(unset)".to_string() } else { s.to_string() };
             o.out(&["NOTICE", &format!("worker {name} resumes under CLAUDE_CONFIG_DIR={} (where its session is), the master's is {}", show(&acct), show(&master))]);
         }
@@ -964,7 +983,7 @@ impl Inner {
         let pane = if state == "dead" {
             let pane = meta["pane"].as_u64().unwrap_or(0) as u32;
             self.m
-                .respawn(pane, self.argv(ctx, &meta, true), Some(worker_env(&self.master_env(ctx), &acct)), meta["cwd"].as_str().map(String::from))
+                .respawn(pane, self.argv(ctx, &meta, true), Some(self.pane_env(ctx, own.as_deref(), &acct)), meta["cwd"].as_str().map(String::from))
                 .map_err(|e| BErr(e.msg))?;
             self.watch(&meta, pane);
             pane
@@ -980,6 +999,9 @@ impl Inner {
         o.out(&["STARTED", name, meta["session_id"].as_str().unwrap_or(""), "tui", &pane.to_string()]);
         if codex {
             o.out(&["AGENT", name, "codex", meta["permission_mode"].as_str().unwrap_or("-")]);
+        }
+        if let Some(own) = &own {
+            o.out(&["WORKER_ACCOUNT", name, own]);
         }
         // `stop` took the worker out of its focus: a resumed one is owned again
         match self.register(ctx, o, meta["session_id"].as_str().unwrap_or(""), name) {
@@ -1180,6 +1202,7 @@ impl Inner {
             let age = file_age(self.transcript(&meta).as_deref());
             let last = if age < 1e8 { age as i64 } else { age_seconds(meta["started"].as_str()).min(1e9) as i64 };
             let acct = match meta.get("account") {
+                _ if own_account(&meta).is_some() => one_line(own_account(&meta).unwrap_or("")),
                 None => "?".to_string(),
                 Some(v) => match v.as_str().unwrap_or("") {
                     "" => "default".into(),

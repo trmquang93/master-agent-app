@@ -187,7 +187,7 @@ pub(crate) fn tool_layer(m: &std::sync::Arc<Manager>) -> std::sync::Arc<dyn ma_p
     let stub = std::sync::Arc::new(ma_mcp::stub::StubTools::new(m.clone()));
     let events = ma_master::EventsLayer::for_daemon(m.clone(), project.clone());
     let mut opts = ma_master::MasterOpts::new(project, Some(m.cfg.exe.clone()));
-    opts.worker_cfg = Some(ma_master::WorkerCfg { prefs: Some(ui_prefs_file()), ..Default::default() });
+    opts.worker_cfg = Some(ma_master::WorkerCfg { prefs: Some(ui_prefs_file()), accounts: Some(std::sync::Arc::new(account::saved_account)), ..Default::default() });
     let assembled = ma_master::assemble(m.clone(), opts, events.slots(), stub);
     events.attach(&assembled);
     events.set_notifier(notifier(m.clone()));

@@ -266,7 +266,9 @@ impl MasterLayer {
             "add" => {
                 let (kind, mut text) = match sarg(a, "text") {
                     Some(t) => {
-                        let (k, t) = kind_prefix(t, &ma_notes::memory::KINDS, "fact");
+                        // the user's words (and every_master) are only a rule's: without a prefix they mean one
+                        let default = if sarg(a, "user_quote").is_some() || barg(a, "every_master") { "rule" } else { "fact" };
+                        let (k, t) = kind_prefix(t, &ma_notes::memory::KINDS, default);
                         (k, t.to_string())
                     }
                     None if sarg(a, "user_quote").is_some() => ("rule".to_string(), String::new()),
@@ -285,7 +287,18 @@ impl MasterLayer {
                     text = if meaning.trim().is_empty() || squash(&meaning).to_lowercase() == squash(&quote).to_lowercase() { quote } else { format!("{quote} (meaning: {})", squash(&meaning)) };
                 }
                 let before = std::fs::read_to_string(&path).unwrap_or_default();
-                let out = done(notes.memory_add(&me, &kind, &text));
+                let every = (kind == "rule" && barg(a, "every_master")).then_some("*");
+                let mut out = done(notes.memory_add_tagged(&me, &kind, &text, every));
+                if out.is_error {
+                    // the notes library names its own command: the master has none of that name
+                    out.text = out.text.replace("run join first", "call master_start first (no focus yet: give it a short title of your own), then add it again now");
+                }
+                if let (false, "rule", Some(quote)) = (out.is_error, kind.as_str(), sarg(a, "user_quote")) {
+                    // the line as written (or queued): these words stay the user's while it stands
+                    if let Some(line) = out.text.lines().find(|l| l.starts_with("ADDED\t") || l.starts_with("QUEUED\t")).and_then(|l| l.rsplit('\t').next()) {
+                        crate::account_words::record(&notes.root, quote, line.trim_start_matches("- "));
+                    }
+                }
                 if let (false, Some(e)) = (out.is_error, &self.events) {
                     e.notes_edited(&before); // the first note also makes the file (its template lines are not news either)
                 }
@@ -313,6 +326,7 @@ impl MasterLayer {
             Err(e) => return ToolOut::err(e.lines().join("\n")),
         };
         let mut before = None;
+        let mut new_rules = vec![];
         let result = (|| -> Result<(), String> {
             let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             before = Some(text.clone());
@@ -322,7 +336,7 @@ impl MasterLayer {
                 n => return Err(format!("old occurs {n} times in notes.md: make it longer so it names one place")),
             }
             let rewritten = text.replacen(old, new, 1);
-            self.check_new_rules(ctx, a, &text, &rewritten)?;
+            new_rules = self.check_new_rules(ctx, a, &text, &rewritten)?;
             let tmp = format!("{}.{}.tmp", path.display(), std::process::id());
             std::fs::write(&tmp, rewritten).map_err(|e| format!("cannot write {tmp}: {e}"))?;
             std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
@@ -341,6 +355,15 @@ impl MasterLayer {
         if let (Some(e), Some(b)) = (&self.events, &before) {
             e.notes_edited(b);
         }
+        // first the new lines, so words that stay in a rule are not taken for revoked
+        if let Some(quote) = sarg(a, "user_quote") {
+            for rule in &new_rules {
+                crate::account_words::record(&notes.root, quote, rule);
+            }
+        }
+        for words in crate::account_words::drop_revoked(&notes.root) {
+            self.gate.forget(&words);
+        }
         lines.clear();
         lines.push(format!("EDITED\t{}", path.display()));
         match unlock {
@@ -352,11 +375,11 @@ impl MasterLayer {
 
     /// A rewrite of notes.md that brings a rule line into being (a new one, or an old one changed) is as much a rule as `add`: it needs the user's
     /// words from a prompt they typed to this master, and the new line must contain them. Otherwise `edit` would be a way round the quote.
-    fn check_new_rules(&self, ctx: &CallCtx, a: &Value, before: &str, after: &str) -> Result<(), String> {
+    fn check_new_rules(&self, ctx: &CallCtx, a: &Value, before: &str, after: &str) -> Result<Vec<String>, String> {
         let had: Vec<String> = ma_notes::memory::rules_in(before).into_iter().map(|r| r.text).collect();
         let added: Vec<String> = ma_notes::memory::rules_in(after).into_iter().map(|r| r.text).filter(|r| !had.contains(r)).collect();
         if added.is_empty() {
-            return Ok(());
+            return Ok(added);
         }
         let Some(q) = sarg(a, "user_quote") else {
             return Err("this edit makes a rule line (a new one, or an old one changed): it needs user_quote, the user's own words copied from a prompt they typed to you, and the new line must contain them".into());
@@ -364,8 +387,9 @@ impl MasterLayer {
         self.gate.accept(ctx, q).map_err(|e| format!("this edit makes a rule line: user_quote refused: {e}"))?;
         let q = ma_guard::quote::normalize(q);
         let q = q.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'));
-        if added.iter().any(|r| ma_guard::quote::normalize(r).contains(q)) {
-            Ok(())
+        let with_words: Vec<String> = added.into_iter().filter(|r| ma_guard::quote::normalize(r).contains(q)).collect();
+        if !with_words.is_empty() {
+            Ok(with_words)
         } else {
             Err("this edit makes a rule line that does not contain the user's words (user_quote): write the rule as they said it".into())
         }

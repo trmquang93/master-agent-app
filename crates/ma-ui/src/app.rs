@@ -225,12 +225,17 @@ struct Info {
     topic: String,
     /// what the hooks say it works on (empty from a daemon older than this window)
     work: ma_core::detect::Work,
-    /// the agent and its permission mode when it is not Claude ("codex · ask"), else ""
+    /// the agent and its permission mode when it is not Claude ("codex · ask"), the account of a worker on its own ("@work"), else ""
     tag: String,
+    /// a worker on an account of its own: an account switch leaves it running
+    own_account: bool,
 }
 
-/// What a pane's state says about an agent that is not Claude.
+/// What a pane's state says about an agent that is not Claude, or about an account that is not the master's.
 fn agent_tag(state: &serde_json::Value) -> String {
+    if let Some(name) = state["account"].as_str() {
+        return format!("@{name}");
+    }
     match (state["agent"].as_str(), state["mode"].as_str()) {
         (Some(agent), Some(mode)) => format!("{agent} · {mode}"),
         (Some(agent), None) => agent.to_string(),
@@ -1097,7 +1102,16 @@ impl App {
 
     /// Panes a restart would cut mid-turn.
     fn busy_names(&self) -> Vec<String> {
-        self.all().iter().filter_map(|id| self.info.get(id)).filter(|i| i.ui == "busy" && !i.cloud).map(|i| i.name.clone()).collect()
+        self.busy_panes().map(|i| i.name.clone()).collect()
+    }
+
+    /// Panes an account switch would cut mid-turn.
+    fn busy_on_the_master_account(&self) -> Vec<String> {
+        self.busy_panes().filter(|i| !i.own_account).map(|i| i.name.clone()).collect()
+    }
+
+    fn busy_panes(&self) -> impl Iterator<Item = &Info> {
+        self.all().into_iter().filter_map(|id| self.info.get(&id)).filter(|i| i.ui == "busy" && !i.cloud)
     }
 
     fn draft_names(&self) -> Vec<String> {
@@ -1159,7 +1173,7 @@ impl App {
 
     /// The account box's answers, and its wait for the busy panes. True: the screen changed.
     fn tick_accounts(&mut self) -> bool {
-        let idle = self.busy_names().is_empty();
+        let idle = self.busy_on_the_master_account().is_empty();
         let cap = std::env::var("MASTER_AGENT_RESTART_WAIT_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(600.0);
         let Mode::Account(v) = &mut self.mode else { return false };
         if let account::Step::Wait(since) = v.step {
@@ -1230,6 +1244,7 @@ impl App {
                         _ => cards::topic(s["title"].as_str().unwrap_or("")),
                     },
                     tag: agent_tag(&s),
+                    own_account: s["account"].is_string(),
                     work: serde_json::from_value(s["work"].clone()).unwrap_or_default(),
                 },
             );
@@ -1555,7 +1570,7 @@ impl App {
                 Some(render::popup(buf, body, "notifications", &l.iter().map(String::as_str).collect::<Vec<_>>()))
             }
             Mode::Account(v) => {
-                let l = v.lines(&self.busy_names());
+                let l = v.lines(&self.busy_on_the_master_account());
                 Some(render::popup(buf, body, "account", &l.iter().map(String::as_str).collect::<Vec<_>>()))
             }
             Mode::Quit => {
@@ -2309,7 +2324,7 @@ impl App {
                 return;
             }
             Mode::Account(_) => {
-                let busy = !self.busy_names().is_empty();
+                let busy = !self.busy_on_the_master_account().is_empty();
                 let Mode::Account(v) = &mut self.mode else { return };
                 let act = v.key(k.code, busy);
                 self.account_act(act);

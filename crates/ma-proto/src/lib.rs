@@ -157,6 +157,9 @@ pub enum Request {
     /// Call a tool of the surface (ma_proto::tool::defs) as the caller's role. Reply {"text","is_error"}; "forbidden" when the
     /// role may not call it. No token: the role comes from the caller's process ancestry.
     Tool { name: String, #[serde(default)] args: Value },
+    /// One window to another on this Mac (the tool `masters`, docs/masters.md). No token: the caller's process is the credential, and one that
+    /// runs in a pane of any window is refused. Reply {..} (what ToolLayer::peer answered).
+    Peer { #[serde(default)] args: Value },
     /// From `master-agent hook <event>` (run by claude): no token needed, the pane id says which pane. Reply {} or {"reply": HookReply}.
     Hook { pane: u32, event: String, #[serde(default)] payload: Value },
 }

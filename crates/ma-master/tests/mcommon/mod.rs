@@ -29,6 +29,26 @@ pub fn fake_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_claude_tui.py")
 }
 
+fn worker_cfg(root: &Path, accounts: Option<ma_master::Accounts>) -> WorkerCfg {
+    WorkerCfg {
+        words: ma_master::worker_hints::Words::Tool,
+        ready_wait: Duration::from_secs(10),
+        busy_send_s: 0.0,
+        busy_file_s: 0.0,
+        home: Some(root.to_path_buf()),
+        claude: Some(vec!["python3".into(), "-I".into(), fake_path().display().to_string()]),
+        accounts,
+        ..WorkerCfg::default()
+    }
+}
+
+fn assembled(m: &Arc<Manager>, repo: &Path, cfg: WorkerCfg) -> Assembled {
+    let mut opts = MasterOpts::new(repo, None);
+    opts.claude_cmd = Some(vec!["/usr/bin/false".into()]); // no `claude agents`: the plain CLI's session list is just absent
+    opts.worker_cfg = Some(cfg);
+    assemble(m.clone(), opts, Slots::default(), Arc::new(NoTools))
+}
+
 pub fn git_init(repo: &Path) {
     std::fs::create_dir_all(repo).unwrap();
     assert!(Command::new("git").args(["init", "-q"]).arg(repo).status().unwrap().success());
@@ -36,15 +56,26 @@ pub fn git_init(repo: &Path) {
 
 impl G {
     pub fn new() -> G {
-        G::build(false)
+        G::build(false, None)
+    }
+
+    /// With the saved commands of a home screen, for `worker_start account=`.
+    pub fn with_accounts(accounts: ma_master::Accounts) -> G {
+        G::build(false, Some(accounts))
+    }
+
+    /// The window restarts over the same notes: the prompts the user typed are forgotten, what is on disk stays.
+    pub fn restart(&mut self, accounts: ma_master::Accounts) {
+        let cfg = worker_cfg(&self.root(), Some(accounts));
+        self.a = assembled(&self.m, &self.repo, cfg);
     }
 
     /// A project folder with NO .git: only its `.claude/session-bridge-notes/config.json`; the daemon runs in that folder.
     pub fn no_git() -> G {
-        G::build(true)
+        G::build(true, None)
     }
 
-    fn build(no_git: bool) -> G {
+    fn build(no_git: bool, accounts: Option<ma_master::Accounts>) -> G {
         // the user's global gitignore (it may ignore .claude) must not decide whether the notes need a .git/info/exclude entry
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -67,19 +98,7 @@ impl G {
         }
         let sock = root.join("s.sock");
         let m = Manager::new(Config { exe: hook, sock: Some(sock.clone()), paste_pause_ms: 150, ..Config::default() });
-        let cfg = WorkerCfg {
-            words: ma_master::worker_hints::Words::Tool,
-            ready_wait: Duration::from_secs(10),
-            busy_send_s: 0.0,
-            busy_file_s: 0.0,
-            home: Some(root.clone()),
-            claude: Some(vec!["python3".into(), "-I".into(), fake_path().display().to_string()]),
-            ..WorkerCfg::default()
-        };
-        let mut opts = MasterOpts::new(&repo, None);
-        opts.claude_cmd = Some(vec!["/usr/bin/false".into()]); // no `claude agents`: the plain CLI's session list is just absent
-        opts.worker_cfg = Some(cfg);
-        let a = assemble(m.clone(), opts, Slots::default(), Arc::new(NoTools));
+        let a = assembled(&m, &repo, worker_cfg(&root, accounts));
         let mut env: BTreeMap<String, String> = BTreeMap::new();
         for (k, v) in [
             ("PATH", std::env::var("PATH").unwrap()),
