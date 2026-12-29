@@ -3,8 +3,10 @@
 //! so the master starts new workers for what is unfinished. The same account: nothing here does anything.
 use crate::cloud_tools::{in_window, is_cloud};
 use crate::worker::{Inner, WorkerLayer};
+use crate::worker_account::own_account;
 use crate::worker_files::*;
 use crate::worker_redact::redact;
+use crate::worker_text::one_line;
 use crate::worker_restore::{FocusClaims, WorkerSnap};
 use crate::worker_tools::truthy;
 use crate::worker_transcript::{cut_turn, last_finished_turn, new_records, user_text};
@@ -77,8 +79,12 @@ pub(crate) struct Old {
 }
 
 impl Inner {
-    /// The session this meta.json names was run by another account than `who`.
+    /// The session this meta.json names was run by another account than `who`. Never a worker started with an account of its own:
+    /// the master moving does not move it (its resume checks that account, see worker_account.rs).
     pub(crate) fn foreign(&self, meta: &Value, who: &Who) -> bool {
+        if own_account(meta).is_some() {
+            return false;
+        }
         match Who::from_json(&meta["who"]) {
             Some(w) => w.id != who.id,
             // a session from before the window recorded accounts: claude's own record names the organization
@@ -147,14 +153,18 @@ impl Inner {
         sock != mine && std::os::unix::net::UnixStream::connect(sock).is_ok()
     }
 
-    /// The workers of another account than `who` that are still something: running here, about to be brought back (`saved`), or unfinished.
-    pub(crate) fn old_workers(&self, who: &Who, saved: &[WorkerSnap]) -> Vec<Old> {
+    fn worker_names(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.root().join("workers"))
             .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
         names.sort();
+        names
+    }
+
+    /// The workers of another account than `who` that are still something: running here, about to be brought back (`saved`), or unfinished.
+    pub(crate) fn old_workers(&self, who: &Who, saved: &[WorkerSnap]) -> Vec<Old> {
         let mut old: Vec<Old> = vec![];
-        for name in names {
+        for name in self.worker_names() {
             let Ok(d) = self.dir(&name) else { continue };
             let Ok(Some(meta)) = load_json(&meta_path(&d)) else { continue };
             if !in_window(&meta) || truthy(&meta["stopped"]) || !self.foreign(&meta, who) {
@@ -185,6 +195,23 @@ impl Inner {
         old
     }
 
+    /// The `ACCOUNT_KEPT` lines: the workers with an account of their own that are still something.
+    fn kept_workers(&self) -> Vec<Line> {
+        let mut kept: Vec<Line> = self
+            .worker_names()
+            .into_iter()
+            .filter_map(|name| {
+                let meta = load_json(&meta_path(&self.dir(&name).ok()?)).ok()??;
+                // running here, or about to be brought back by a restart
+                let here = self.pane_info(&meta).is_some() || !self.elsewhere(&meta) && file_age(self.transcript(&meta).as_deref()) < FRESH_S;
+                let own = own_account(&meta).filter(|_| in_window(&meta) && !truthy(&meta["stopped"]) && here)?;
+                Some(("ACCOUNT_KEPT".into(), vec![name, format!("account={}", one_line(own)), format!("focus={}", meta["focus"].as_str().unwrap_or("-"))]))
+            })
+            .collect();
+        kept.sort();
+        kept
+    }
+
     /// Everything of `who`'s predecessors: references first (a failure changes nothing), then the old workers are closed. `left`: the
     /// master conversation that is not gone on with. `saved`: the workers a saved state was about to bring back (their panes are gone).
     pub(crate) fn account_switch(&self, who: &Who, left: Option<&Seen>, saved: &[WorkerSnap]) -> R<Vec<Line>> {
@@ -211,6 +238,10 @@ impl Inner {
         if let Some(left) = left.filter(|l| !l.sid.is_empty()) {
             self.notes.release_master(&left.sid);
         }
+        // only beside something else to say: they alone are no news
+        if !lines.is_empty() {
+            lines.extend(self.kept_workers());
+        }
         self.nudge();
         Ok(lines)
     }
@@ -226,7 +257,8 @@ impl WorkerLayer {
     pub fn names_an_account(&self, names: &[String]) -> bool {
         names.iter().any(|n| {
             let meta = self.0.dir(n).ok().and_then(|d| load_json(&meta_path(&d)).ok().flatten());
-            meta.is_some_and(|m| Who::from_json(&m["who"]).is_some() || transcript_org(self.0.transcript(&m).as_deref()).is_some())
+            meta.filter(|m| own_account(m).is_none())
+                .is_some_and(|m| Who::from_json(&m["who"]).is_some() || transcript_org(self.0.transcript(&m).as_deref()).is_some())
         })
     }
 

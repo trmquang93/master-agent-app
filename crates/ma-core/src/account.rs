@@ -8,6 +8,9 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Set in the environment of a worker's pane that runs on an account of its own: the saved command's name, for the window to show.
+pub const PANE_ENV: &str = "MASTER_AGENT_ACCOUNT";
+
 /// One account, as far as it must be told from another.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Who {

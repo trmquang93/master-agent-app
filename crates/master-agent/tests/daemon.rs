@@ -2102,6 +2102,76 @@ fn a_restart_on_another_account_resumes_nothing() {
     reference(&got[0], "ACCOUNT_WORKER\tana");
 }
 
+/// Pass: from a window on account `a`, `worker_start account=b` runs a worker under `b`'s folder (its session file is there), the window
+/// and master_status name the account, the master hears its turn end, a restart of the window resumes it under `b`, and a switch of the
+/// window to another account leaves it running.
+#[test]
+fn a_worker_on_another_account_starts_reports_resumes_and_stays_through_a_switch() {
+    let w = World::new("acctworker");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    sign_in(&w, "d", "dee");
+    let line = |n: &str| format!("[[command]]\nname = \"{n}\"\nline = \"CLAUDE_CONFIG_DIR={}/acct-{n} claude\"\n", w.dir.display());
+    std::fs::write(w.dir.join("commands.toml"), line("a") + &line("b") + &line("c") + &line("d")).unwrap();
+    let mut win = accounts_window_env(&w, &[("FAKE_PER_ACCOUNT", w.dir.to_str().unwrap())]);
+    let (mut c, _) = start_on_a(&w, &mut win, &[("ana", 1)]);
+    std::fs::create_dir_all(w.dir.join("bee")).unwrap();
+    std::fs::write(w.dir.join("cfg/bee.json"), json!({"mode": "idle", "work_s": 1}).to_string()).unwrap();
+    let start = |c: &mut Ctl, account: &str, quote: &str| c.call(json!({"op": "tool", "name": "worker_start", "args": {"name": "bee", "cwd": w.dir.join("bee"), "brief": "hello bee", "account": account, "user_quote": quote}}));
+
+    // the account needs words the user typed to the master: none, or words nobody typed, start nothing
+    let words = "please run bee on the account b";
+    for (quote, why) in [("", "account needs user_quote"), (words, "account: user_quote refused")] {
+        let r = start(&mut c, "b", quote);
+        assert!(r["is_error"] == true && r["text"].as_str().unwrap().contains(why), "{r}");
+    }
+    assert!(pane_named(&mut c, "bee").is_none());
+    c.until("the master idle", |c| c.state(1)["ui"] == "idle");
+    type_into(&mut c, 1, words);
+    c.until("the master's turn is over", |c| logged(&w).iter().any(|t| t.1 == words) && c.state(1)["ui"] == "idle");
+
+    for (account, why) in [("nobody", "no saved command `nobody` (the saved ones: a, b, c, d)"), ("c", "not logged in")] {
+        let r = start(&mut c, account, words);
+        assert!(r["is_error"] == true && r["text"].as_str().unwrap().contains(why), "{r}");
+    }
+    assert!(pane_named(&mut c, "bee").is_none());
+    let r = start(&mut c, "b", words);
+    assert!(r["is_error"] == false && r["text"].as_str().unwrap().contains("WORKER_ACCOUNT\tbee\tb"), "{r}");
+    let sid = meta_of(&w, "bee")["session_id"].as_str().unwrap().to_string();
+    c.until("its session is written under b", |_| session_file(&w, "b", &sid).is_some());
+    assert!(session_file(&w, "a", &sid).is_none());
+    c.until("the master hears its turn end", |_| logged(&w).iter().any(|t| t.1.contains("STOPPED\tbee") || t.1.contains("STOPPED bee")));
+    assert_eq!(pane_named(&mut c, "bee").unwrap()["account"], "b");
+    assert!(pane_named(&mut c, "ana").unwrap().get("account").is_none());
+    let status = tool(&mut c, "master_status", json!({}));
+    assert!(status.lines().any(|l| l.contains("bee") && l.ends_with("acct=b")), "{status}");
+    println!("{}", win.wait_for("bee  @b"));
+
+    let (daemon, starts) = (w.daemon_pid(), started_argvs(&w).len());
+    let r = c.call(json!({"op": "layout", "action": "restart"}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.until("a new daemon", |_| daemon_pid_now(&w).is_some_and(|p| p != daemon));
+    let mut c = w.ctl();
+    c.until("bee is resumed", |c| started_argvs(&w)[starts..].iter().any(|a| resumed(a) == Some(sid.as_str())) && pane_named(c, "bee").is_some_and(|p| p["ui"] == "idle"));
+    assert_eq!(pane_named(&mut c, "bee").unwrap()["account"], "b");
+    assert!(account_messages(&w).is_empty(), "{:?}", account_messages(&w));
+
+    c.until("the window knows the master's account again", |c| account(c, json!({"action": "list"}))["rows"][0]["state"] == "current");
+    let pid = pane_named(&mut c, "bee").unwrap()["pid"].clone();
+    let r = account(&mut c, json!({"action": "switch", "name": "d"}));
+    assert!(r["ok"] == true && r["asked"] == true, "{r}");
+    // the question (the master's own conversation) does not offer to move bee; Enter takes its default, No
+    let q = asked(&mut c, 1);
+    assert!(q["lines"].to_string().contains("master ") && !q["lines"].to_string().contains("bee "), "{q}");
+    c.call(json!({"op": "input", "pane": 1, "data": base64::engine::general_purpose::STANDARD.encode("\r")}));
+    c.until("the old worker is closed", |c| pane_named(c, "ana").is_none());
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    let msg = account_messages(&w).remove(0);
+    assert!(msg.contains("ACCOUNT_WORKER\tana") && msg.contains("ACCOUNT_KEPT\tbee\taccount=b") && !msg.contains("ACCOUNT_WORKER\tbee"), "{msg}");
+    let bee = pane_named(&mut c, "bee").expect("bee still runs");
+    assert_eq!((&bee["pid"], &bee["proc"]), (&pid, &json!("alive")));
+}
+
 // ---- another account: the user is asked, and on a yes the conversations go on there ----------------------------------------------------
 
 /// `ann` on `a`, `bob` on `b`, sessions kept per account like claude's; a master that has had a turn, `ana` done and `cy` mid-turn.
