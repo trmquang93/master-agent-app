@@ -160,7 +160,7 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
                 Some(a) if a.id == id => return no("blind", BLIND),
                 _ => return no("dialog", "the question changed: nothing was typed"),
             }
-            match pane.answer_ask(id, choice) {
+            match pane.answer_ask_with(id, choice, req["text"].as_str()) {
                 Ok(_) => json!({"ok": true}),
                 Err(e) => no(e.code, e.msg),
             }

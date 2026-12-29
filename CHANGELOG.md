@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Phone app and hub page: a question of claude's question tool was shown as the raw terminal screen with only arrow keys. The question, every choice with its description, the other questions of the call and submit or cancel are now buttons; the app also takes a typed answer. Needs a window restart on the Mac; an older app gets the buttons too (not the typed answer or going back to an earlier question).
+
 ### Added
 - A worker can run on another Claude account than its master: ask for it by the name of a saved start command (`worker_start` with `account`, which needs your own words as `user_quote`: typed to the master, or saved as a rule, which counts until you take it back). It stays on that account when resumed and when the master switches accounts; the pane shows `@name`.
 - The masters of different windows on one Mac see each other and send each other short messages (the `masters` tool; docs/masters.md). Needs a window restart.

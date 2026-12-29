@@ -2,6 +2,7 @@ use crate::config::{is_terminal_identity, Config};
 use crate::detect::{self, Inputs, S1};
 use crate::model_use;
 use crate::picker;
+use crate::question::{self, RowKind};
 use crate::pty::{self, PtyCtl};
 use crate::tap::{Frame, Remote, Tap};
 use crate::screen::{text_with_scrollback, Screen, ScreenEvent, Vt100Screen};
@@ -124,6 +125,8 @@ mod retype;
 
 /// After this long the same question on screen may be answered again: the first Enter did not take.
 const ANSWERED: Duration = Duration::from_secs(5);
+/// The longest typed answer to claude's question tool that is taken from a device, in characters.
+const MAX_ANSWER: usize = 2000;
 
 /// What an attach needs of one pane.
 pub struct Snap {
@@ -948,12 +951,62 @@ impl Pane {
     /// not the dialog takes digits). Another command under the same title and choices is another question: nothing is typed. Returns how
     /// many keys were sent.
     pub fn answer_ask(&self, id: &str, choice: usize) -> Result<usize, ApiErr> {
+        self.answer_ask_with(id, choice, None)
+    }
+
+    /// [`Pane::answer_ask`] for a form of claude's question tool: its "Cancel" row is Esc, and its text field takes `text` (without one
+    /// only the highlight goes there: an Enter on an empty field answers nothing).
+    pub fn answer_ask_with(&self, id: &str, choice: usize, text: Option<&str>) -> Result<usize, ApiErr> {
         let _one = self.away.lock().unwrap();
         let ask = self.check_seen(Some(id))?.ok_or_else(changed)?;
+        let kind = ask.form.as_ref().and_then(|f| f.rows.get(choice)).map(|r| r.kind);
+        if kind == Some(RowKind::Cancel) {
+            return self.send_keys(&["Esc".to_string()]);
+        }
         let (Some(_), Some(at)) = (ask.options.get(choice), ask.options.iter().position(|o| o.cursor)) else { return Err(changed()) };
         let mut keys: Vec<String> = vec![(if choice > at { "Down" } else { "Up" }).to_string(); choice.abs_diff(at)];
+        if kind == Some(RowKind::Other) {
+            let moved = if keys.is_empty() { 0 } else { self.send_keys(&keys)? };
+            let text = text.map(one_line).unwrap_or_default();
+            if text.is_empty() {
+                return Ok(moved);
+            }
+            return self.type_answer(&ask, choice, &text).map(|n| moved + n);
+        }
         keys.push("Enter".into());
         self.confirm(&ask.id, &keys)
+    }
+
+    /// Put `text` in the form's text field, where the highlight was just sent. Every step waits for the screen to show the one before it:
+    /// typed anywhere else, the words would choose by their digits, or go to claude as a message.
+    fn type_answer(&self, ask: &detect::Ask, row: usize, text: &str) -> Result<usize, ApiErr> {
+        let lost = || ApiErr::new(code::BUSY, "the answer could not be typed: look at the question again");
+        let input = self.st.lock().unwrap().s1.question.clone();
+        let same = |f: &question::Form| ask.form.as_ref().is_some_and(|a| a.question == f.question && a.at == f.at);
+        let on_field = move |rows: &[String]| {
+            question::read(rows, input.as_ref()).map(|r| r.form).filter(|f| same(f) && f.rows.get(row).is_some_and(|r| r.cursor && r.kind == RowKind::Other))
+        };
+        let form = self.until(&on_field).ok_or_else(lost)?;
+        let mut sent = 0;
+        if !form.text.is_empty() {
+            // the field's caret can be anywhere: to its end, then back over all of it
+            let mut keys = vec!["C-e".to_string()];
+            keys.resize(form.text.chars().count() + 9, "Backspace".to_string());
+            for key in keys {
+                sent += self.send_keys(&[key])?;
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            self.until(|rows| on_field(rows).filter(|f| f.text.is_empty())).ok_or_else(lost)?;
+        }
+        self.write_internal(text.as_bytes());
+        sent += text.len();
+        let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        self.until(|rows| on_field(rows).filter(|f| squeeze(&f.text) == squeeze(text))).ok_or_else(lost)?;
+        // a multiple choice ticks what is typed and is sent by its "Next" or "Submit" row; a single one by Enter here
+        if !form.multi {
+            sent += self.send_keys(&["Enter".to_string()])?;
+        }
+        Ok(sent)
     }
 
     /// Type keys that confirm the question `id`, once.
@@ -1482,11 +1535,20 @@ fn shown(ask: Option<detect::Ask>) -> Value {
         // no choices to tap on a question that cannot be approved
         let options: Vec<Value> = a.options.iter().filter(|_| blind.is_none()).map(|o| json!({"n": o.n, "text": o.text, "cursor": o.cursor})).collect();
         let mut v = json!({"id": a.id, "lines": a.body, "title": a.title, "options": options});
+        if let Some(form) = a.form.as_ref().filter(|_| blind.is_none()) {
+            v["form"] = serde_json::to_value(form).unwrap_or_default();
+        }
         if let Some(why) = blind {
             v["blind"] = why.into();
         }
         v
     })
+}
+
+/// The words of a typed answer as they can be typed: one line, no control characters, and not endless.
+fn one_line(text: &str) -> String {
+    let words: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_ANSWER).collect();
+    words.trim().to_string()
 }
 
 fn no_claude(pane: u32) -> ApiErr {
@@ -1778,6 +1840,66 @@ mod tests {
         assert!(!p.settled(&id));
         stand(&p);
         assert_eq!(p.answer_ask(&id, 0).unwrap(), 1);
+    }
+
+    fn draw(p: &super::Pane, text: &str) {
+        p.feed(b"\x1b[2J\x1b[H");
+        p.feed(text.replace('\n', "\r\n").as_bytes());
+    }
+
+    fn asked(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/../../fixtures/asks/{name}.txt", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    /// claude's question tool: a device is shown the question's own choices, not the screen, and its taps move the highlight to them.
+    #[test]
+    fn a_question_form_is_answered_by_its_rows_and_cancelled_by_its_last_one() {
+        let p = local();
+        p.st.lock().unwrap().proc = super::Proc::Alive;
+        p.on_hook("UserPromptSubmit", &serde_json::json!({}));
+        draw(&p, &asked("form_multi"));
+        let ask = p.state()["ask"].clone();
+        assert_eq!(ask["title"], "Which platforms need the change?", "{ask}");
+        let texts: Vec<&str> = ask["options"].as_array().unwrap().iter().map(|o| o["text"].as_str().unwrap()).collect();
+        assert_eq!(texts[..3], ["[ ] iOS: SwiftUI app", "[ ] Android: Compose app", "[ ] Web: Next.js"]);
+        assert_eq!(texts[4..], ["Next question", "Cancel the question"]);
+        assert_eq!((ask["form"]["multi"].as_bool(), ask["form"]["rows"].as_array().unwrap().len()), (Some(true), 6));
+        let id = ask["id"].as_str().unwrap().to_string();
+        // the highlight moved on the Mac: the same question
+        draw(&p, &asked("form_multi_next"));
+        assert_eq!(p.ask().unwrap().id, id);
+        // from "Next" back up to Android, and Enter ticks it
+        assert_eq!(p.answer_ask(&id, 1).unwrap(), b"\x1b[A\x1b[A\x1b[A\r".len());
+        draw(&p, &asked("form_multi"));
+        let id = p.ask().unwrap().id;
+        p.answered.lock().unwrap().take();
+        assert_eq!(p.answer_ask(&id, 5).unwrap(), 1, "the Cancel row is Esc");
+        // the text field with nothing to type: the highlight goes there, and no Enter
+        assert_eq!(p.answer_ask(&id, 3).unwrap(), b"\x1b[B\x1b[B\x1b[B".len());
+    }
+
+    #[test]
+    fn a_typed_answer_is_sent_only_once_the_screen_shows_it_in_the_field() {
+        let p = local();
+        p.st.lock().unwrap().proc = super::Proc::Alive;
+        p.on_hook("UserPromptSubmit", &serde_json::json!({}));
+        // a single question with the highlight on its empty field
+        let empty = asked("form_single_narrow").replace("❯ 1.", "  1.").replace("    4.", "  ❯ 4.");
+        draw(&p, &empty);
+        let id = p.ask().unwrap().id;
+        // nothing shows the words: no Enter
+        assert_eq!(p.answer_ask_with(&id, 3, Some("Sau khi đủ người")).unwrap_err().code, ma_proto::code::BUSY);
+        draw(&p, &empty);
+        let claude = {
+            let (p, empty) = (p.clone(), empty.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                draw(&p, &empty.replace("Type something else", "Sau khi đủ người"));
+            })
+        };
+        let typed = "Sau khi đủ người";
+        assert_eq!(p.answer_ask_with(&id, 3, Some("Sau khi\nđủ người")).unwrap(), typed.len() + 1, "one line, then Enter");
+        claude.join().unwrap();
     }
 
     /// `local` as it runs for real: a question must stand before it is acted on (here a minute, so no clock can pass it by itself).

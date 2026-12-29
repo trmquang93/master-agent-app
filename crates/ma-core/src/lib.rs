@@ -11,6 +11,7 @@ pub mod picker;
 pub mod pane;
 pub mod procenv;
 pub mod pty;
+pub mod question;
 pub mod responder;
 pub mod screen;
 pub mod server;

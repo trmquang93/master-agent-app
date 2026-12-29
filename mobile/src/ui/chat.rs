@@ -1034,8 +1034,11 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
     let x = r.x + ((r.w - w) / 2.0).floor();
     let stale = chat.is_some_and(|ch| ch.stale);
 
+    // claude's question tool draws its own card; a Mac that says nothing of it, or cannot show all of it, is drawn as before
+    let form = ask.form.as_ref().filter(|f| blind.is_none() && f.rows.len() == ask.options.len());
+    let form_head = form.map(super::form::head);
     // the question's parts
-    let head = ask.body.first().map(String::as_str).filter(|_| ask.kind == "permission").unwrap_or(match ask.kind.as_str() {
+    let head = form_head.as_deref().or(ask.body.first().map(String::as_str).filter(|_| ask.kind == "permission")).unwrap_or(match ask.kind.as_str() {
         // in a git worktree claude asks about the repository
         "trust" if ask.title.contains("this repository") => "Trust this repository?",
         "trust" => "Trust this folder?",
@@ -1046,6 +1049,9 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
     let mut lines: Vec<&str> = ask.body.iter().skip(if ask.kind == "permission" { 1 } else { 0 }).map(String::as_str).collect();
     while lines.first().is_some_and(|l| *l == ask.title) {
         lines.remove(0);
+    }
+    if form.is_some() {
+        lines.clear();
     }
     let mono = ask.kind == "permission";
     let inner_w = w - 52.0;
@@ -1060,7 +1066,10 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
     let options_h = if blind.is_some() { blind_h + 58.0 } else if ask.options.is_empty() { 58.0 } else { option_h.iter().map(|h| h + gap).sum() };
     let title_h = wrap(&ask.title, w - 32.0, 15.0, false).len().max(1) as f32 * 21.0 + 10.0;
     let view_h = if can { 0.0 } else { 34.0 };
-    let fixed = head_h + title_h + options_h + view_h + 10.0;
+    let fixed = match form {
+        Some(f) => head_h + view_h + 10.0 + super::form::draw(app, &mut P { ui: p.ui, c, draw: false }, x, 0.0, w, key, ask, f, can),
+        None => head_h + title_h + options_h + view_h + 10.0,
+    };
     let bottom = p.ui.insets.bottom;
     let asks = app.asks();
     let next_h = if asks.len() > 1 { if low { 50.0 } else { 56.0 } } else { 8.0 };
@@ -1110,14 +1119,18 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
     }
     // the question and its choices: a long press on a choice selects, it never answers
     let (asked, asked_at) = (p.ui.snapshot(), at);
-    let th = p.para(&ask.title, x + 16.0, at + 6.0, w - 32.0, 15.0, true, c.fg, usize::MAX, L);
-    at += th + 16.0;
+    if form.is_none() {
+        let th = p.para(&ask.title, x + 16.0, at + 6.0, w - 32.0, 15.0, true, c.fg, usize::MAX, L);
+        at += th + 16.0;
+    }
     if !can {
         let why = if mac.net != Net::Online { "Offline: answer when the Mac is back." } else if mac.upgrade.is_some() { "Update needed to answer." } else if sending { "Sending to the Mac…" } else { "View only: answer on the Mac." };
         p.t(why, x + 16.0, at, w - 32.0, 13.0, false, c.busy_t, L);
         at += view_h;
     }
-    if let Some(why) = blind {
+    if let Some(f) = form {
+        super::form::draw(app, p, x, at, w, key, ask, f, can);
+    } else if let Some(why) = blind {
         at += p.para(why, x + 16.0, at, w - 32.0, 14.0, false, c.busy_t, usize::MAX, L) + 10.0;
         p.fill(x + 12.0, at, w - 24.0, 50.0, 12.0, c.row);
         p.t("Cancel the question (Esc)", x + 12.0, at + 15.0, w - 24.0, 15.0, true, if can { c.fg } else { c.faint }, C);

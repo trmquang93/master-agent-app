@@ -1,6 +1,7 @@
 //! Pane state from three signals: S1 claude hooks, S3 the screen (+ PTY activity). The S3 rules are a 1:1 port of
 //! worker_tmux.py (busy_shown, prompt_shown, dialog_title, trust_options): the same fixtures must give the same answers.
 //! Precedence: dialog (S3 only: no session exists yet) > busy > idle > starting.
+use crate::question::{self, RowKind};
 use crate::screen::Screen;
 use ma_agent::codex::Codex;
 pub use ma_agent::{DialogOption, Screens};
@@ -302,6 +303,60 @@ pub struct Ask {
     pub whole: bool,
     /// `body` is not the screen's lines but the request the dialog asks about, told by its hook (see [`from_request`])
     pub exact: bool,
+    /// claude's question tool: its questions and choices, for a device that can draw them. `options` are its rows, in the same order.
+    pub form: Option<question::Form>,
+}
+
+/// A question of claude's question tool. `options` say each choice in full, for a device that knows nothing of forms, and end in a way
+/// to cancel; the id is over what the form says and not over how it is drawn, so neither the highlight nor the pane's width changes it.
+fn form_ask(read: question::Read) -> Ask {
+    let question::Read { mut form, whole, .. } = read;
+    if !form.review {
+        form.rows.push(question::Row { kind: RowKind::Cancel, label: "Cancel".into(), ..Default::default() });
+    }
+    let mut h = Sha256::new();
+    let mut part = |p: &str| {
+        h.update((p.len() as u64).to_be_bytes());
+        h.update(p.as_bytes());
+    };
+    part(&serde_json::to_string(&form).unwrap_or_default());
+    let id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    let options = form
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mark = match (form.multi, r.on) {
+                (true, true) => "[x] ",
+                (true, false) => "[ ] ",
+                (false, true) => "✔ ",
+                (false, false) => "",
+            };
+            let text = match r.kind {
+                RowKind::Choice if r.desc.is_empty() => format!("{mark}{}", r.label),
+                RowKind::Choice => format!("{mark}{}: {}", r.label, r.desc.split_whitespace().collect::<Vec<_>>().join(" ")),
+                RowKind::Other if form.text.is_empty() => "Type something (on the Mac, or update the app)".to_string(),
+                RowKind::Other => format!("{mark}Typed: {}", form.text),
+                RowKind::Next => "Next question".to_string(),
+                RowKind::Submit => "Submit".to_string(),
+                RowKind::Cancel => "Cancel the question".to_string(),
+            };
+            let n = matches!(r.kind, RowKind::Choice | RowKind::Other).then_some(i as u32 + 1);
+            DialogOption { n, text, cursor: r.cursor }
+        })
+        .collect();
+    let mut body = vec![];
+    if !form.tabs.is_empty() {
+        let tabs: Vec<String> = form.tabs.iter().enumerate().map(|(i, t)| {
+            let name = if t.done { format!("{} ✔", t.h) } else { t.h.clone() };
+            if form.at == Some(i) { format!("[{name}]") } else { name }
+        }).collect();
+        body.push(tabs.join(" · "));
+    } else if !form.header.is_empty() {
+        body.push(form.header.clone());
+    }
+    body.extend(form.answers.iter().map(|a| format!("{}: {}", a.h, a.a)));
+    Ask { id, kind: Ui::Dialog, title: form.question.clone(), body, options, whole, exact: true, form: Some(form) }
 }
 
 /// Characters that are not seen, or that reorder what is: with one of them a screen need not say what the command does.
@@ -377,6 +432,11 @@ pub fn ask(rows: &[String], s1: &S1) -> Option<Ask> {
     }
     let kind = dialog_kind(rows).or_else(|| question_shown(rows, s1).then_some(Ui::Dialog))?;
     let mut ask = ask_as(rows, kind);
+    // the call the hook told of, on screen: its own words. (A question that starts "Do you want to" reads like a permission one.)
+    let asked = s1.question.as_ref().filter(|_| matches!(kind, Ui::Dialog | Ui::Permission));
+    if let Some(form) = asked.and_then(|q| question::read(rows, Some(q))).filter(|r| r.told) {
+        return Some(form_ask(form));
+    }
     if !ask.whole {
         from_request(&mut ask, rows, s1);
     }
@@ -510,7 +570,7 @@ pub fn ask_for(agent: AgentKind, rows: &[String], kind: Ui) -> Ask {
         h.update(part.as_bytes());
     }
     let id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
-    Ask { id, kind, title, body, options, whole, exact: false }
+    Ask { id, kind, title, body, options, whole, exact: false, form: None }
 }
 
 /// Codex draws an edit without its content and folds a long command: the PermissionRequest hook told the whole of it. It stands for the
@@ -555,6 +615,12 @@ fn codex_request(ask: &mut Ask, rows: &[String], s1: &S1) {
 /// `ask` for a caller that already knows the pane waits, and how (a window's copy of a daemon's pane has no hooks to tell it).
 pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
     let title = attention_title(rows, kind);
+    // (no permission dialog passes: its footer is not a question's)
+    if (kind == Ui::Dialog && title.is_empty()) || kind == Ui::Permission {
+        if let Some(form) = question::read(rows, None) {
+            return form_ask(form);
+        }
+    }
     let options = dialog_options(rows, kind);
     // the highlight marker is blanked, so moving the highlight does not read as another question; so is claude's dot before the call that is
     // running, which blinks. Indentation is kept
@@ -566,13 +632,18 @@ pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
     let at = (!title.is_empty()).then(|| rows.iter().rposition(|l| strip_box(l) == title)).flatten();
     // (the other-account question's box opens with a `▔` rule)
     let top = at.and_then(|at| rows[..at].iter().rposition(|l| is_rule(l) || ((title == OWNER_TITLE || copy_title(&title)) && l.starts_with("▔▔▔▔▔▔▔▔")))).map_or(0, |r| r + 1);
+    // A question nothing names is the whole screen: a device is shown it from the rule that opens its box, not the chat above it.
+    let shown = match title.is_empty() {
+        true => lines.iter().rposition(|l| first_option().is_match(strip_box(l))).and_then(|i| lines[..i].iter().rposition(|l| is_rule(l))).map_or(top, |r| r + 1),
+        false => top,
+    };
     let cut = lines[top..].iter().any(|l| cut_mark().is_match(strip_box(l)));
     let opened = match title.is_empty() {
         false => top > 0 && !options.is_empty(),
         true => lines.iter().position(|l| first_option().is_match(strip_box(l))).is_some_and(|i| lines[..i].iter().any(|l| is_rule(l))),
     };
     let mut h = Sha256::new();
-    for part in [format!("{kind:?}"), title.clone()].iter().chain(options.iter().map(|o| &o.text)).chain(&still(&lines[top..])) {
+    for part in [format!("{kind:?}"), title.clone()].iter().chain(options.iter().map(|o| &o.text)).chain(&still(&lines[shown..])) {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
     }
@@ -584,13 +655,13 @@ pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
         (Some(at), Ui::Trust | Ui::Dialog | Ui::Held) => lines.iter().rposition(|l| first_option().is_match(strip_box(l))).filter(|i| *i > at).unwrap_or(lines.len()),
         _ => at.unwrap_or(lines.len()),
     };
-    let body = lines[top..end]
+    let body = lines[shown..end]
         .iter()
         .enumerate()
-        .filter(|(i, l)| Some(top + i) != at && !l.trim().chars().all(|c| matches!(c, '╌' | '─' | '╭' | '╮' | '╰' | '╯')))
+        .filter(|(i, l)| Some(shown + i) != at && !l.trim().chars().all(|c| matches!(c, '╌' | '─' | '╭' | '╮' | '╰' | '╯')))
         .map(|(_, l)| l.clone())
         .collect();
-    Ask { id, kind, title, body, options, whole: opened && !cut, exact: false }
+    Ask { id, kind, title, body, options, whole: opened && !cut, exact: false, form: None }
 }
 
 pub fn busy_shown(rows: &[String]) -> bool {
@@ -690,7 +761,8 @@ pub fn menu_over_note(s: &dyn Screen) -> bool {
 fn question_shown(rows: &[String], s1: &S1) -> bool {
     let tail = live_lines(rows);
     let list = tail.last().is_some_and(|l| l.to_lowercase().contains("esc to cancel")) && tail.iter().any(|l| cursor_option().is_match(l));
-    s1.busy && (list || s1.asks_user()) && !input_box_shown(rows)
+    // (a narrow pane wraps the footer, and on a multiple choice's "Next" row no numbered choice has the highlight)
+    s1.busy && (list || s1.asks_user() || question::read(rows, s1.question.as_ref()).is_some()) && !input_box_shown(rows)
 }
 
 /// A typed, unsent draft in the input box: text after the prompt marker (or on its continuation lines) that is not
@@ -785,6 +857,8 @@ pub struct S1 {
     /// the permissions asked for and not settled, with their full input
     pub(crate) requests: Vec<Request>,
     pub(crate) requests_lost: bool,
+    /// the input of the AskUserQuestion that runs, as its hook told it: what the question on screen says, word for word
+    pub(crate) question: Option<Value>,
 }
 
 /// What a pane's claude works on, in one line each ("" when the hooks did not say).
@@ -874,6 +948,13 @@ impl S1 {
                 _ => {}
             }
             return;
+        }
+        match event {
+            "PreToolUse" | "PermissionRequest" if tool == "AskUserQuestion" => self.question = Some(input.clone()),
+            "PostToolUse" if tool == "AskUserQuestion" => self.question = None,
+            "PostToolBatch" if payload.get("agent_id").is_none() => self.question = None,
+            "UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd" => self.question = None,
+            _ => {}
         }
         match event {
             "PreToolUse" | "PermissionRequest" => {
