@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- The masters of different windows on one Mac see each other and send each other short messages (the `masters` tool; docs/masters.md). Needs a window restart.
+
 ## [0.15.1] - 2026-12-28
 
 ### Added

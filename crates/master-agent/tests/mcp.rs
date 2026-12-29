@@ -173,7 +173,7 @@ fn spawn_worker(d: &Daemon, name: &str, script: &str) -> u32 {
 }
 
 #[test]
-fn master_pane_process_is_master_and_gets_the_14_master_tools() {
+fn master_pane_process_is_master_and_gets_the_15_master_tools() {
     let dir = PathBuf::from("/tmp/ma-mcp-fx-master-tools");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -188,7 +188,7 @@ fn master_pane_process_is_master_and_gets_the_14_master_tools() {
     assert_eq!(got, want, "MCP instructions differ from instructions.md");
     assert!(got.len() <= 3072 && got.contains("[master-agent events"), "{} bytes", got.len());
     let names = c.tools();
-    assert_eq!(names.len(), 14, "{names:?}");
+    assert_eq!(names.len(), 15, "{names:?}");
     assert!(names.contains(&"master_status".to_string()) && !names.contains(&"report".to_string()));
     let r = c.call("master_status", json!({}));
     assert_eq!(r["result"]["isError"], false, "{r}");
@@ -380,7 +380,7 @@ fn doctor_in_a_pane_reports_the_window_the_shim_and_the_mcp_server() {
     assert!(t.contains("OK   claude: 2.1.348 at "), "{t}");
     assert!(t.contains("OK   window: pane 1, role master, socket "), "{t}");
     assert!(t.contains("WARN shim: claude resolves to ") && t.contains("not the window's shim") && t.contains("absolute path"), "{t}");
-    assert!(t.contains("OK   mcp: master-agent answered, 14 tools"), "{t}");
+    assert!(t.contains("OK   mcp: master-agent answered, 15 tools"), "{t}");
     // each layer of the tool surface
     assert!(t.contains("OK   layer notes: answering, /") && t.contains("OK   layer workers: answering"), "{t}");
     assert!(t.contains("OK   layer events: answering") && t.contains("OK   layer gates: answering"), "{t}");
