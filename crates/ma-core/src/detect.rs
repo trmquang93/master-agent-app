@@ -701,9 +701,64 @@ pub fn draft_shown(s: &dyn Screen) -> bool {
 
 /// [`draft_shown`] by the rules of the pane's agent.
 pub fn draft_of(agent: AgentKind, s: &dyn Screen) -> bool {
+    // ghost text is nobody's draft, and the cursor standing on its first letter does not make it one
+    if agent == AgentKind::Claude && ghost_shown(s).is_some() {
+        return false;
+    }
     let rows = s.rows();
     let (nrows, ncols) = s.size();
     rules(agent).draft(&rows[..rows.len().min(nrows as usize)], &|r, c| (c < ncols as usize).then(|| s.cell(r as u16, c as u16).map(|c| (c.text.clone(), c.dim))).flatten())
+}
+
+/// Claude Code's ghost text, a placeholder hint or a suggested prompt: the box holds nothing else. Every character after the marker is
+/// dim, but for the first, which is drawn inverse while the cursor stands on it (2.1.358). The box's rows that say something, trimmed.
+fn ghost_shown(s: &dyn Screen) -> Option<Vec<String>> {
+    let rows = s.rows();
+    let (nrows, ncols) = s.size();
+    let rows = &rows[..rows.len().min(nrows as usize)];
+    if shell_row(rows).is_some() {
+        return None;
+    }
+    let prompt = prompt_row(rows)?;
+    let (mut said, mut first, mut dim) = (Vec::new(), true, false);
+    for r in box_rows(rows)? {
+        let mut marked = r > prompt;
+        let mut line = String::new();
+        for c in 0..ncols {
+            let Some(cell) = s.cell(r as u16, c) else { break };
+            if !marked {
+                marked = cell.text == "❯";
+                continue;
+            }
+            if cell.cont {
+                continue;
+            }
+            if !cell.text.chars().all(char::is_whitespace) {
+                if cell.dim {
+                    dim = true;
+                } else if !(first && cell.inverse) {
+                    return None;
+                }
+                first = false;
+            }
+            line.push_str(if cell.text.is_empty() { " " } else { &cell.text });
+        }
+        if !line.trim().is_empty() {
+            said.push(line.trim().to_string());
+        }
+    }
+    dim.then_some(said)
+}
+
+/// How claude's placeholder hints start (2.1.358): drawn like a suggestion, and not one.
+const HINTS: [&str; 6] = ["Try \"", "Press up to edit", "Message @", "Type /ship to ", "Type /steward to ", "Describe something to build"];
+
+/// The prompt claude suggests in its empty box, when all of it is on screen: one too long for its row is cut with "…", and nothing
+/// but the screen says it.
+pub fn suggestion_shown(s: &dyn Screen) -> Option<String> {
+    let mut rows = ghost_shown(s)?;
+    let text = rows.pop().filter(|_| rows.is_empty())?;
+    (!text.ends_with('…') && !HINTS.iter().any(|h| text.starts_with(h))).then_some(text)
 }
 
 /// S1: what claude's hooks said.

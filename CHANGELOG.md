@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Phone app: when Claude Code suggests the next prompt in its box, the chat shows it as a bubble marked **Double click to send**; a double tap sends exactly that text. Needs a window restart, a hub restart and an app update; with an older Mac there is no bubble.
+
+### Fixed
+- Claude Code's grey hint or suggested prompt, with the cursor on its first letter, was taken for typed text. Needs a window restart.
+
 ## [0.15.1] - 2026-12-28
 
 ### Added

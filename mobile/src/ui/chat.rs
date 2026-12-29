@@ -2,7 +2,7 @@
 use super::*;
 use super::sideways::{Fixed, Row, Sideways};
 use std::collections::HashSet;
-use crate::model::{Entry, Master, Pane};
+use crate::model::{Entry, Master, Pane, Suggestion};
 use crate::outbox::{Outgoing, Sent};
 use crate::{now_ms, Chat, Key, Mac, Net};
 
@@ -209,6 +209,8 @@ enum Block<'a> {
     Pics(Vec<&'a Entry>, bool),
     /// the files a message lists, under it; true: the person's
     Files(&'a Entry, bool),
+    /// what claude suggests saying next, there until a double tap sends it or it goes
+    Suggestion(&'a Suggestion),
 }
 
 /// `working`: what is on its way waits under all that happens meanwhile; else it stands where it was sent.
@@ -349,7 +351,8 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
         });
         return;
     }
-    let blocks = blocks(chat, &sent, pane.busy());
+    let mut blocks = blocks(chat, &sent, pane.busy());
+    blocks.extend(app.offered(key).map(Block::Suggestion));
     let measure_p = &mut P { ui: p.ui, c, draw: false };
     let heights: Vec<f32> = blocks.iter().map(|b| block(app, measure_p, b, x, 0.0, w, &mut Sideways::new(&app.slid, String::new()))).collect();
     let content = heights.iter().map(|h| h + 12.0).sum::<f32>() + 12.0;
@@ -389,7 +392,7 @@ fn history(app: &Phone, p: &mut P, area: Rect, key: &Key, mac: &Mac, pane: &Pane
                 let mut wide = Sideways::new(&app.slid, format!("{}/{}", scroll_id(key), name(b, n)));
                 block(app, &mut p, b, x, y, w, &mut wide);
                 // a row of pictures swipes; there is nothing in it to select
-                if !matches!(b, Block::Older | Block::Pics(..) | Block::Files(..)) {
+                if !matches!(b, Block::Older | Block::Pics(..) | Block::Files(..) | Block::Suggestion(..)) {
                     let (id, source) = match b {
                         // the paths under a person's words are not drawn, so they are not what a selection is of
                         Block::User(e) if e.files.is_null() => (format!("said:{}-{}", e.o, e.i), e.text.as_str()),
@@ -491,6 +494,7 @@ fn block(app: &Phone, p: &mut P, b: &Block, x: f32, y: f32, w: f32, wide: &mut S
         Block::Tools(run) => tools(app, p, run, x, y, w, wide),
         Block::Plan(e) => plan(p, e, x, y, w),
         Block::Pics(list, mine) => pictures(app, p, list, *mine, x, y, w, &name(b, 0)),
+        Block::Suggestion(s) => suggestion(app, p, s, x, y, w),
         Block::Note(text, err) => {
             let col = if *err { c.bad_t } else { c.faint };
             p.para(text, x, y, w, 13.0, false, col, 6, C)
@@ -547,6 +551,40 @@ fn bubble(p: &mut P, text: &str, from: Option<&str>, x: f32, y: f32, w: f32) -> 
         p.text_raw(l.clone(), Rect::new(x + w - tw + 13.0, y + head + 9.0 + i as f32 * 22.4, bw - 26.0, 22.4), 16.0, false, c.fg, L);
     }
     head + bh
+}
+
+/// The suggested prompt: where the person's next bubble would be, drawn as one that is not said yet. Returns the height.
+fn suggestion(app: &Phone, p: &mut P, s: &Suggestion, x: f32, y: f32, w: f32) -> f32 {
+    let c = p.c;
+    let bw = w * 0.86;
+    let said = bubble_lines(&s.text, bw - 26.0);
+    let (lines, tw) = (&said.0, (said.1 + 28.0).max(48.0));
+    let bh = lines.len() as f32 * 22.4 + 18.0;
+    p.boxed(x + w - tw, y, tw, bh, 16.0, c.chat, mix(c.fg, c.chat, 0.35));
+    for (i, l) in lines.iter().enumerate() {
+        p.text_raw(l.clone(), Rect::new(x + w - tw + 13.0, y + 9.0 + i as f32 * 22.4, bw - 26.0, 22.4), 16.0, false, c.dim, L);
+    }
+    p.t("Double click to send", x, y + bh + 4.0, w, 12.0, false, c.faint, R);
+    let h = bh + 22.0;
+    if let Some(key) = app.open_chat() {
+        // as wide as the longer of the two lines
+        let hw = tw.max(150.0);
+        p.hit(x + w - hw, y, hw, h.max(44.0), &format!("Suggestion: {}. Double click to send", s.text), Action::Suggestion(key.clone(), s.turn));
+    }
+    h
+}
+
+impl Phone {
+    /// The Mac's suggestion as the chat offers it: only while a double tap could send it now, and nothing of the person's own is
+    /// being written or on its way there.
+    pub(crate) fn offered(&self, key: &Key) -> Option<&Suggestion> {
+        let (_, _, pane) = self.pane(key)?;
+        let s = pane.suggestion.as_ref().filter(|s| !s.text.is_empty())?;
+        let writing = self.drafts.get(key).is_some_and(|d| !d.is_empty())
+            || (!(self.photos.is_empty() && self.attached.is_empty()) && self.composer_key().as_ref() == Some(key));
+        let done = self.answered_suggestion.get(key) == Some(s) || self.outbox.iter().any(|o| o.key == *key && !o.settled && o.state != Sent::Delivered);
+        (blocked(self, key).is_none() && !pane.busy() && !writing && !done).then_some(s)
+    }
 }
 
 /// A picture and the entry it is listed by.
