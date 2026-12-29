@@ -33,7 +33,7 @@ Nothing is sold, and nothing is used for advertising or tracking. Everything sen
 | Permission | Why |
 |---|---|
 | Camera | to scan the pairing code |
-| Face ID, or the Android screen lock and biometrics | to confirm it is you when you open a session and when you come back to the app. Inside an open session, answers and messages are not asked about again. Unlocking a Mac asks every time. The titles of waiting questions and open items show on the lists without it |
+| Face ID, or the Android screen lock and biometrics | to confirm it is you before a session is shown, once you have done nothing in the app for 5 minutes (10 or 15 if you choose in Settings); time away from the app counts, and a new pairing or a changed clock asks again. Within that time, sessions open and answers and messages are sent without asking again. Unlocking a Mac asks every time. The titles of waiting questions and open items show on the lists without it |
 | Local network | to reach your Mac |
 | Notifications | to tell you a question is waiting, or a master has finished |
 

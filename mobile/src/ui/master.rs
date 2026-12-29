@@ -48,7 +48,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, mac_id: &str, master_id: &str, tab
     let ring_x = if narrow { r.right() - 8.0 - super::usage::RING_W } else { r.right() - 14.0 - pill_w - super::usage::RING_W };
 
     let session = crate::Key::new(mac_id, master_id, master.master_pane);
-    if tablet.is_none() && app.locked(&session) {
+    if tablet.is_none() && app.locked() {
         return super::chat::locked(p, r, &session, app.android);
     }
     super::usage::ring(app, p, ring_x, r.y, mac, master_id);

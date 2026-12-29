@@ -24,7 +24,7 @@ pub fn draw(app: &Phone, p: &mut P, mac_id: &str, master: &str, name: &str) {
     // on a phone the master's screen, which led here, is behind Face ID: so is this, after the app was away
     let session = Key::new(mac_id, master, window.master_pane);
     // beside the list of workers it follows the list, which columns show without the check
-    if !wide(app, app.screen_size.get().0) && app.locked(&session) {
+    if !wide(app, app.screen_size.get().0) && app.locked() {
         return super::chat::locked(p, r, &session, app.android);
     }
     let width = v.w.min(640.0);

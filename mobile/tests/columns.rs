@@ -117,17 +117,17 @@ fn a_chat_nobody_tapped_is_locked_and_nothing_asks() {
     let mut app = sample("untapped", 1180.0, 820.0);
     // the stand-in for Face ID says yes: had anything asked, it would be open
     let key = app.rt.app.composer_key().expect("a pane beside the list");
-    assert!(app.rt.app.locked(&key));
+    assert!(app.rt.app.locked());
     assert_eq!(field(&mut app), None);
     app.tap(&format!("unlock:{}/{}/{}", key.mac, key.master, key.pane));
-    assert!(!app.rt.app.locked(&key));
+    assert!(!app.rt.app.locked());
 }
 
 #[test]
 fn a_resize_keeps_the_pane_the_draft_the_photos_and_the_open_session() {
     let mut app = sample("keeps", 1180.0, 820.0);
     app.chat(&shop(4));
-    assert!(!app.rt.app.locked(&shop(4)), "a tap asks, as on the phone");
+    assert!(!app.rt.app.locked(), "a tap asks, as on the phone");
     // from here a second question would not be answered
     app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
     let (id, _) = field(&mut app).expect("a message box");
@@ -139,7 +139,7 @@ fn a_resize_keeps_the_pane_the_draft_the_photos_and_the_open_session() {
     for w in [900.0, 500.0, 1300.0, 393.0, 700.0, 699.0, 1100.0] {
         resize(&mut app, w, 820.0);
         assert_eq!(app.rt.app.composer_key(), Some(shop(4)), "at {w}");
-        assert!(!app.rt.app.locked(&shop(4)), "locked again at {w}");
+        assert!(!app.rt.app.locked(), "locked again at {w}");
         assert_eq!(app.rt.app.drafts.get(&shop(4)).map(String::as_str), Some("ship it"), "at {w}");
         assert_eq!(app.rt.app.photos.len(), 1, "at {w}");
         assert!(field(&mut app).is_some_and(|f| f.0 == id), "no message box at {w}: {}", app.see());

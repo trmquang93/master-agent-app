@@ -22,6 +22,7 @@ pub mod store;
 mod ui;
 pub use ui::{lines_cut, share_text, texts_laid, GUIDE_URL, INSTALL};
 pub mod unlock;
+pub mod idle;
 pub mod usage;
 pub mod widget;
 pub mod wire;
@@ -188,6 +189,8 @@ pub enum Action {
     /// The "+" button: what can be added to a message.
     Attach,
     Pick(usize),
+    /// Settings: the minutes of doing nothing before the check is asked again.
+    IdleMinutes(u32),
     /// The button of a locked session.
     Unlock(Key),
     CloseSheet,
@@ -359,8 +362,10 @@ enum Pending {
 enum Guarded {
     /// Switching the Face ID check off.
     FaceIdOff,
+    /// Waiting longer before the check is asked again.
+    Idle(u32),
     /// Opening a session.
-    Open(Key),
+    Open,
     /// Coming back to the app from the background.
     Resume,
     /// Showing the sheet for a secret the Mac asks for, when no check passed since the app was last away.
@@ -387,8 +392,8 @@ enum Deed {
     Send { key: Key, text: String, images: Vec<String>, files: Vec<files::Attached>, queue: bool, discard: Option<String> },
 }
 
-/// How long after the return to the app its check still covers the session opened next.
-const RESUME_MS: u64 = 10_000;
+/// How old the stored last action may grow while the app is used: a killed app asks that much sooner, never later.
+const SAVE_ACTION_MS: i64 = 15_000;
 /// How long a Stop waits for the turn to end before it can be pressed again.
 const STOP_AGAIN_MS: u64 = 15_000;
 
@@ -538,8 +543,6 @@ pub struct Phone {
     sel: Option<Key>,
     /// the column used last, which narrowing keeps: 0 the masters, 1 one master's workers, 2 the chat
     focus: u8,
-    /// the chat that narrowing put away: it stays open to Face ID until the person goes elsewhere
-    folded: Option<Key>,
     /// the top block of each chat at its last drawing, so that another width starts at the same message
     pub(crate) place: RefCell<HashMap<String, ui::Spot>>,
     pub expanded: HashSet<String>,
@@ -549,17 +552,19 @@ pub struct Phone {
     pinned: RefCell<Option<(String, f32)>>,
     pub sheet: Option<Sheet>,
     pub slash: Option<Slash>,
-    /// the sessions Face ID opened that are still on the stack
-    unlocked: Vec<Key>,
     /// the session on screen at the last event
     session: Option<Key>,
     /// in the background, or not yet back from it
     away: bool,
     secret: Option<SecretAsk>,
-    /// a Face ID check passed since the app was last in the background
-    checked: bool,
-    /// when the check at the return to the app passed with no session on screen
-    resumed: Option<u64>,
+    /// the last thing done since a check was passed (`idle::fresh`); none: the next look asks
+    last_action: Option<idle::At>,
+    /// the `boot` of the one last stored
+    stored_action: Cell<i64>,
+    /// when the thread that draws a screen left alone is due (`boot` ms); 0: none
+    idle_wake: i64,
+    /// a test's clock in place of the phone's
+    pub clock: Option<idle::At>,
     /// the pane Stop was last pressed for, and when
     stopped: Option<(Key, u64)>,
     /// the session whose message box takes the keyboard as soon as it is open
@@ -670,19 +675,19 @@ impl App for Phone {
             sidebar: false,
             sel: None,
             focus: 0,
-            folded: None,
             place: Default::default(),
             expanded: HashSet::new(),
             opened: Cell::new(false),
             pinned: RefCell::new(None),
             sheet: None,
             slash: None,
-            unlocked: Vec::new(),
             session: None,
             away: false,
             secret: None,
-            checked: false,
-            resumed: None,
+            last_action: state.last_action,
+            stored_action: Cell::new(0),
+            idle_wake: 0,
+            clock: None,
             stopped: None,
             typing: None,
             banner: None,
@@ -727,6 +732,7 @@ impl App for Phone {
 
     /// The full-screen picture is pinched and dragged: zoomed, a drag looks around; fitted, it swipes to the next one.
     fn on_gesture(&mut self, id: &str, event: GestureEvent, cx: &mut Cx) -> bool {
+        self.acted(cx);
         if id != "viewer" {
             return false;
         }
@@ -772,6 +778,8 @@ impl App for Phone {
     fn update(&mut self, action: Action, cx: &mut Cx) {
         // coming home, and nothing else, is when the rating may be asked
         let homeward = matches!(action, Action::Back | Action::Tab(Tab::Masters));
+        // before the action: one that comes after the time ran out finds everything locked
+        self.acted(cx);
         self.act(action, cx);
         if homeward {
             self.maybe_ask_review(cx);
@@ -783,8 +791,16 @@ impl App for Phone {
     fn tick(&mut self, now: u64, cx: &mut Cx) {
         if self.now == 0 {
             self.start(cx);
+            self.arm_idle();
         }
         self.now = now.max(1);
+        // a touch or a scroll the host saw and no action says
+        if TOUCHED.take() {
+            self.acted(cx);
+        }
+        if self.lapse(cx) {
+            self.settle_screen(cx);
+        }
         // what is said behind the lock waits to be read (Android's file picker and viewer count as leaving the app)
         let covered = self.away || matches!(self.guarded, Some((_, Guarded::Resume)));
         if !covered && self.toast.as_ref().is_some_and(|(_, until)| *until <= now) {
@@ -832,6 +848,7 @@ impl App for Phone {
     }
 
     fn back_drag(&mut self, event: BackDrag, cx: &mut Cx) -> bool {
+        self.acted(cx);
         // the swipe back from the edge closes the picture; the chat under it stays where it is
         if self.viewer.is_some() {
             if matches!(event, BackDrag::Commit { .. }) {
@@ -851,12 +868,14 @@ impl App for Phone {
     fn on_edit(&mut self, field: &str, edit: Edit, cx: &mut Cx) -> bool {
         let Some(key) = field.strip_prefix("composer:").and_then(Key::parse) else { return false };
         self.focus = 2;
+        self.acted(cx);
         let changed = edit.apply(self.drafts.entry(key).or_default());
         self.sync_slash(cx);
         changed
     }
 
     fn on_input(&mut self, field: &str, input: Input, cx: &mut Cx) -> bool {
+        self.acted(cx);
         // Return makes a new line: a message is sent with its button, or with Shift+Return on a hardware keyboard
         if input == Input::Submit && field.starts_with("composer:") {
             if !SHIFT_HELD.get() {
@@ -969,6 +988,7 @@ impl App for Phone {
             A::Commands => "commands".into(),
             A::Attach => "add".into(),
             A::Unlock(k) => format!("unlock:{}", k.id()),
+            A::IdleMinutes(n) => format!("idle:{n}"),
             A::Pick(n) => format!("pick:{n}"),
             A::CloseSheet => "close".into(),
             A::AddPhoto => "photo".into(),
@@ -1069,6 +1089,7 @@ impl App for Phone {
             "commands" => A::Commands,
             "add" => A::Attach,
             "unlock" => A::Unlock(Key::parse(arg)?),
+            "idle" => A::IdleMinutes(arg.parse().ok()?),
             "pick" => A::Pick(arg.parse().ok()?),
             "close" => A::CloseSheet,
             "photo" => A::AddPhoto,
@@ -1202,7 +1223,8 @@ impl Phone {
     fn save(&self) {
         let real = if self.sample.is_some() { &self.parked } else { &self.macs };
         let macs = real.iter().map(|m| m.saved.clone()).collect();
-        self.store.save(&store::State { macs, settings: self.settings.clone(), consent_asked: self.consent_asked, items_pick: self.items_pick.clone(), tickets: self.tickets.clone(), review: self.review });
+        self.store.save(&store::State { macs, settings: self.settings.clone(), consent_asked: self.consent_asked, items_pick: self.items_pick.clone(), tickets: self.tickets.clone(), review: self.review, last_action: self.last_action });
+        self.stored_action.set(self.last_action.map_or(0, |a| a.boot));
     }
 
     /// At the first frame: the keys from the Keychain, then the links.
@@ -1560,13 +1582,11 @@ impl Phone {
                 let done = self.nav.top().clone();
                 self.nav.pop(cx);
                 if self.open_chat().is_some() {
-                    self.folded = self.open_chat().cloned();
                     self.nav.pop(cx);
                 }
                 self.nav.push(done, cx);
             }
             if self.open_chat().is_some() && self.focus < 2 {
-                self.folded = self.open_chat().cloned();
                 self.nav.pop(cx);
             }
             if matches!(self.nav.top(), Screen::Master(..)) && self.focus < 1 {
@@ -1594,9 +1614,6 @@ impl Phone {
             A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Send | A::Attach | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
             _ => self.focus,
         };
-        if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::AskMaster(..) | A::Back) {
-            self.folded = None;
-        }
         if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::OpenMac(_) | A::Pair | A::Sample | A::LeaveSample) {
             self.sidebar = false;
         }
@@ -1632,7 +1649,7 @@ impl Phone {
                 }
             }
             Action::ViewPic(name) => {
-                let found = self.open_chat().filter(|_| self.pictures.get(&name).is_some_and(|s| s.0 > 0)).and_then(|key| {
+                let found = self.open_chat().filter(|_| !self.locked() && self.pictures.get(&name).is_some_and(|s| s.0 > 0)).and_then(|key| {
                     let items = &self.chats.get(key)?.items;
                     let (entry, of) = items.iter().find_map(|e| {
                         pictures::listed(e).into_iter().find(|p| p.name.as_ref() == Some(&name)).map(|p| ((e.o, e.i), p.of().to_string()))
@@ -1745,7 +1762,7 @@ impl Phone {
             Action::Stop(key) => {
                 // one Esc a turn: a second one on the idle prompt would open Claude Code's rewind menu. Sent without a question's
                 // id, so the Mac refuses it should a dialog have come up meanwhile: Stop never answers anything.
-                if self.composer_key().as_ref() != Some(&key) || !self.pane(&key).is_some_and(|(_, _, p)| p.busy()) || self.stopping(&key) || self.locked(&key) {
+                if self.composer_key().as_ref() != Some(&key) || !self.pane(&key).is_some_and(|(_, _, p)| p.busy()) || self.stopping(&key) || self.locked() {
                     return;
                 }
                 self.stopped = Some((key.clone(), self.now));
@@ -1781,10 +1798,11 @@ impl Phone {
                     self.show_chat(key.clone(), cx);
                     self.session = Some(key.clone());
                 }
-                if self.locked(&key) {
-                    self.ask_face(Guarded::Open(key), "Open the session", cx);
+                if self.locked() {
+                    self.ask_face(Guarded::Open, "Open the session", cx);
                 }
             }
+            Action::IdleMinutes(n) => self.set_idle(n, cx),
             Action::CloseSheet => self.sheet = None,
             Action::Usage(mac, master) => {
                 cx.dismiss_keyboard();
@@ -2022,8 +2040,8 @@ impl Phone {
         }
         // beside the list it is already there; a tap on it asks to open it
         if self.columns() && self.open_chat() == Some(&key) {
-            if self.locked(&key) {
-                self.ask_face(Guarded::Open(key), "Open the session", cx);
+            if self.locked() {
+                self.ask_face(Guarded::Open, "Open the session", cx);
             }
             return;
         }
@@ -2245,23 +2263,92 @@ impl Phone {
 
     // ---- the check --------------------------------------------------------------------------------------------------------------------
 
-    /// Face ID opens a session: until it has, nothing of it is read, answered or sent.
-    pub fn locked(&self, key: &Key) -> bool {
-        self.settings.face_id && !self.unlocked.contains(key)
+    /// Face ID opens the sessions: until it has, and again after too long with nothing done, nothing of one is read,
+    /// answered or sent. In the background they are locked, so that the app switcher shows none.
+    pub fn locked(&self) -> bool {
+        self.settings.face_id && (self.away || !self.trusted())
     }
 
-    fn on_stack(&self, key: &Key) -> bool {
-        self.nav.stack().iter().any(|s| match s {
-            Screen::Chat(k) => k == key,
-            Screen::Master(mac, w) => key.mac == *mac && key.master == *w && self.mac(mac).and_then(|m| m.master(w)).is_some_and(|w| w.master_pane == key.pane),
-            _ => false,
-        })
+    fn time(&self) -> idle::At {
+        self.clock.unwrap_or_else(idle::now)
     }
 
-    /// After every event: a session that was left is locked again, and one that was just opened asks.
+    /// A check was passed, and the person has been at the app since.
+    fn trusted(&self) -> bool {
+        idle::fresh(self.last_action, self.time(), self.settings.idle_minutes)
+    }
+
+    /// A check passed: the time of doing nothing counts from here.
+    fn trust(&mut self) {
+        self.last_action = Some(self.time());
+        self.save();
+        self.arm_idle();
+    }
+
+    /// The person did something. It keeps a passed check good, and never passes one.
+    fn acted(&mut self, cx: &mut Cx) {
+        self.lapse(cx);
+        if self.away || self.last_action.is_none() {
+            return;
+        }
+        let now = self.time();
+        self.last_action = Some(now);
+        if now.boot.saturating_sub(self.stored_action.get()) >= SAVE_ACTION_MS {
+            self.save();
+        }
+    }
+
+    /// The time ran out, or can no longer be believed: the check is forgotten and what only it shows is put away. True: just now.
+    fn lapse(&mut self, cx: &mut Cx) -> bool {
+        if self.last_action.is_none() || self.trusted() {
+            return false;
+        }
+        self.last_action = None;
+        self.save();
+        if self.settings.face_id {
+            self.viewer = None;
+            if matches!(self.sheet, Some(Sheet::Model(_) | Sheet::Account(_))) {
+                self.sheet = None;
+            }
+            cx.animate(50.0);
+        }
+        true
+    }
+
+    /// Rust draws only when something happens: a screen left alone is drawn again when its time is up.
+    fn arm_idle(&mut self) {
+        let Some(last) = self.last_action else { return };
+        let due = last.boot + i64::from(idle::minutes(self.settings.idle_minutes)) * 60_000 + 100;
+        if self.idle_wake != 0 && self.idle_wake <= due {
+            return;
+        }
+        self.idle_wake = due;
+        let wait = Duration::from_millis(due.saturating_sub(self.time().boot).max(100) as u64);
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            mailbox.post(PluginEvent::new("idle", "due", &json!({})));
+        });
+    }
+
+    /// Waiting longer takes the check, every time: a phone in another hand must not keep itself open. Shorter takes nothing.
+    fn set_idle(&mut self, minutes: u32, cx: &mut Cx) {
+        if !self.settings.face_id || !idle::MINUTES.contains(&minutes) {
+            return;
+        }
+        let now = idle::minutes(self.settings.idle_minutes);
+        if minutes < now {
+            self.settings.idle_minutes = minutes;
+            self.save();
+            self.arm_idle();
+        } else if minutes > now && self.guarded.is_none() {
+            let token = rustcanvas_plugin_biometric::authenticate(cx, "Wait longer before asking again", true);
+            self.guarded = Some((token, Guarded::Idle(minutes)));
+        }
+    }
+
+    /// After every event: a session that was just opened asks, if the check is not good any more.
     fn settle_screen(&mut self, cx: &mut Cx) {
-        let kept: Vec<Key> = self.unlocked.iter().filter(|k| self.on_stack(k) || self.folded.as_ref() == Some(*k)).cloned().collect();
-        self.unlocked = kept;
         self.fill_columns(cx);
         if let Some(k) = self.open_chat() {
             self.sel = Some(k.clone());
@@ -2269,19 +2356,14 @@ impl Phone {
         let shown = self.composer_key();
         if shown != self.session {
             self.session = shown.clone();
-            if let Some(key) = shown.filter(|k| self.locked(k) && !self.away) {
-                // the check at the return to the app covers the session it led to: never two prompts for one tap
-                if self.resumed.take().is_some_and(|t| self.now.saturating_sub(t) <= RESUME_MS) {
-                    self.unlocked.push(key);
-                } else {
-                    self.ask_face(Guarded::Open(key), "Open the session", cx);
-                }
+            if shown.is_some() && self.locked() && !self.away {
+                self.ask_face(Guarded::Open, "Open the session", cx);
             }
         }
         // "Send to master": the keyboard comes up once the session is open to type in
         if let Some(key) = self.typing.take() {
             if self.composer_key().as_ref() == Some(&key) {
-                if self.locked(&key) {
+                if self.locked() {
                     self.typing = Some(key);
                 } else {
                     cx.focus_field(&format!("composer:{}", key.id()));
@@ -2297,7 +2379,7 @@ impl Phone {
 
     /// What is being read goes to the Swift half: a notification about it shows no banner while the app is open.
     fn sync_front(&mut self, cx: &mut Cx) {
-        let pane = |k: Key| (!self.locked(&k)).then(|| format!("{}:{}:{}", k.mac, k.master, k.pane));
+        let pane = |k: Key| (!self.locked()).then(|| format!("{}:{}:{}", k.mac, k.master, k.pane));
         let front = json!({
             "question": ui::read_pane(self, self.screen_size.get().0).and_then(pane),
             "chat": self.open_chat().cloned().and_then(pane),
@@ -2315,9 +2397,9 @@ impl Phone {
         if self.away || self.sample.is_some() {
             return;
         }
-        let reading = self.composer_key().filter(|k| !self.locked(k));
+        let reading = self.composer_key().filter(|_| !self.locked());
         // a turn that ended is read in its chat only: the list beside it says no more than that it ended
-        let chat = self.open_chat().filter(|k| !self.locked(k)).cloned();
+        let chat = self.open_chat().filter(|_| !self.locked()).cloned();
         let rules: Vec<Value> = self
             .macs
             .iter()
@@ -2385,7 +2467,7 @@ impl Phone {
 
     /// Opens, closes or keeps the "/" list as the draft says.
     fn sync_slash(&mut self, cx: &mut Cx) {
-        let key = self.composer_key().filter(|k| !self.locked(k));
+        let key = self.composer_key().filter(|_| !self.locked());
         let typing = key.as_ref().is_some_and(|k| self.drafts.get(k).is_some_and(|d| slash_query(d).is_some()));
         if let Some(open) = self.slash.take() {
             if typing && Some(&open.key) == key.as_ref() {
@@ -2415,7 +2497,7 @@ impl Phone {
         if self.away || self.secret.as_ref().is_none_or(|s| s.shown) {
             return;
         }
-        if self.settings.face_id && !self.checked {
+        if self.settings.face_id && !self.trusted() {
             return self.ask_face(Guarded::Secret, "Unlock to type a secret for your Mac", cx);
         }
         let Some(s) = self.secret.as_mut() else { return };
@@ -2447,19 +2529,19 @@ impl Phone {
         }
     }
 
+    /// What was waiting for the check goes ahead.
     fn passed(&mut self, what: Guarded) {
-        self.checked = true;
         match what {
-            Guarded::Secret => {}
+            Guarded::Secret | Guarded::Open | Guarded::Resume => {}
+            Guarded::Idle(minutes) => {
+                self.settings.idle_minutes = minutes;
+                self.save();
+                self.arm_idle();
+            }
             Guarded::FaceIdOff => {
                 self.settings.face_id = false;
                 self.save();
             }
-            Guarded::Open(key) => self.unlocked.push(key),
-            Guarded::Resume => match self.composer_key() {
-                Some(key) => self.unlocked.push(key),
-                None => self.resumed = Some(self.now),
-            },
         }
     }
 
@@ -2471,8 +2553,8 @@ impl Phone {
     /// Answering and sending, from an open session only: one tap, one answer.
     fn deed(&mut self, what: Deed, cx: &mut Cx) {
         let (Deed::Answer { key, .. } | Deed::Keys { key, .. } | Deed::Send { key, .. }) = &what;
-        if self.locked(key) {
-            return self.ask_face(Guarded::Open(key.clone()), "Open the session", cx);
+        if self.locked() {
+            return self.ask_face(Guarded::Open, "Open the session", cx);
         }
         // a second tap while the first answer is on its way
         if let Deed::Answer { ask, .. } | Deed::Keys { ask: Some(ask), .. } = &what {
@@ -2564,8 +2646,8 @@ impl Phone {
     }
 
     fn open_models(&mut self, key: Key, cx: &mut Cx) {
-        if self.locked(&key) {
-            return self.ask_face(Guarded::Open(key), "Open the session", cx);
+        if self.locked() {
+            return self.ask_face(Guarded::Open, "Open the session", cx);
         }
         let ready = self.pane(&key).is_some_and(|(m, _, p)| m.can_control() && m.net == Net::Online && p.alive() && p.model.is_some());
         if !ready || self.switching.is_some() {
@@ -2597,8 +2679,8 @@ impl Phone {
     }
 
     fn open_accounts(&mut self, key: Key, cx: &mut Cx) {
-        if self.locked(&key) {
-            return self.ask_face(Guarded::Open(key), "Open the session", cx);
+        if self.locked() {
+            return self.ask_face(Guarded::Open, "Open the session", cx);
         }
         let Some((_, master, _)) = self.pane(&key).filter(|(m, ..)| m.can_control() && m.net == Net::Online) else { return };
         let Some(account) = &master.account else { return };
@@ -2657,7 +2739,8 @@ impl Phone {
                     self.guarded = Some((token, Guarded::FaceIdOff));
                 }
             }
-            Switch::FaceId => self.settings.face_id = true,
+            // nothing was checked while it was off
+            Switch::FaceId => (self.settings.face_id, self.last_action) = (true, None),
             Switch::NotifyWorkers => self.settings.notify_workers = !self.settings.notify_workers,
             Switch::NotifyMaster => self.settings.notify_master = !self.settings.notify_master,
             Switch::Notify => {
@@ -2753,6 +2836,11 @@ impl Phone {
         if let Some(e) = remote::parse(&ev) {
             return self.remote_event(e, cx);
         }
+        if ev.ns == "idle" {
+            self.idle_wake = 0;
+            self.lapse(cx);
+            return self.arm_idle();
+        }
         if ev.ns == "sample" {
             let v = ev.value();
             // the banner leaves by itself: it lies over the Back button
@@ -2786,7 +2874,7 @@ impl Phone {
                     // the home screen is next: what is known right now is as of now
                     self.widget_leaving(cx);
                     self.widget_tap = None;
-                    // every session is locked again; a prompt the system took down with the app is asked afresh
+                    // the sessions are locked while away; a prompt the system took down with the app is asked afresh
                     self.away = true;
                     // what arrived while away is looked at again
                     self.tidied.clear();
@@ -2794,13 +2882,10 @@ impl Phone {
                     self.unlock_calls.clear();
                     self.viewer = None;
                     // the sheet goes with the app; the Mac tells of the request again when it is back
-                    self.checked = false;
                     if self.secret.take().is_some_and(|s| s.shown) {
                         secret::close(cx);
                     }
-                    self.unlocked.clear();
-                    self.resumed = None;
-                    self.guarded.take_if(|(_, g)| !matches!(g, Guarded::FaceIdOff));
+                    self.guarded.take_if(|(_, g)| !matches!(g, Guarded::FaceIdOff | Guarded::Idle(_)));
                     if self.pairing.is_none() && self.scan.is_none() && self.guarded.is_none() {
                         self.disconnect_all();
                     }
@@ -2808,8 +2893,16 @@ impl Phone {
                 }
                 "Foreground" => {
                     // sent at every return to the front, Face ID's own prompt included: only one from the background counts
-                    // the widget's "Unlock Mac" asks for Face ID itself, to read the password: sessions stay locked without this check
-                    if std::mem::take(&mut self.away) && self.settings.face_id && !self.macs.is_empty() && self.widget_tap.is_none() {
+                    // the widget's "Unlock Mac" asks for Face ID itself, to read the password: no second prompt, and it opens no session
+                    let back = std::mem::take(&mut self.away);
+                    self.lapse(cx);
+                    self.arm_idle();
+                    // what was said while away gets its full time now, with or without a prompt to cover it
+                    if let Some((_, until)) = self.toast.as_mut().filter(|_| back) {
+                        *until = cx.now + 3500;
+                        cx.animate(3600.0);
+                    }
+                    if back && self.settings.face_id && !self.trusted() && !self.macs.is_empty() && self.widget_tap.is_none() {
                         self.session = self.composer_key();
                         self.ask_face(Guarded::Resume, "Unlock Master Agent", cx);
                     }
@@ -2906,6 +2999,7 @@ impl Phone {
             match b {
                 BiometricEvent::Passed { token } => {
                     if let Some((_, what)) = self.guarded.take_if(|(t, _)| *t == token) {
+                        self.trust();
                         self.passed(what);
                         self.show_secret(cx);
                         // a word the prompt covered is shown its full time from here
@@ -2918,11 +3012,11 @@ impl Phone {
                 BiometricEvent::Refused { token, why } => {
                     let Some((_, what)) = self.guarded.take_if(|(t, _)| *t == token) else { return };
                     // a phone with no passcode has nothing to check with: let the person drop the check rather than lock them out
-                    if matches!(what, Guarded::FaceIdOff) && why == FaceRefusal::Unavailable {
+                    if matches!(what, Guarded::FaceIdOff | Guarded::Idle(_)) && why == FaceRefusal::Unavailable {
                         return self.passed(what);
                     }
                     if why != FaceRefusal::Cancelled {
-                        let text = if why == FaceRefusal::Unavailable { if self.android { "Set a screen lock on this phone, or switch the check off in Settings." } else { "Set a passcode or Face ID on this phone, or switch the check off in Settings." } } else { "Not recognised. The session stays locked." };
+                        let text = if why == FaceRefusal::Unavailable { if self.android { "Set a screen lock on this phone, or switch the check off in Settings." } else { "Set a passcode or Face ID on this phone, or switch the check off in Settings." } } else if matches!(what, Guarded::Idle(_)) { "Not recognised. Nothing was changed." } else { "Not recognised. The session stays locked." };
                         self.say(&crate::native::worded(text), cx);
                     }
                 }
@@ -3224,6 +3318,8 @@ impl Phone {
         let w = &v["msg"];
         let id = w["mac"]["id"].as_str().unwrap_or("").to_string();
         let (Some(key), false) = (v["key"].as_str().and_then(|k| B64.decode(k).ok()), id.is_empty()) else { return };
+        // a new pairing: what was checked before it does not count
+        self.last_action = None;
         // pairing again replaces the old entry of that Mac
         self.macs.retain(|m| m.saved.id != id);
         let mut mac = Mac { saved: SavedMac { id: id.clone(), addrs: pairing.addrs, device: w["device"].as_str().unwrap_or("").to_string(), ..SavedMac::default() }, net: Net::Online, ..Mac::default() };
@@ -3845,6 +3941,13 @@ rustcanvas::host!(Phone);
 
 thread_local! {
     static SHIFT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The host says so at each touch, key or scroll: what keeps a passed check good, also where no action follows (a scroll).
+#[uniffi::export]
+pub fn user_active() {
+    TOUCHED.set(true);
 }
 
 /// The host says so around the one Return of a hardware keyboard it forwards with Shift held (`UiApp::key`, which has no

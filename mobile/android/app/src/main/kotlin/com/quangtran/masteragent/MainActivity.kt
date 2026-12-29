@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -86,6 +88,7 @@ import uniffi.ma_mobile.DrawCmd
 import uniffi.ma_mobile.Insets
 import uniffi.ma_mobile.PointerPhase
 import uniffi.ma_mobile.TextAlign
+import uniffi.ma_mobile.userActive
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,6 +99,23 @@ class MainActivity : ComponentActivity() {
         // phones are portrait, as on the iPhone; a tablet turns
         if (resources.configuration.smallestScreenWidthDp < 600) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         setContent { RustView(filesDir.absolutePath) }
+    }
+
+    // Every touch, key and wheel step says that the person is at the app (`idle` in Rust). Not `onUserInteraction`: Android also
+    // calls that on the way out of the app.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) userActive()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        userActive()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_SCROLL) userActive()
+        return super.dispatchGenericMotionEvent(ev)
     }
 }
 

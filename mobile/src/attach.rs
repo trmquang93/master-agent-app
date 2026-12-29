@@ -286,7 +286,7 @@ impl Phone {
             return self.say("No room on this phone for that file.", cx);
         }
         // over whatever the person went on to, a viewer must not appear
-        if self.open_chat() == Some(&d.key) && !self.away && !self.locked(&d.key) {
+        if self.open_chat() == Some(&d.key) && !self.away && !self.locked() {
             photos::open(cx, &path.to_string_lossy(), &d.name, &d.kind);
         } else {
             self.say(&format!("{} is here: tap it to open.", d.name), cx);

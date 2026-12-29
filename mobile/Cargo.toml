@@ -36,6 +36,8 @@ rustcanvas-plugin-secure = { path = "vendor/rustcanvas/plugins/secure" }
 rustcanvas-plugin-biometric = { path = "vendor/rustcanvas/plugins/biometric" }
 rustcanvas-plugin-push = { path = "vendor/rustcanvas/plugins/push" }
 base64 = "0.22"
+# the clock that counts the time asleep too (src/idle.rs)
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

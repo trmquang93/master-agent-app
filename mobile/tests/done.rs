@@ -90,6 +90,7 @@ fn coming_back_hides_the_summary_until_face_id() {
     assert!(drawn(&mut app).contains("Exported 24 icons"));
     app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
     app.cmd("plugin lifecycle Background");
+    app.wait(301);
     app.cmd("plugin lifecycle Foreground");
     let seen = drawn(&mut app);
     assert!(!seen.contains("Exported 24 icons") && seen.contains("Locked"), "{seen}");
@@ -101,6 +102,7 @@ fn unlock_on_the_hidden_summary_shows_the_summary() {
     open(&mut app);
     app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
     app.cmd("plugin lifecycle Background");
+    app.wait(301);
     app.cmd("plugin lifecycle Foreground");
     app.cmd("plugin biometric set {}");
     app.tap("unlock:sample-mbp/shop/1");

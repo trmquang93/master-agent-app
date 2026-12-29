@@ -340,14 +340,27 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32, head: Head, select
 
         p.lane("Security", "", x, y, w, false);
         y += 23.0;
-        p.boxed(x, y, w, 58.0, 14.0, c.surface, c.line);
+        p.boxed(x, y, w, if s.face_id { 116.0 } else { 58.0 }, 14.0, c.surface, c.line);
         p.ic(if app.android { "lock" } else { "face" }, x + 14.0, y + 17.0, 24.0, c.fg);
         let check = if app.android { "Screen lock to open a session" } else { "Face ID to open a session" };
         p.t(check, x + 50.0, y + 10.0, w - 126.0, 15.0, false, c.fg, L);
-        p.t("And on return to the app", x + 50.0, y + 32.0, w - 126.0, 13.0, false, c.dim, L);
+        let minutes = crate::idle::minutes(s.idle_minutes);
+        p.t(&format!("After {minutes} minutes of no activity"), x + 50.0, y + 32.0, w - 126.0, 13.0, false, c.dim, L);
         p.switch(x + w - 64.0, y + 14.0, s.face_id);
         p.hit(x, y, w, 58.0, &format!("{check}: {}", if s.face_id { "on" } else { "off" }), Action::Toggle(Switch::FaceId));
-        y += 76.0;
+        y += 58.0;
+        if s.face_id {
+            p.fill(x + 14.0, y, w - 28.0, 1.0, 0.0, c.line);
+            p.t("Ask again after", x + 14.0, y + 20.0, w - 210.0, 15.0, false, c.fg, L);
+            for (i, n) in crate::idle::MINUTES.into_iter().enumerate() {
+                let (sx, on) = (x + w - 14.0 - 180.0 + 62.0 * i as f32, n == minutes);
+                p.boxed(sx, y + 13.0, 56.0, 32.0, 16.0, if on { c.primary } else { c.raised }, if on { c.primary } else { c.line2 });
+                p.t(&format!("{n} min"), sx, y + 20.0, 56.0, 13.0, true, if on { c.on_primary } else { c.fg }, C);
+                p.hit(sx - 3.0, y + 7.0, 62.0, 44.0, &format!("Ask again after {n} minutes{}", if on { ", chosen" } else { "" }), Action::IdleMinutes(n));
+            }
+            y += 58.0;
+        }
+        y += 18.0;
 
         p.lane("App", "", x, y, w, false);
         y += 23.0;

@@ -42,7 +42,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
     // beside the workers, the ring is in their bar already
     let ring = if tablet { 0.0 } else { super::usage::RING_W + 8.0 };
     let top = nav(p, r, name, &format!("{state} · {} · {}", master.name, mac.saved.name), col, !tablet, ring);
-    if app.locked(key) {
+    if app.locked() {
         return locked(p, r, key, app.android);
     }
     if !tablet {

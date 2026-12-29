@@ -117,7 +117,9 @@ fn what_is_said_behind_the_lock_waits_to_be_read() {
     for _ in 0..5 {
         app.settle(); // each one moves the clock on, well past the word's own time
     }
-    app.cmd("plugin lifecycle Foreground");
+    // one frame after the return, not a settle: the word's time starts again there
+    app.rt.run_command("plugin lifecycle Foreground");
+    app.rt.frame();
     assert!(app.rt.app.toast.as_ref().is_some_and(|(t, _)| t == "clip.mp4 is over 0 MB."), "{:?}", app.rt.app.toast);
 }
 

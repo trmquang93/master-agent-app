@@ -49,6 +49,25 @@ impl App {
         assert!(!out.contains("\"ok\":false"), "cannot do {id}: {out}");
     }
 
+    /// Lets `secs` pass with nothing done, on both of the phone's clocks.
+    pub fn wait(&mut self, secs: i64) {
+        self.clocks(secs, secs);
+    }
+
+    /// Moves the two clocks on their own.
+    pub fn clocks(&mut self, wall: i64, boot: i64) {
+        let now = self.rt.app.clock.unwrap_or_else(ma_mobile::idle::now);
+        self.rt.app.clock = Some(ma_mobile::idle::At { wall: now.wall + wall * 1000, boot: now.boot + boot * 1000 });
+        self.settle();
+    }
+
+    /// The app is killed and started again on what it stored.
+    pub fn restart(&mut self) {
+        self.rt = Runtime::<Phone>::new(self.dir.to_str().unwrap());
+        self.rt.resize(393.0, 852.0, Insets { top: 59.0, left: 0.0, bottom: 34.0, right: 0.0 });
+        self.settle();
+    }
+
     pub fn see(&mut self) -> String {
         self.cmd("ls")
     }

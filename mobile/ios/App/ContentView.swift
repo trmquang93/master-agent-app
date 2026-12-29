@@ -604,17 +604,37 @@ final class GestureView: UIView {
         return g
     }()
 
+    /// Every touch in the window, the text views' and sheets' too, which the canvas's touch layer does not see.
+    private let touches = TouchWatcher()
+
     override func willMove(toWindow window: UIWindow?) {
         wheel.view?.removeGestureRecognizer(wheel)
         window?.addGestureRecognizer(wheel)
+        touches.view?.removeGestureRecognizer(touches)
+        window?.addGestureRecognizer(touches)
     }
 
     /// The pan's translation is where the content went; Rust wants where to scroll to, so it is negated.
     @objc private func scrolled(_ g: UIPanGestureRecognizer) {
         guard g.state == .began || g.state == .changed else { return }
+        userActive()
         let t = g.translation(in: nil)
         g.setTranslation(.zero, in: nil)
         onWheel(g.location(in: nil), -t.x, -t.y)
+    }
+}
+
+/// Says that the person is at the app (`idle` in Rust) and takes no touch from anyone.
+final class TouchWatcher: UIGestureRecognizer {
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        userActive()
+        state = .failed
     }
 }
 

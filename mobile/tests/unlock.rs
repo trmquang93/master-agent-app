@@ -107,6 +107,35 @@ fn without_face_id_no_password_leaves_the_phone() {
 }
 
 #[test]
+fn the_time_without_a_check_does_not_cover_the_mac_s_password() {
+    let Some(hub) = Hub::start("window") else { return };
+    let (mut app, id) = locked_mac("unlock-window", &hub);
+    // a check just passed opens the sessions for the minutes chosen
+    let w = app.rt.app.macs[0].saved.masters[0].clone();
+    app.act(Action::OpenChat(ma_mobile::Key::new(&id, &w.id, w.master_pane)));
+    assert!(!app.rt.app.locked());
+    app.act(Action::Tab(ma_mobile::Tab::Masters));
+    type_in_prompt(&mut app, json!({ "fail": "cancelled" }));
+    app.tap(&format!("unlock-mac:{id}"));
+    assert!(!app.rt.app.macs[0].unlocking && app.rt.app.macs[0].locked, "the password left without Face ID");
+}
+
+#[test]
+fn a_new_pairing_asks_again() {
+    let Some(hub) = Hub::start("repair") else { return };
+    let (mut app, id) = locked_mac("unlock-repair", &hub);
+    let w = app.rt.app.macs[0].saved.masters[0].clone();
+    app.act(Action::OpenChat(ma_mobile::Key::new(&id, &w.id, w.master_pane)));
+    assert!(!app.rt.app.locked());
+    app.act(Action::Tab(ma_mobile::Tab::Settings));
+    app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
+    app.cmd(&format!("plugin qr set {}", json!({ "text": hub.url })));
+    app.tap("pair");
+    app.until("paired again", |a| a.rt.app.macs.first().is_some_and(|m| m.net == Net::Online) && a.see().contains("open-paired:"));
+    assert!(app.rt.app.locked());
+}
+
+#[test]
 fn a_wrong_password_is_told_and_can_be_forgotten() {
     let Some(hub) = Hub::start("wrong") else { return };
     let (mut app, id) = locked_mac("unlock-wrong", &hub);

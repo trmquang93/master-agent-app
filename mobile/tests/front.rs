@@ -49,7 +49,7 @@ fn a_session_face_id_has_not_opened_reads_nothing() {
     app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
     app.tap("sample");
     app.chat(&shop(2));
-    assert!(app.rt.app.locked(&shop(2)));
+    assert!(app.rt.app.locked());
     assert_eq!(front(&mut app), (Value::Null, Value::Null));
 }
 

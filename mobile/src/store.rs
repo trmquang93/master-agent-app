@@ -48,6 +48,8 @@ pub enum Look {
 #[serde(default)]
 pub struct Settings {
     pub face_id: bool,
+    /// how long nothing is done before the check is asked again (`idle::MINUTES`)
+    pub idle_minutes: u32,
     pub notify: bool,
     /// off: the notification of this kind arrives without sound or banner
     pub notify_workers: bool,
@@ -57,7 +59,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { face_id: true, notify: false, notify_workers: true, notify_master: true, look: Look::System }
+        Settings { face_id: true, idle_minutes: crate::idle::MINUTES[0], notify: false, notify_workers: true, notify_master: true, look: Look::System }
     }
 }
 
@@ -92,6 +94,8 @@ pub struct State {
     pub tickets: BTreeMap<String, Ticket>,
     /// when the store's rating prompt is due
     pub review: crate::review::Record,
+    /// the last thing done in the app since the check was passed; none: it is asked
+    pub last_action: Option<crate::idle::At>,
 }
 
 pub struct Store {

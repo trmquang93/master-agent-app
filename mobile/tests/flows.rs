@@ -55,7 +55,7 @@ fn an_open_session_asks_once() {
 }
 
 #[test]
-fn a_session_left_is_locked_again_and_the_one_under_it_is_not() {
+fn a_session_left_and_opened_again_asks_only_after_the_time() {
     let mut app = sample("left");
     app.act(Action::OpenMaster("sample-mbp".into(), "shop".into()));
     app.chat(&shop(2));
@@ -63,11 +63,15 @@ fn a_session_left_is_locked_again_and_the_one_under_it_is_not() {
     app.act(Action::Back);
     assert!(!app.see().contains("unlock:"), "the master was open all along: {}", app.see());
     app.chat(&shop(2));
-    assert!(app.see().contains("unlock:"), "a session opened again asks again: {}", app.see());
+    assert!(!app.see().contains("unlock:"), "no second check within the time: {}", app.see());
+    app.act(Action::Back);
+    app.wait(301);
+    app.chat(&shop(2));
+    assert!(app.see().contains("unlock:"), "{}", app.see());
 }
 
 #[test]
-fn coming_back_from_the_background_asks_again() {
+fn coming_back_from_the_background_after_the_time_asks_again() {
     let mut app = sample("background");
     app.chat(&shop(2));
     // the prompt itself makes the app inactive and active again: that is no return from the background
@@ -75,22 +79,23 @@ fn coming_back_from_the_background_asks_again() {
     app.cmd("plugin lifecycle Foreground");
     assert!(!app.see().contains("unlock:"), "{}", app.see());
     app.cmd("plugin lifecycle Background");
+    app.wait(301);
     app.cmd("plugin lifecycle Foreground");
     assert!(app.see().contains("unlock:") && !app.see().contains("answer:"), "{}", app.see());
 }
 
 #[test]
-fn a_return_that_opens_a_session_asks_one_time() {
+fn the_check_at_the_return_covers_the_sessions_opened_next() {
+    // a paired Mac is what makes the return ask; the demo's stand-in is enough for it
     let mut app = sample("tap");
     app.cmd("plugin lifecycle Background");
+    app.wait(301);
     app.cmd("plugin lifecycle Foreground");
-    // the check of the return passed: the session opened by the same tap needs no second one (no settle: it moves the clock on)
-    app.rt.run_command("plugin biometric set {\"fail\":\"cancelled\"}");
+    app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
     app.chat(&shop(2));
     assert!(!app.see().contains("unlock:"), "{}", app.see());
-    // and it covers that one only
     app.chat(&shop(4));
-    assert!(app.see().contains("unlock:"), "{}", app.see());
+    assert!(!app.see().contains("unlock:"), "{}", app.see());
 }
 
 #[test]
