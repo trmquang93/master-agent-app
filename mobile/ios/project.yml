@@ -170,7 +170,24 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         # the app's module pulls in the Rust headers
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/../build/headers
+  # Shift+Return from a hardware keyboard, in the demo
+  MasterAgentUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: MasterAgent
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.quangtran.masteragent.uitests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
+  MasterAgentUITests:
+    build:
+      targets:
+        MasterAgent: all
+    test:
+      targets: [MasterAgentUITests]
   MasterAgent:
     build:
       targets:

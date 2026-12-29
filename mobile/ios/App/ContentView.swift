@@ -89,7 +89,14 @@ struct ContentView: View {
                 // Native widgets (a web view, a map): their real views sit above the canvas, empty space stays the canvas's.
                 .overlay { NativeOverlay(layer: plugins.native) }
                 // The text fields are real text views: suggestions, cursor drag, selection and the edit menu are the system's.
-                .overlay { FieldOverlay(layer: fields) }
+                .overlay {
+                    FieldOverlay(layer: fields) {
+                        // `key` has no modifiers: Shift is said around it
+                        setShiftHeld(held: true)
+                        input.onReturn()
+                        setShiftHeld(held: false)
+                    }
+                }
                 .overlay { TextOverlay(layer: reader) }
                 // VoiceOver: Rust's accessibility nodes as invisible native elements over the canvas.
                 .overlay(alignment: .topLeading) {
@@ -642,8 +649,9 @@ struct TextOverlay: UIViewRepresentable {
 
 struct FieldOverlay: UIViewRepresentable {
     let layer: RustCanvasFieldLayer
-    func makeUIView(context: Context) -> RustCanvasFieldLayer { layer }
-    func updateUIView(_ view: RustCanvasFieldLayer, context: Context) {}
+    let shiftReturn: () -> Void
+    func makeUIView(context: Context) -> SendKeyView { SendKeyView(fields: layer) }
+    func updateUIView(_ view: SendKeyView, context: Context) { view.send = shiftReturn }
 }
 
 private extension HostReturnKey {

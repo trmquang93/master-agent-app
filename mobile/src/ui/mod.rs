@@ -5,6 +5,7 @@ mod account;
 mod anywhere;
 mod cards;
 mod chat;
+pub(crate) use chat::blocked;
 mod ended;
 mod sideways;
 mod events;
