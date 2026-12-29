@@ -847,9 +847,13 @@ impl App for Phone {
     }
 
     fn on_input(&mut self, field: &str, input: Input, cx: &mut Cx) -> bool {
-        // Return on the software keyboard makes a new line: a message is sent with its button
+        // Return makes a new line: a message is sent with its button, or with Shift+Return on a hardware keyboard
         if input == Input::Submit && field.starts_with("composer:") {
-            cx.insert_newline();
+            if !SHIFT_HELD.get() {
+                cx.insert_newline();
+            } else if self.send_shown() {
+                self.update(Action::Send, cx);
+            }
             return true;
         }
         false
@@ -2030,6 +2034,11 @@ impl Phone {
         }
         self.nav.push(Screen::Chat(key.clone()), cx);
         self.fetch_chat(key, cx);
+    }
+
+    /// Send is there to tap: not under a sheet or a picture, and the pane takes messages.
+    fn send_shown(&self) -> bool {
+        self.sheet.is_none() && self.viewer.is_none() && self.composer_key().is_some_and(|k| ui::blocked(self, &k).is_none())
     }
 
     /// `discard`: see [`Action::DiscardAndSend`].
@@ -3803,3 +3812,14 @@ pub fn refusal(code: &str, msg: &Value) -> String {
 }
 
 rustcanvas::host!(Phone);
+
+thread_local! {
+    static SHIFT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The host says so around the one Return of a hardware keyboard it forwards with Shift held (`UiApp::key`, which has no
+/// modifiers): that one does what a tap on Send does.
+#[uniffi::export]
+pub fn set_shift_held(held: bool) {
+    SHIFT_HELD.set(held);
+}

@@ -1215,7 +1215,7 @@ pub fn tool_row(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32) {
 }
 
 /// Why nothing can be sent to this pane, if nothing can.
-fn blocked(app: &Phone, key: &Key) -> Option<&'static str> {
+pub(crate) fn blocked(app: &Phone, key: &Key) -> Option<&'static str> {
     let Some((mac, _, pane)) = app.pane(key) else { return Some("This pane is closed") };
     if mac.net != Net::Online {
         Some("Sending is off until the Mac is back")

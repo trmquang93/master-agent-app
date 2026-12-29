@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Phone app (iPhone, iPad): with a hardware keyboard, Shift+Return in the message box sends, as **Send** does; Return still makes a new line. Needs an app update only.
+
 ## [0.15.1] - 2026-12-28
 
 ### Added
