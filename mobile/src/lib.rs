@@ -37,7 +37,7 @@ use rustcanvas_plugin_secure::{Scope, SecureEvent};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use store::{Look, RemoteAt, SavedMac, Store, Ticket};
 use unlock::UnlockEvent;
 use wire::B64;
@@ -66,6 +66,8 @@ pub const PLAY_REVIEW_URL: &str = "https://play.google.com/store/apps/details?id
 const WIDGET_TAP_MS: u64 = 20_000;
 /// A Mac unheard for this long has forgotten the phone.
 const FORGOTTEN_MS: u64 = 7 * 24 * 3600 * 1000;
+/// How soon the second tap of a double tap follows the first.
+const DOUBLE_TAP: Duration = Duration::from_millis(600);
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -179,6 +181,8 @@ pub enum Action {
     /// After the warning that the Mac cannot keep what is typed there: send all the same, and the Mac deletes it. The token names the
     /// state of the Mac's box that was warned about.
     DiscardAndSend(Key, String),
+    /// A tap on the suggested prompt, the one of that turn: the second of a double tap sends it.
+    Suggestion(Key, u64),
     /// The "/" key: the list of commands over the message box.
     Commands,
     /// The "+" button: what can be added to a message.
@@ -501,6 +505,10 @@ pub struct Phone {
     items_shown: bool,
     pub chats: HashMap<Key, Chat>,
     pub drafts: HashMap<Key, String>,
+    /// per chat, the suggestion that something was already sent over: it is not offered again
+    answered_suggestion: HashMap<Key, model::Suggestion>,
+    /// the first tap of a double tap on a suggestion
+    suggestion_tap: Option<(Key, model::Suggestion, Instant)>,
     /// what was sent and the transcript does not show yet
     pub outbox: Vec<outbox::Outgoing>,
     /// the pane whose model is being changed
@@ -643,6 +651,8 @@ impl App for Phone {
             items_shown: false,
             chats: HashMap::new(),
             drafts: HashMap::new(),
+            answered_suggestion: HashMap::new(),
+            suggestion_tap: None,
             outbox: Vec::new(),
             switching: None,
             usage: HashMap::new(),
@@ -1012,6 +1022,7 @@ impl App for Phone {
             A::Needs => "needs".into(),
             A::Usage(m, w) => format!("usage:{m}/{w}"),
             A::RefreshUsage => "refresh-usage".into(),
+            A::Suggestion(k, turn) => format!("suggest:{turn}@{}/{}/{}", k.mac, k.master, k.pane),
             A::Noop => "noop".into(),
         }
     }
@@ -1093,6 +1104,10 @@ impl App for Phone {
             "discard-send" => {
                 let (token, key) = arg.split_once('@')?;
                 A::DiscardAndSend(Key::parse(key)?, token.into())
+            }
+            "suggest" => {
+                let (turn, key) = arg.split_once('@')?;
+                A::Suggestion(Key::parse(key)?, turn.parse().ok()?)
             }
             "toggle" => A::Toggle(match arg {
                 "faceid" => Switch::FaceId,
@@ -1718,6 +1733,7 @@ impl Phone {
                 self.deed(Deed::Keys { key, ask, keys: vec![k] }, cx);
             }
             Action::Send => self.send(None, cx),
+            Action::Suggestion(key, turn) => self.suggestion_tapped(key, turn, cx),
             Action::DiscardAndSend(key, token) => {
                 if self.composer_key().as_ref() == Some(&key) {
                     self.send(Some(token), cx);
@@ -2053,6 +2069,17 @@ impl Phone {
         }
         let queue = self.pane(&key).is_some_and(|(_, _, p)| p.busy());
         self.deed(Deed::Send { key, text, images: self.photos.clone(), files: self.attached.clone(), queue, discard }, cx);
+    }
+
+    /// A double tap sends the suggestion that both taps were on; a single tap sends nothing.
+    fn suggestion_tapped(&mut self, key: Key, turn: u64, cx: &mut Cx) {
+        let Some(s) = self.offered(&key).filter(|s| s.turn == turn).cloned() else { return };
+        match self.suggestion_tap.take() {
+            Some((k, first, at)) if k == key && first == s && at.elapsed() < DOUBLE_TAP => {
+                self.deed(Deed::Send { key, text: s.text, images: Vec::new(), files: Vec::new(), queue: false, discard: None }, cx);
+            }
+            _ => self.suggestion_tap = Some((key, s, Instant::now())),
+        }
     }
 
     // ---- unlocking a Mac ------------------------------------------------------------------------------------------------------------
@@ -2476,6 +2503,9 @@ impl Phone {
                 self.request(&id, req, Pending::Keys, cx);
             }
             Deed::Send { key, text, images, files, queue, discard } => {
+                if let Some(s) = self.pane(&key).and_then(|(_, _, p)| p.suggestion.clone()) {
+                    self.answered_suggestion.insert(key.clone(), s);
+                }
                 let id = key.mac.clone();
                 let after = self.chats.get(&key).and_then(|c| c.items.last()).map(|e| (e.o, e.i));
                 let rid = self.next_rid;

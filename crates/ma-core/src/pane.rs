@@ -766,6 +766,12 @@ impl Pane {
         out
     }
 
+    /// The prompt claude suggests in its input box (see [`detect::suggestion_shown`]), from a finished frame only.
+    pub fn suggestion(&self) -> Option<String> {
+        let st = self.st.lock().unwrap();
+        (st.proc == Proc::Alive && st.s1.agent.is_claude() && !st.screen.drawing()).then(|| detect::suggestion_shown(&*st.screen)).flatten()
+    }
+
     /// Which agent runs here.
     pub fn agent(&self) -> ma_proto::AgentKind {
         self.st.lock().unwrap().s1.agent

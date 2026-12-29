@@ -49,6 +49,17 @@ pub struct Pane {
     pub said: Option<String>,
     /// What the session runs on, as claude's status line says it; None from an older Mac, or before claude has said.
     pub model: Option<ModelUse>,
+    /// The prompt claude suggests next, while its box shows one; None from an older Mac. Never stored: chat text is not.
+    #[serde(skip_serializing)]
+    pub suggestion: Option<Suggestion>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suggestion {
+    pub text: String,
+    /// the prompts submitted before it: the same words suggested after a later turn are a new suggestion
+    pub turn: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

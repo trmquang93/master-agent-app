@@ -214,11 +214,20 @@ fn pane_of(p: &ma_core::pane::Pane, master: u32) -> Value {
         "line": text(&line), "title": text(&title),
         "draft": s["draft"], "held": s["held"], "chat": chat, "ask": ask, "model": model,
     });
+    if let Some(t) = p.suggestion().filter(|t| offered(&s, !ask.is_null()) && text(t) == *t) {
+        out["suggestion"] = json!({"text": t, "turn": s["signals"]["submits"]});
+    }
     if codex {
         out["agent"] = s["agent"].clone();
         out["mode"] = s["mode"].clone();
     }
     out
+}
+
+/// Whether the ghost text in claude's box is to be offered: a turn has ended (before that it is an example to start with) and the
+/// pane now only waits to be told what is next.
+fn offered(s: &Value, asking: bool) -> bool {
+    !asking && s["proc"] == "alive" && s["ui"] == "idle" && s["held"] != true && s["signals"]["s1_busy"] != true && s["signals"]["stops"].as_u64() > Some(0)
 }
 
 /// Everything a device shows of this window.
@@ -287,6 +296,48 @@ mod tests {
 
     fn line(m: &ma_core::Manager) -> String {
         super::state(m)["panes"][0]["line"].as_str().unwrap().to_string()
+    }
+
+    /// claude's ghost text as recorded (fixtures/suggestion), in a pane whose hooks said what `hooks` says.
+    fn ghost(recorded: &[u8], hooks: &[&str]) -> Value {
+        let m = ma_core::Manager::new(ma_core::config::Config::default());
+        let p = m
+            .spawn(ma_proto::SpawnReq { name: "w".into(), argv: vec!["cat".into()], cwd: "/tmp".into(), env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(), rows: Some(30), cols: Some(90), on_exit: None, ..Default::default() })
+            .unwrap();
+        for h in hooks {
+            p.on_hook(h, &Value::Null);
+        }
+        p.feed(recorded);
+        // idle only once the output has been quiet for a moment
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while p.state()["ui"] != "idle" && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let out = super::state(&m)["panes"][0].clone();
+        let _ = m.kill(p.id, true, true);
+        out
+    }
+
+    #[test]
+    fn a_suggestion_is_told_once_a_turn_has_ended_and_only_whole() {
+        const SHOWN: &[u8] = include_bytes!("../../../../fixtures/suggestion/suggestion.raw");
+        const TURN: [&str; 2] = ["UserPromptSubmit", "Stop"];
+        let pane = ghost(SHOWN, &TURN);
+        assert_eq!(pane["suggestion"], json!({"text": "run the tests", "turn": 1}), "{pane}");
+        assert_eq!(pane["draft"], false, "{pane}");
+        // no turn has ended here; claude is at work again
+        for hooks in [&[][..], &["UserPromptSubmit", "Stop", "UserPromptSubmit"]] {
+            let pane = ghost(SHOWN, hooks);
+            assert!(pane.get("suggestion").is_none(), "{hooks:?}: {pane}");
+        }
+        for none in [&include_bytes!("../../../../fixtures/suggestion/placeholder.raw")[..], include_bytes!("../../../../fixtures/suggestion/accepted.raw")] {
+            let pane = ghost(none, &TURN);
+            assert!(pane.get("suggestion").is_none(), "{pane}");
+        }
+        // one that the redaction would change is not sent at all: a tap could only send something else
+        let secret = format!("\x1b[2J\x1b[H{0}\r\n❯ \x1b[2muse ghp_{1}\x1b[22m\r\n{0}", "─".repeat(90), "a1B2c3D4e5".repeat(4));
+        let pane = ghost(secret.as_bytes(), &TURN);
+        assert!(pane.get("suggestion").is_none() && !pane.to_string().contains("ghp_"), "{pane}");
     }
 
     #[test]
