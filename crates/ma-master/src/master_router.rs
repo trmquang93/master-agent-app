@@ -72,6 +72,8 @@ pub struct Slots {
     pub pending_events: Option<Arc<dyn PendingEvents>>,
     /// LANE D SLOT: the `events` and `notify_user` tools: (tool names, layer)
     pub extra: Vec<(Vec<&'static str>, Arc<dyn ToolLayer>)>,
+    /// what answers the other windows of this Mac (peers.rs)
+    pub peers: Option<Arc<dyn ToolLayer>>,
     /// LANE D / E SLOT: layers that see every hook (the Stop / UserPromptSubmit of the panes, a PreToolUse guard)
     pub hooks: Vec<Arc<dyn ToolLayer>>,
 }
@@ -150,6 +152,9 @@ pub fn assemble(m: Arc<Manager>, opts: MasterOpts, slots: Slots, fallback: Arc<d
     }
     for h in slots.hooks {
         router = router.hook(h);
+    }
+    if let Some(p) = slots.peers {
+        router = router.peers(p);
     }
     Assembled { router: router.fallback(fallback), notes, workers, master, ledger, items }
 }

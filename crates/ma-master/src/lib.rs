@@ -11,6 +11,7 @@ pub mod cloud;
 mod cloud_tools;
 pub mod events;
 pub mod items_watch;
+pub mod peers;
 pub mod sweep;
 pub mod worker;
 pub mod worker_files;

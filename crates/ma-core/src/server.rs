@@ -126,6 +126,26 @@ pub fn pane_of_pid(m: &Manager, pid: u32) -> Option<u32> {
     None
 }
 
+/// Whether `pid` runs in no pane of any window whose socket is in `dir`: what may speak from one window to another. A pane's environment
+/// names its window's socket, so neither its own (which must be readable) nor a parent's may name one of `dir`. Like the other pane checks
+/// this is defence in depth, not a sandbox: a process that sets out to can shed both its parents and its environment.
+pub fn outside_panes(pid: u32, dir: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = real(dir);
+    // (a system binary such as nc shows none: not a window)
+    let Some(mut env) = crate::procenv::proc_env(pid).filter(|e| !e.is_empty()) else { return false };
+    let mut cur = pid;
+    for _ in 0..64 {
+        if env.iter().filter_map(|v| v.strip_prefix("MASTER_AGENT_SOCK=")).any(|s| Path::new(s).parent().is_some_and(|d| real(d) == dir)) {
+            return false;
+        }
+        let Some(parent) = parent_of(cur).filter(|p| *p > 1) else { break };
+        cur = parent;
+        env = crate::procenv::proc_env(cur).unwrap_or_default(); // (`login` is root's and says nothing)
+    }
+    true
+}
+
 /// Who a tool call comes from: the pane its process descends from (master if that is the master pane, else a worker). A caller that
 /// descends from no pane is the master only when it proved the token (or the server has none): the debugging / test path.
 pub fn caller(m: &Manager, peer: Option<u32>, token_proved: bool) -> Option<CallCtx> {
@@ -277,6 +297,16 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, from: Opti
                 None => err(id, code::UNAUTHORIZED, "this process does not descend from a pane of this window"),
             };
         }
+        Request::Peer { args } => {
+            let dir = m.cfg.sock.as_deref().and_then(Path::parent);
+            if from.is_some() || !peer.zip(dir).is_some_and(|(pid, dir)| outside_panes(pid, dir)) {
+                return err(id, code::UNAUTHORIZED, "a process of a pane may not speak between windows");
+            }
+            return match tools.peer(&args) {
+                Some(v) => ok(id, v),
+                None => err(id, code::BAD_REQUEST, "no window-to-window here"),
+            };
+        }
         Request::Tool { name, args } => {
             let Some(c) = caller(m, peer, *authed) else {
                 return err(id, code::UNAUTHORIZED, "this process does not descend from a pane of this window");
@@ -382,7 +412,7 @@ fn handle(m: &Arc<Manager>, tools: &dyn ToolLayer, peer: Option<u32>, from: Opti
             m.shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(json!({}))
         }
-        Request::Whoami {} | Request::Tool { .. } => unreachable!(),
+        Request::Whoami {} | Request::Tool { .. } | Request::Peer { .. } => unreachable!(),
         Request::Hello { .. } | Request::Hook { .. } | Request::Attach { .. } => unreachable!(),
     })();
     match r {
