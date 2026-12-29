@@ -1,0 +1,15 @@
+  'Owner only' description 'Just the match owner', 'Any
+  player' description 'Everyone in the match'.
+
+────────────────────────────────────────────────────────────
+  Ask  Start ✔   Pairs   Who   Submit
+
+  Start:  Sau khi đủ 4 người, và chủ trận bấm nút bắt đầu
+          thật rõ r
+  Pairs:  Not answered
+  Who:    Not answered
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ←/→ to switch · enter to select · esc to cancel

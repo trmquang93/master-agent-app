@@ -1,0 +1,20 @@
+  'Owner only' description 'Just the match owner', 'Any
+  player' description 'Everyone in the match'.
+
+────────────────────────────────────────────────────────────
+  Ask  Start ✔   Pairs   Who   Submit
+
+  │ When should a match start? Invitees must still be able
+  │ to refuse.
+  ❯ 1. On tap (Recommended)
+       Starts only when someone taps Enter match or
+       records a score; refusing, leaving or deleting
+       before that stays possible
+    2. After 1 minute
+       Keeps today behaviour
+    3. At scheduled time
+       Starts at the booked hour
+    4. Sau khi đủ 4 người, và chủ trận bấm nút bắt đầu   ✔
+       thật rõ r
+
+  ←/→ to switch · enter to select · esc to cancel

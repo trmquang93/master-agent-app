@@ -389,6 +389,7 @@ impl Sample {
                     return done(json!({"ok": false, "code": "dialog", "error": "the question changed"}), Some(changed), None);
                 }
                 let picked = p["ask"]["options"][choice as usize]["text"].as_str().unwrap_or("").to_string();
+                let picked = req["text"].as_str().map_or(picked, String::from);
                 let refused = picked.starts_with("No,");
                 w.append(n, json!({"k": "note", "text": format!("You answered: {picked}")}));
                 w.set(n, if refused { "idle" } else { "busy" }, if refused { "Waiting for what to do instead" } else { "Working" }, Value::Null);

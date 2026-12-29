@@ -1,0 +1,14 @@
+  'Owner only' description 'Just the match owner', 'Any
+  player' description 'Everyone in the match'.
+
+────────────────────────────────────────────────────────────
+  Ask  Start ✔   Pairs   Who   Submit
+
+  Who may edit a wrong score?
+  ❯ 1. Owner only
+       Just the match owner
+    2. Any player
+       Everyone in the match
+    3. Type something else
+
+  ←/→ to switch · enter to select · esc to cancel

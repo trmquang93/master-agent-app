@@ -182,6 +182,12 @@ pub enum Action {
     Answer(usize, String),
     /// A plain key at a question whose choices could not be read, or in the key row, with the question on screen when it was drawn.
     Key(String, Option<String>),
+    /// "Type something else" on a question's card: its text field in place of the choices; with no id, back to the choices.
+    Other(String),
+    /// The typed answer, for that row of the question named by the id.
+    Reply(usize, String),
+    /// Another question of the same call, this many to the right.
+    Turn(isize, String),
     Send,
     /// After the warning that the Mac cannot keep what is typed there: send all the same, and the Mac deletes it. The token names the
     /// state of the Mac's box that was warned about.
@@ -389,9 +395,44 @@ struct SecretAsk {
     since: u64,
 }
 
+/// A typed answer to claude's question tool, not yet sent. Never stored.
+struct Reply {
+    key: Key,
+    question: String,
+    text: String,
+}
+
+/// The keys that take a question's card `by` questions on (negative: back). On the Mac ←→ move the caret in the text field's row and
+/// do nothing on "Next", so the highlight goes up to a choice first.
+fn turn_keys(ask: &model::Ask, by: isize) -> Option<Vec<String>> {
+    let rows = &ask.form.as_ref()?.rows;
+    let cursor = ask.options.iter().position(|o| o.cursor).unwrap_or(0);
+    let up = rows.iter().position(|r| r.kind == "other").map_or(0, |other| (cursor + 1).saturating_sub(other));
+    let side = if by > 0 { "Right" } else { "Left" };
+    let keys: Vec<String> = std::iter::repeat_n("Up", up).chain(std::iter::repeat_n(side, by.unsigned_abs())).map(String::from).collect();
+    (by != 0 && keys.len() <= 8).then_some(keys)
+}
+
+#[cfg(test)]
+mod turn {
+    use super::*;
+
+    /// ←→ do nothing on the text field's row and on "Next": the highlight goes up to a choice first.
+    #[test]
+    fn the_highlight_leaves_the_field_before_the_tabs_turn() {
+        let ask = |cursor: usize| -> model::Ask {
+            let options: Vec<Value> = (0..5).map(|i| json!({"cursor": i == cursor})).collect();
+            serde_json::from_value(json!({"options": options, "form": {"rows": [{"kind": "choice"}, {"kind": "choice"}, {"kind": "other"}, {"kind": "next"}, {"kind": "cancel"}]}})).unwrap()
+        };
+        let keys = |cursor, by| turn_keys(&ask(cursor), by).unwrap().join(" ");
+        assert_eq!((keys(0, 1), keys(1, -2), keys(2, 1), keys(3, -1)), ("Right".into(), "Left Left".into(), "Up Right".into(), "Up Up Left".into()));
+        assert!(turn_keys(&ask(0), 0).is_none());
+    }
+}
+
 /// Something to do on the Mac from an open session.
 enum Deed {
-    Answer { key: Key, ask: String, choice: usize },
+    Answer { key: Key, ask: String, choice: usize, text: Option<String> },
     Keys { key: Key, ask: Option<String>, keys: Vec<String> },
     Send { key: Key, text: String, images: Vec<String>, files: Vec<files::Attached>, queue: bool, discard: Option<String> },
 }
@@ -588,6 +629,8 @@ pub struct Phone {
     guarded: Option<(u64, Guarded)>,
     /// the question whose answer is on its way to the Mac: its buttons are off until the Mac replied
     answering: Option<(Key, String)>,
+    /// the answer being typed on a question's card
+    reply: Option<Reply>,
     /// no state file at launch: a new install, while the Keychain may still hold an older one's keys
     fresh: bool,
     secure: HashMap<u64, String>,
@@ -707,6 +750,7 @@ impl App for Phone {
             pairing: None,
             guarded: None,
             answering: None,
+            reply: None,
             fresh,
             secure: HashMap::new(),
             unlock_calls: HashMap::new(),
@@ -876,6 +920,10 @@ impl App for Phone {
     }
 
     fn on_edit(&mut self, field: &str, edit: Edit, cx: &mut Cx) -> bool {
+        if field.starts_with("reply:") {
+            self.acted(cx);
+            return self.reply.as_mut().filter(|r| ui::field_id(&r.key) == field).is_some_and(|r| edit.apply(&mut r.text));
+        }
         let Some(key) = field.strip_prefix("composer:").and_then(Key::parse) else { return false };
         self.focus = 2;
         self.acted(cx);
@@ -886,6 +934,10 @@ impl App for Phone {
 
     fn on_input(&mut self, field: &str, input: Input, cx: &mut Cx) -> bool {
         self.acted(cx);
+        // a typed answer is one line on the Mac: Return keeps the keyboard and adds nothing
+        if input == Input::Submit && field.starts_with("reply:") {
+            return true;
+        }
         // Return makes a new line: a message is sent with its button, or with Shift+Return on a hardware keyboard
         if input == Input::Submit && field.starts_with("composer:") {
             if !SHIFT_HELD.get() {
@@ -996,6 +1048,9 @@ impl App for Phone {
             A::Answer(n, ask) => format!("answer:{n}:{ask}"),
             A::Key(k, Some(ask)) => format!("key:{k}:{ask}"),
             A::Key(k, None) => format!("key:{k}"),
+            A::Other(ask) => format!("other:{ask}"),
+            A::Reply(n, ask) => format!("reply:{n}:{ask}"),
+            A::Turn(by, ask) => format!("turn:{by}:{ask}"),
             A::Send => "send".into(),
             A::Commands => "commands".into(),
             A::Attach => "add".into(),
@@ -1099,6 +1154,9 @@ impl App for Phone {
                 Some((k, ask)) => A::Key(k.into(), Some(ask.into())),
                 None => A::Key(arg_s(), None),
             },
+            "other" => A::Other(arg_s()),
+            "reply" => arg.split_once(':').and_then(|(n, ask)| Some(A::Reply(n.parse().ok()?, ask.into())))?,
+            "turn" => arg.split_once(':').and_then(|(n, ask)| Some(A::Turn(n.parse().ok()?, ask.into())))?,
             "send" => A::Send,
             "commands" => A::Commands,
             "add" => A::Attach,
@@ -1304,6 +1362,11 @@ impl Phone {
         let real = if self.sample.is_some() { &self.parked } else { &self.macs };
         let ids: Vec<&str> = real.iter().map(|m| m.saved.id.as_str()).collect();
         rustcanvas_plugin_secure::set(cx, DEVICE_INDEX, &json!(ids).to_string(), Scope::App);
+    }
+
+    /// What is typed as an answer to this question, while its text field is open.
+    pub fn typed(&self, key: &Key, question: &str) -> Option<&str> {
+        self.reply.as_ref().filter(|r| r.key == *key && r.question == question).map(|r| r.text.as_str())
     }
 
     /// The answer to this question is on its way.
@@ -1626,7 +1689,7 @@ impl Phone {
         self.focus = match action {
             A::Tab(_) => 0,
             A::OpenMaster(..) | A::OpenDone(..) => 1,
-            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Send | A::Attach | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
+            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Other(_) | A::Reply(..) | A::Turn(..) | A::Send | A::Attach | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
             _ => self.focus,
         };
         if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::OpenMac(_) | A::Pair | A::Sample | A::LeaveSample) {
@@ -1765,7 +1828,32 @@ impl Phone {
             }
             Action::Answer(choice, ask) => {
                 let Some(key) = self.open_chat().cloned() else { return };
-                self.deed(Deed::Answer { key, ask, choice }, cx);
+                self.deed(Deed::Answer { key, ask, choice, text: None }, cx);
+            }
+            Action::Other(ask) => {
+                let Some(key) = self.open_chat().cloned() else { return };
+                let shown = self.pane(&key).and_then(|(_, _, p)| p.ask.as_ref()).filter(|a| a.id == ask).and_then(|a| a.form.as_ref());
+                match shown.map(|f| (f.question.clone(), f.text.clone())) {
+                    Some((question, text)) => {
+                        cx.focus_field(&ui::field_id(&key));
+                        self.reply = Some(Reply { key, question, text });
+                    }
+                    None => {
+                        self.reply = None;
+                        cx.dismiss_keyboard();
+                    }
+                }
+            }
+            Action::Reply(choice, ask) => {
+                let Some(key) = self.open_chat().cloned() else { return };
+                let Some(text) = self.reply.as_ref().filter(|r| r.key == key).map(|r| r.text.trim().to_string()).filter(|t| !t.is_empty()) else { return };
+                cx.dismiss_keyboard();
+                self.deed(Deed::Answer { key, ask, choice, text: Some(text) }, cx);
+            }
+            Action::Turn(by, ask) => {
+                let Some(key) = self.open_chat().cloned() else { return };
+                let Some(keys) = self.pane(&key).and_then(|(_, _, p)| p.ask.as_ref()).filter(|a| a.id == ask).and_then(|a| turn_keys(a, by)) else { return };
+                self.deed(Deed::Keys { key, ask: Some(ask), keys }, cx);
             }
             Action::Key(k, ask) => {
                 let Some(key) = self.open_chat().cloned() else { return };
@@ -2591,13 +2679,17 @@ impl Phone {
         }
         cx.haptic(Haptic::Light);
         match what {
-            Deed::Answer { key, ask, choice } => {
+            Deed::Answer { key, ask, choice, text } => {
                 if let Some(c) = self.chats.get_mut(&key) {
                     c.stale = false;
                 }
                 self.answering = Some((key.clone(), ask.clone()));
                 let id = key.mac.clone();
-                self.request(&id, json!({"op": "answer", "master": key.master, "pane": key.pane, "ask": ask, "choice": choice}), Pending::Answer(key), cx);
+                let mut req = json!({"op": "answer", "master": key.master, "pane": key.pane, "ask": ask, "choice": choice});
+                if let Some(text) = text {
+                    req["text"] = text.into();
+                }
+                self.request(&id, req, Pending::Answer(key), cx);
             }
             Deed::Keys { key, ask, keys } => {
                 let id = key.mac.clone();
@@ -3717,6 +3809,7 @@ impl Phone {
             Pending::Answer(key) => {
                 if ok {
                     cx.haptic(Haptic::Success);
+                    self.reply = self.reply.take().filter(|r| r.key != key);
                     if let Some(c) = self.chats.get_mut(&key) {
                         (c.stale, c.loading) = (false, false);
                     }
