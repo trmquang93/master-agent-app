@@ -47,7 +47,7 @@
         "additionalProperties": false,
         "properties": {
           "account": {
-            "description": "run it on another Claude account: the name of a saved start command of the home screen (a wrong name lists them); default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then)",
+            "description": "run it on another Claude account: the name of a saved start command of the home screen (names unknown: pass ? and the refusal lists them; do not search files for them); default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then)",
             "type": "string"
           },
           "agent": {
