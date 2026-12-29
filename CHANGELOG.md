@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- A worker can run on another Claude account than its master: ask for it by the name of a saved start command (`worker_start` with `account`, which needs your own words as `user_quote`: typed to the master, or saved as a rule, which counts until you take it back). It stays on that account when resumed and when the master switches accounts; the pane shows `@name`.
+
 ## [0.15.1] - 2026-12-28
 
 ### Added

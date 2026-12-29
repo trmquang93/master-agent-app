@@ -22,6 +22,10 @@ impl QuoteGate for GuardGate {
     fn accept(&self, ctx: &CallCtx, quote: &str) -> Result<(), String> {
         self.0.check(ctx.pane, Some(quote)).map_err(|e| e.message("this action"))
     }
+
+    fn forget(&self, words: &str) {
+        self.0.forget(words);
+    }
 }
 
 /// A shared layer as a layer (Redacting wants an owned one).

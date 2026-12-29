@@ -424,6 +424,12 @@ impl Notes {
     /// Over the size budget ([`NOTES_MAX_CHARS`]) every kind but `rule` is refused until notes.md is rewritten (lock, rewrite, unlock):
     /// a rule the user just gave is always taken, so the one after it is the one that waits.
     pub fn memory_add(&self, me: &Me, kind: &str, text: &str) -> Result<Lines> {
+        self.memory_add_tagged(me, kind, text, None)
+    }
+
+    /// [`Notes::memory_add`] with the entry tagged `tag` instead of the writer's focus. A tag that is no focus makes a rule every
+    /// master's (see [`Notes::rules_for`]).
+    pub fn memory_add_tagged(&self, me: &Me, kind: &str, text: &str, tag: Option<&str>) -> Result<Lines> {
         if !KINDS.contains(&kind) {
             return err(format!("kind must be decision, fact or rule: {kind}"));
         }
@@ -435,7 +441,8 @@ impl Notes {
         let now = self.clock.local_now();
         let entry = format!(
             "- {:04}-{:02}-{:02} {:02}:{:02} [{mine}] {kind}: {text}",
-            now.year, now.month, now.day, now.hour, now.minute
+            now.year, now.month, now.day, now.hour, now.minute,
+            mine = tag.unwrap_or(&mine)
         );
         let p = self.memory_paths();
         let mut out = vec![];

@@ -53,6 +53,7 @@ Callable by: master.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
+| `account` | string | no | run it on another Claude account: the name of a saved start command of the home screen; default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then) |
 | `agent` | string | no | claude (default) or codex |
 | `branch` | string | no | with cloud: the pushed branch it starts from (default: cwd's current branch) |
 | `brief` | string | yes | what the worker must do, self-contained |
@@ -65,7 +66,7 @@ Callable by: master.
 | `name` | string | yes | worker name, unique in the focus |
 | `permissions` | string | no | agent=codex: read-only, ask, auto or full; default: the user's setting. More than that setting needs user_quote |
 | `resume` | boolean | no | resume the worker's earlier session |
-| `user_quote` | string | no | the user's own words that allow these permissions |
+| `user_quote` | string | no | the user's own words that allow these permissions or ask for this account |
 
 ## worker_send
 
@@ -145,6 +146,7 @@ Callable by: master.
 | --- | --- | --- | --- |
 | `action` | one of `add`, `read`, `edit` | yes | what to do |
 | `agreed` | string | no | the user's own words agreeing that a rule line may change or go (edit) |
+| `every_master` | boolean | no | add rule: every master of this project holds it, not only this focus (use it for which account workers may run on) |
 | `meaning` | string | no | what the rule means, in your words (add rule, optional) |
 | `new` | string | no | replacement (edit) |
 | `old` | string | no | text to replace (edit) |

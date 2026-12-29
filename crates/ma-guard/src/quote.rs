@@ -48,6 +48,8 @@ pub trait PromptLedger: Send + Sync {
     fn record_tui_text(&self, pane: u32, text: &str);
     /// What the user typed, normalized, oldest first.
     fn user_prompts(&self, pane: u32) -> Vec<String>;
+    /// The user took these words back (normalized): they are cut from every prompt kept so far. Typed again later, they count again.
+    fn forget(&self, _words: &str) {}
 }
 
 /// The blocks the harness puts into a prompt that are not the user's typing: another session's message, a side-sessions or CI event, a
@@ -214,6 +216,18 @@ impl PromptLedger for MemLedger {
         l.settle();
         l.prompts.iter().filter(|p| p.unsure.is_none()).map(|p| p.text.clone()).collect()
     }
+
+    fn forget(&self, words: &str) {
+        if words.is_empty() {
+            return;
+        }
+        for l in self.panes.lock().unwrap().values_mut() {
+            for p in l.prompts.iter_mut().filter(|p| p.text.contains(words)) {
+                p.text = normalize(&p.text.replace(words, " "));
+            }
+            l.prompts.retain(|p| !p.text.is_empty());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,6 +284,11 @@ impl QuoteGate {
             return Ok(());
         }
         Err(QuoteError::TooShort)
+    }
+
+    /// See [`PromptLedger::forget`].
+    pub fn forget(&self, words: &str) {
+        self.ledger.forget(words);
     }
 
     /// For a tool: `args.user_quote` against the caller's pane; the refusal is ready to return.

@@ -296,6 +296,21 @@ A session belongs to the Claude account that started it. When the master opens o
 - The history, and what was read into it, is shared with the new account. Its earlier thinking cannot be used by another organization, and paths claude saved for long tool output still point into the old config folder.
 - Finished workers are not resumed. On the same account everything is resumed as before.
 - The window asks `claude auth status` and keeps only hashes of the answer and the config folder; it reads no credential.
+- A worker started on an account of its own (below) is not part of this: it is not asked about, not closed and not moved.
+
+### A worker on another account
+
+Ask the master for it by the name of a saved command: *"start a worker on `claude-work` to run the review"* (`worker_start` with `account: "claude-work"`). Workers started without it run on the master's account, as before.
+
+- It takes your own words: without them the start is refused. Ask for that worker, or give a standing instruction (*"when this account is out of quota use the other one"*): the master saves it as a rule in your words, and it counts after restarts and in new sessions until you take it back. A resume needs none.
+- A master whose own account is out of quota cannot act: move the window to another account (above) or wait. It does not see how much is left.
+
+- Only the config folder that command signs in from is carried over (`CLAUDE_CONFIG_DIR`). Nothing is copied between accounts, and the command's flags and other variables are not applied. A command that signs in by a token, an API key or a provider setting is refused.
+- The account must be logged in. Folder trust and any other dialog there are yours to answer, in the worker's pane.
+- The worker stays on that account: a resume (also after a restart) asks claude that the folder still signs in to it, and refuses otherwise. When the master moves to another account, it keeps running.
+- `master_status` shows `acct=<name>`; the pane and its card show `@<name>`.
+- The brief, and what the master reads of the worker, cross between the two accounts.
+- Claude workers in the window only (not Codex, not `cloud`). No automatic switching on usage limits. Design: [docs/worker-account.md](docs/worker-account.md).
 
 ## Notifications
 
@@ -343,7 +358,7 @@ No. It writes nothing to `~/.claude`. Its own files: `~/.config/master-agent/` (
 <details>
 <summary><b>Which account do workers use?</b></summary>
 
-The one of the master's `claude` (`CLAUDE_CONFIG_DIR`), also when it is set only by an alias. When the master moves to another account (`Ctrl-] a`, `/login`, another saved command), the window asks whether to resume the sessions there or to start new workers from reference files: see [Another account](#another-account).
+The one of the master's `claude` (`CLAUDE_CONFIG_DIR`), also when it is set only by an alias, unless you ask for [another saved one for a worker](#a-worker-on-another-account). When the master moves to another account (`Ctrl-] a`, `/login`, another saved command), the window asks whether to resume the sessions there or to start new workers from reference files: see [Another account](#another-account).
 
 </details>
 

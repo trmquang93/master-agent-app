@@ -39,6 +39,19 @@ import uuid
 
 os.environ.pop("CLAUDE_CODE_EXECPATH", None)  # the hooks must never ask the real claude the tests may run under who it is
 
+# `auth status`, as claude answers it: a token in the environment signs in whatever the config folder holds, else its fake-account.json
+if sys.argv[-2:] == ["auth", "status"]:
+    _dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    _who = {"loggedIn": False}
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        _who = {"loggedIn": True, "orgId": "org-token", "email": "token@example.com"}
+    elif os.path.exists(os.path.join(_dir, "fake-account.json")):
+        with open(os.path.join(_dir, "fake-account.json")) as _f:
+            _who = json.load(_f)
+    _who["configDirectory"] = _dir
+    print(json.dumps(_who))
+    sys.exit(0 if _who["loggedIn"] else 1)
+
 fd = sys.stdin.fileno()
 tty.setraw(fd)
 MODE = os.environ.get("FAKE_MODE", "idle")

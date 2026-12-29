@@ -755,6 +755,10 @@ impl Pane {
                         "quiet_ms": quiet_ms,
                         "submits": st.s1.submits, "stops": st.s1.stops, "attention": st.s1.attention},
         });
+        // only of a worker on an account of its own (absent: it runs on its master's)
+        if let Some(name) = st.spec.env.get(crate::account::PANE_ENV) {
+            out["account"] = name.as_str().into();
+        }
         // (absent for Claude Code: what older readers have always seen)
         if !st.s1.agent.is_claude() {
             out["agent"] = st.s1.agent.as_str().into();

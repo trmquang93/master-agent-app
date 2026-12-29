@@ -47,6 +47,16 @@ fn line_status(line: &str) -> Option<Status> {
     account::line_status(&shell(), &probe_line(line))
 }
 
+/// `worker_start account=<name>`: who the saved command `name` is signed in to.
+pub fn saved_account(name: &str) -> Result<Status, String> {
+    let entries = store().entries;
+    let Some(e) = entries.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else {
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        return Err(format!("account: no saved command `{name}` (the saved ones: {})", names.join(", ")));
+    };
+    line_status(&e.line).ok_or_else(|| format!("account: `{name}` did not say which account it is signed in to"))
+}
+
 /// Before saved work is brought back (restart, "Resume the last work"): when the command it will run with is signed in to another
 /// account, the master's session is taken out of `mf` (no `--resume`), and so are the old account's workers (closed, with a reference
 /// file and one ACCOUNT message). Same account, or no way to tell: `mf` is left as it is. `claude`: the `-- <cmd>` of this window.
@@ -254,7 +264,8 @@ fn busy(m: &Manager) -> Vec<String> {
         .iter()
         .filter(|p| {
             let s = p.state();
-            s["ui"] == "busy" && s["cloud"] != true
+            // (a worker with an account of its own is not cut by a switch)
+            s["ui"] == "busy" && s["cloud"] != true && s["account"].is_null()
         })
         .map(|p| if p.id == master { "master".to_string() } else { p.name.clone() })
         .collect()
