@@ -239,7 +239,7 @@ pub fn defs() -> &'static [ToolDef] {
                         ("cwd", s("absolute folder the worker runs in")),
                         ("brief", s("what the worker must do, self-contained")),
                         ("model", s("model alias or id")),
-                        ("account", s("run it on another Claude account: the name of a saved start command of the home screen; default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then)")),
+                        ("account", s("run it on another Claude account: the name of a saved start command of the home screen (a wrong name lists them); default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then)")),
                         ("agent", s("claude (default) or codex")),
                         ("permissions", s("agent=codex: read-only, ask, auto or full; default: the user's setting. More than that setting needs user_quote")),
                         ("user_quote", s("the user's own words that allow these permissions or ask for this account")),

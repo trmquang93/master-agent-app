@@ -266,7 +266,9 @@ impl MasterLayer {
             "add" => {
                 let (kind, mut text) = match sarg(a, "text") {
                     Some(t) => {
-                        let (k, t) = kind_prefix(t, &ma_notes::memory::KINDS, "fact");
+                        // the user's words (and every_master) are only a rule's: without a prefix they mean one
+                        let default = if sarg(a, "user_quote").is_some() || barg(a, "every_master") { "rule" } else { "fact" };
+                        let (k, t) = kind_prefix(t, &ma_notes::memory::KINDS, default);
                         (k, t.to_string())
                     }
                     None if sarg(a, "user_quote").is_some() => ("rule".to_string(), String::new()),
@@ -286,7 +288,11 @@ impl MasterLayer {
                 }
                 let before = std::fs::read_to_string(&path).unwrap_or_default();
                 let every = (kind == "rule" && barg(a, "every_master")).then_some("*");
-                let out = done(notes.memory_add_tagged(&me, &kind, &text, every));
+                let mut out = done(notes.memory_add_tagged(&me, &kind, &text, every));
+                if out.is_error {
+                    // the notes library names its own command: the master has none of that name
+                    out.text = out.text.replace("run join first", "call master_start first (no focus yet: give it a short title of your own), then add it again now");
+                }
                 if let (false, "rule", Some(quote)) = (out.is_error, kind.as_str(), sarg(a, "user_quote")) {
                     // the line as written (or queued): these words stay the user's while it stands
                     if let Some(line) = out.text.lines().find(|l| l.starts_with("ADDED\t") || l.starts_with("QUEUED\t")).and_then(|l| l.rsplit('\t').next()) {

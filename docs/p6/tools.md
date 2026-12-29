@@ -54,7 +54,7 @@ Callable by: master.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `account` | string | no | run it on another Claude account: the name of a saved start command of the home screen; default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then) |
+| `account` | string | no | run it on another Claude account: the name of a saved start command of the home screen (a wrong name lists them); default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then) |
 | `agent` | string | no | claude (default) or codex |
 | `branch` | string | no | with cloud: the pushed branch it starts from (default: cwd's current branch) |
 | `brief` | string | yes | what the worker must do, self-contained |

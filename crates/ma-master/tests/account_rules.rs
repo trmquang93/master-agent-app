@@ -168,3 +168,24 @@ fn only_the_gate_makes_words_count_not_notes_events_or_workers() {
     s.restart();
     s.refused(&s.g.master, "bee", STANDING);
 }
+
+/// A standing rule may be the first thing the user says, before any focus: the refusal must name the tool that makes one.
+#[test]
+fn a_rule_before_any_focus_is_told_to_call_master_start() {
+    let g = G::with_accounts(saved(Arc::new(OnceLock::new())));
+    g.user_types(&g.master, STANDING);
+    let (err, t) = g.call_as(&g.master, "memory", json!({"action": "add", "user_quote": STANDING, "every_master": true}));
+    assert!(err && t.contains("NOT_ATTACHED") && t.contains("call master_start first"), "{t}");
+}
+
+/// A real master writes the sentence as `text` with no "rule:" in front: with the user's words it is a rule all the same, so it consents.
+#[test]
+fn words_given_with_an_unprefixed_text_are_saved_as_a_rule() {
+    let mut s = window();
+    s.g.user_types(&s.g.master, STANDING);
+    let saved = s.g.ok("memory", json!({"action": "add", "text": STANDING, "user_quote": STANDING, "every_master": true}));
+    assert!(saved[0].contains("[*] rule: "), "{saved:?}");
+    s.restart();
+    s.g.ok("master_start", json!({"title": "Probe work", "new": true}));
+    s.accepted("bee", "out of quota use the other one");
+}
