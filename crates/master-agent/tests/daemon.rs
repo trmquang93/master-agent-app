@@ -1952,6 +1952,80 @@ fn a_reference_file_keeps_the_messages_sent_after_the_brief() {
     assert!(cref.contains("attach a sample screenshot of the screen"), "{cref}");
 }
 
+/// Pass: the reference file records the git state of every worktree the worker claimed or its brief named, including a merge in progress
+/// in a worktree other than the worker's folder.
+#[test]
+fn a_reference_file_records_the_git_state_of_claimed_and_named_worktrees() {
+    let w = World::new("acctworktrees");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+
+    // a repo at the worker's folder: one claimed worktree with changes, one named in the brief with a merge in progress
+    let repo = w.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        std::process::Command::new("git")
+            .args(["-C", dir.to_str().unwrap(), "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |dir: &Path, args: &[&str]| {
+        let o = git(dir, args);
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    ok(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join(".gitignore"), ".worktrees/\n").unwrap();
+    std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+    ok(&repo, &["add", "."]);
+    ok(&repo, &["commit", "-q", "-m", "base"]);
+    let claimed = repo.join(".worktrees/claimed");
+    let named = repo.join(".worktrees/named");
+    ok(&repo, &["worktree", "add", "-q", "-b", "fix/claimed", claimed.to_str().unwrap()]);
+    ok(&repo, &["worktree", "add", "-q", "-b", "fix/named", named.to_str().unwrap()]);
+    std::fs::write(claimed.join("claimed.txt"), "wip\n").unwrap();
+    std::fs::write(named.join("base.txt"), "named side\n").unwrap();
+    ok(&named, &["commit", "-q", "-am", "named side"]);
+    std::fs::write(repo.join("base.txt"), "main side\n").unwrap();
+    ok(&repo, &["commit", "-q", "-am", "main side"]);
+    let merge = git(&named, &["merge", "main"]);
+    assert!(!merge.status.success(), "the merge must conflict and stay in progress");
+
+    win.wait_for(HOME_TEXT);
+    win.wait_for("▸ a");
+    win.send(b"\r");
+    win.wait_for("Claude Code");
+    let mut c = w.ctl();
+    let mut sid = String::new();
+    c.until("the master's session id", |c| {
+        sid = c.state(1)["session_id"].as_str().unwrap_or("").to_string();
+        !sid.is_empty()
+    });
+    c.until("the window knows the master's account", |c| {
+        account(c, json!({"action": "list"}))["rows"][0]["state"] == "current"
+    });
+    tool(&mut c, "master_start", json!({"title": "reference git state"}));
+    std::fs::write(w.dir.join("cfg/mq.json"), json!({"mode": "idle", "work_s": 1}).to_string()).unwrap();
+    let brief = format!("merge the PR in the worktree `{}`", named.display());
+    tool(&mut c, "worker_start", json!({"name": "mq", "cwd": repo, "brief": brief, "claim": [claimed.display().to_string()]}));
+    c.until("mq idle", |c| pane_named(c, "mq").is_some_and(|p| p["ui"] == "idle"));
+
+    let r = account(&mut c, json!({"action": "switch", "name": "b"}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    let got = account_messages(&w);
+    let text = reference(got.last().unwrap(), "ACCOUNT_WORKER\tmq");
+    let claimed_real = std::fs::canonicalize(&claimed).unwrap().display().to_string();
+    let named_real = std::fs::canonicalize(&named).unwrap().display().to_string();
+    assert!(text.contains(&claimed_real) && text.contains("fix/claimed") && text.contains("?? claimed.txt"), "{text}");
+    assert!(
+        text.contains(&named_real) && text.contains("fix/named") && text.contains("merge in progress") && text.contains("UU base.txt"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("{} [branch: main]", std::fs::canonicalize(&repo).unwrap().display())), "{text}");
+}
+
 /// Pass: `/login` in the running master is seen at its next prompt: the ACCOUNT message comes with that prompt and the old workers are
 /// replaced. A prompt on the same account says nothing, before and after.
 #[test]
