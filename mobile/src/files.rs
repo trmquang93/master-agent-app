@@ -15,6 +15,23 @@ pub const MAX_ATTACHED: usize = 4;
 pub const MAX_FILE: u64 = 100 << 20;
 
 /// A file on the message being written, or on its way: a copy in the app's own folder.
+/// A markdown file on the full screen, drawn as the chat draws an answer (ui/reader.rs).
+pub struct Reader {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub text: String,
+}
+
+/// The largest markdown the app draws itself: a longer one goes to the phone's viewer.
+const DRAWN: u64 = 200_000;
+
+/// The text of a file the app draws itself. None: the phone's viewer shows it.
+pub fn markdown_text(name: &str, path: &Path) -> Option<String> {
+    let md = name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+    (md && std::fs::metadata(path).is_ok_and(|m| m.len() <= DRAWN)).then(|| std::fs::read_to_string(path).ok()).flatten()
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Attached {
     pub path: String,
@@ -135,6 +152,8 @@ pub struct Download {
     pub size: u64,
     /// a request of an earlier tap is not this download
     pub gen: u64,
+    /// a path of an answer that was tapped, not a listed file: the Mac says its id, name and kind with the first piece
+    pub path: Option<String>,
 }
 
 /// Where a fetched file is kept: a folder per file, so that it keeps its own name.

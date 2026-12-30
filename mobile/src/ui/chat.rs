@@ -489,7 +489,8 @@ fn block(app: &Phone, p: &mut P, b: &Block, x: f32, y: f32, w: f32, wide: &mut S
         Block::Text(e) => {
             let pictures = crate::pictures::listed(e);
             let files = crate::files::listed(e);
-            markdown(p, &crate::links::prune(&e.text, |to| pictures.iter().any(|x| x.path == Some(to)) || files.iter().any(|f| f.written == to)), x, y, w, wide)
+            let text = crate::links::prune(&e.text, |to| pictures.iter().any(|x| x.path == Some(to)) || files.iter().any(|f| f.written == to) || crate::paths::is_file(to));
+            markdown(p, &linked(&text), x, y, w, wide)
         }
         Block::Tools(run) => tools(app, p, run, x, y, w, wide),
         Block::Plan(e) => plan(p, e, x, y, w),

@@ -249,7 +249,7 @@ fn image_name(p: &Path) -> bool {
 }
 
 /// A link target as a file name: `%20` and its like are bytes.
-fn unescape(s: &str) -> Option<String> {
+pub(super) fn unescape(s: &str) -> Option<String> {
     let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
     while i < b.len() {
         let hex = |c: u8| (c as char).to_digit(16);
@@ -402,7 +402,7 @@ impl Pics {
         Pics { want: Some(id.to_string()), ..Pics::new() }
     }
 
-    pub(super) fn home(&self) -> &Path {
+    pub(crate) fn home(&self) -> &Path {
         &self.home
     }
 
@@ -539,8 +539,7 @@ fn showable(path: &str, home: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     if from_link(path, home, cwd).is_none() {
-        let ok = |p: &Path| p.to_str().is_some_and(|s| files::kind_of(s).is_some());
-        let real = allowed(path, home, cwd, &ok)?;
+        let real = allowed(path, home, cwd, &files::sendable)?;
         return std::fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= files::MAX_FILE).then_some(real);
     }
     std::fs::canonicalize(path.strip_prefix("~/").map_or_else(|| PathBuf::from(path), |r| home.join(r))).ok()

@@ -230,8 +230,8 @@ fn a_link_of_an_answer_is_its_label_and_opens_the_picture() {
     let mut app = sample("linked");
     app.chat(&Key::new("sample-mini", "api", 1));
     let seen = app.see();
-    assert!(seen.contains("checkout-preview.png") && seen.contains("notes.md") && !seen.contains("](") && !seen.contains("qa/notes.md"), "{seen}");
-    assert!(seen.contains("Open the picture") && !seen.contains("link:qa/notes.md"), "what the phone cannot open is only its label: {seen}");
+    assert!(seen.contains("checkout-preview.png") && seen.contains("notes.md") && !seen.contains("]("), "{seen}");
+    assert!(seen.contains("Open the picture") && seen.contains("link:qa/notes.md"), "a link to a file is tapped for it: {seen}");
     app.tap("link:qa/checkout-preview.png");
     assert!(app.rt.app.viewer.is_some(), "{}", app.see());
     app.tap("close-pic");

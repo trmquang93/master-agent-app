@@ -16,6 +16,7 @@ mod kit;
 mod model;
 mod master;
 mod pair;
+mod reader;
 mod setup;
 mod table;
 mod tablet;
@@ -175,10 +176,11 @@ pub fn view(app: &Phone, ui: &mut Ui<Action>) {
         });
     }
     // under a sheet nothing is touched: no tap, and no swipe that would scroll what it covers
-    if app.sheet.is_some() || app.viewer.is_some() {
+    if app.sheet.is_some() || app.viewer.is_some() || app.reader.is_some() {
         p.ui.inert_since(screens);
     }
     viewer(app, &mut p);
+    reader::draw(app, &mut p);
     overlays(app, &mut p);
 }
 

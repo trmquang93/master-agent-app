@@ -165,6 +165,8 @@ fn laid(s: &str, w: f32, size: f32, bold: bool) -> Laid {
 
 thread_local! {
     static SHAPED: Cell<u64> = const { Cell::new(0) };
+    static LINKED: Memo<String, String> = Memo::new(&SHAPED_PATHS);
+    static SHAPED_PATHS: Cell<u64> = const { Cell::new(0) };
     static RICH: Memo<Laid, Vec<Vec<Run>>> = Memo::new(&SHAPED);
     static WRAPPED: Memo<Laid, Vec<String>> = Memo::new(&SHAPED);
     static CARD: Memo<Laid, Vec<String>> = Memo::new(&SHAPED);
@@ -185,6 +187,12 @@ pub fn next_frame() {
     MEASURED.with(Memo::turn);
     CARD.with(Memo::turn);
     BUBBLE.with(Memo::turn);
+    LINKED.with(Memo::turn);
+}
+
+/// An answer with its file paths made links (paths.rs), once for each text.
+pub fn linked(s: &str) -> Rc<String> {
+    LINKED.with(|m| m.get(s.to_string(), || crate::paths::linkify(s)))
 }
 
 /// How many texts this thread has laid out from scratch.
@@ -242,10 +250,12 @@ fn lay_rich(s: &str, w: f32, size: f32, bold: bool) -> Vec<Vec<Run>> {
         if let Some((label, target, end)) = (sty != Sty::Code && (ch[i] == '[' || ch[i] == '!')).then(|| crate::links::at(&ch, i)).flatten() {
             flush(&mut words, &mut cur, &mut sp, &mut glue, sty);
             let target: std::rc::Rc<str> = target.into();
+            // a label that is code stays code (a tapped path, paths.rs)
+            let code = ch.get(i + 1) == Some(&'`');
             for (n, word) in label.split(' ').enumerate() {
                 sp |= n > 0;
                 if !word.is_empty() {
-                    words.push((word.to_string(), sty, sp, false, Some(target.clone())));
+                    words.push((word.to_string(), if code { Sty::Code } else { sty }, sp, code && n > 0, Some(target.clone())));
                     sp = false;
                 }
             }
@@ -382,13 +392,18 @@ impl P<'_> {
         let mut end = 0.0;
         for r in line {
             if r.sty == Sty::Code {
+                let ink = if r.link.is_some() { self.c.cyan } else { c };
                 let bg = self.c.raised;
                 if r.glue && r.x > 0.0 {
                     self.fill(x + end - 3.0, y + 2.0, r.x - end + 6.0, lh - 4.0, 0.0, bg);
                 }
                 end = r.x + r.w;
                 self.fill(x + r.x, y + 2.0, r.w, lh - 4.0, 4.0, bg);
-                self.mono(&r.text, x + r.x + 3.0, y + (lh - 1.32 * cs) / 2.0, cs, false, c);
+                self.mono(&r.text, x + r.x + 3.0, y + (lh - 1.32 * cs) / 2.0, cs, false, ink);
+                if let Some(to) = &r.link {
+                    self.fill(x + r.x + 3.0, y + lh - 4.0, r.w - 6.0, 1.0, 0.0, ink);
+                    self.hit(x + r.x - 2.0, y - 4.0, r.w + 4.0, lh + 8.0, "Open the link", Action::OpenLink(to.to_string()));
+                }
             } else if let Some(to) = &r.link {
                 let ink = self.c.cyan;
                 self.text_raw(r.text.clone(), Rect::new(x + r.x, y, r.w + 4.0, lh), size, r.sty == Sty::B, ink, L);

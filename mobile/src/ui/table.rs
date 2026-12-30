@@ -55,11 +55,17 @@ pub fn starts(line: &str, next: &str) -> Option<Vec<TextAlign>> {
     (!align.is_empty() && align.len() == cells(line).len() && (next.contains('|') || align.len() > 1)).then_some(align)
 }
 
-/// A link reads as its words, struck text as its text.
+/// A link reads as its words, struck text as its text. A file path keeps its link: it is tapped there too.
 fn plain(cell: &str) -> String {
     let mut s = cell.replace("~~", "");
-    while let Some((a, mid)) = s.find("](").and_then(|mid| s[..mid].rfind('[').map(|a| (a, mid))) {
+    let mut from = 0;
+    while let Some((a, mid)) = s[from..].find("](").map(|n| from + n).and_then(|mid| s[..mid].rfind('[').map(|a| (a, mid))) {
         let Some(end) = s[mid..].find(')') else { break };
+        let target = s[mid + 2..mid + end].trim_start_matches('<').trim_end_matches('>');
+        if crate::paths::is_file(target) {
+            from = mid + end;
+            continue;
+        }
         s = format!("{}{}{}", &s[..a], &s[a + 1..mid], &s[mid + end + 1..]);
     }
     s
@@ -190,5 +196,6 @@ mod tests {
         assert_eq!(cells("| 1 || 3"), vec!["1", "", "3"]);
         assert_eq!(plain("see [the run](https://example.com/1) and ~~not~~"), "see the run and not");
         assert_eq!(plain("a](b"), "a](b");
+        assert_eq!(plain("[`a/b.md`](<a/b.md>) and [x](https://x.test)"), "[`a/b.md`](<a/b.md>) and x");
     }
 }
