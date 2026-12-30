@@ -88,6 +88,8 @@ pub struct Full {
     pub id: String,
     /// the name it is drawn by
     pub name: String,
+    /// the source's picture as the Mac sent it: a JPEG or PNG in base64
+    pub d: String,
 }
 
 /// The entry stands for a picture: one the phone has, or one the Mac did not send.

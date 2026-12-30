@@ -100,6 +100,15 @@ impl Phone {
                 }
             }
             photos::Event::Failed(why) => self.say(&why, cx),
+            photos::Event::Saved => self.say(if self.android { "Saved to Gallery." } else { "Saved to Photos." }, cx),
+            photos::Event::SaveDenied => {
+                let text = if self.android { "Allow storage access in Settings to save pictures." } else { "Allow adding photos in Settings to save pictures." };
+                self.say(text, cx);
+            }
+            photos::Event::SaveFailed(why) => {
+                let text = if why.is_empty() { "The picture could not be saved.".to_string() } else { format!("The picture could not be saved: {why}") };
+                self.say(&text, cx);
+            }
         }
     }
 

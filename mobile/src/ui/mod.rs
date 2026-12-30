@@ -226,6 +226,10 @@ fn viewer(app: &Phone, p: &mut P) {
     p.fill(bx, by, 40.0, 40.0, 20.0, 0xB0303030);
     p.ic("x", bx + 9.0, by + 9.0, 22.0, 0xFFFFFFFF);
     p.hit(bx - 4.0, by - 4.0, 48.0, 48.0, "Close the picture", Action::ClosePic);
+    let sx = bx - 48.0;
+    p.fill(sx, by, 40.0, 40.0, 20.0, 0xB0303030);
+    p.ic("save", sx + 9.0, by + 9.0, 22.0, 0xFFFFFFFF);
+    p.hit(sx - 4.0, by - 4.0, 48.0, 48.0, "Save the picture", Action::SavePic);
 }
 
 /// One picture of the set, `off` points aside of the middle. One that is not here yet is asked for, and says so meanwhile.

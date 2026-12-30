@@ -14,6 +14,12 @@ pub fn pick(cx: &mut Cx, max: usize, videos: bool) {
     cx.plugin(NS).call("pick", json!({ "max": max, "videos": videos }));
 }
 
+/// Saves a picture (a JPEG or PNG in base64) to the phone's photo library. The answer is `saved`, `save_denied` when the person did not
+/// allow it, or `save_failed` with what went wrong.
+pub fn save(cx: &mut Cx, d: &str) {
+    cx.plugin(NS).call("save", json!({ "d": d }));
+}
+
 /// The system's file picker: a `files` event with a copy of each file in the app's own folder.
 pub fn pick_files(cx: &mut Cx, max: usize) {
     cx.plugin(NS).call("files", json!({ "max": max }));
@@ -30,6 +36,12 @@ pub enum Event {
     Files(Vec<Attached>, Vec<String>),
     /// the viewer could not show it
     Failed(String),
+    /// the picture is in the photo library
+    Saved,
+    /// the person did not allow adding pictures to it
+    SaveDenied,
+    /// it could not be saved, and why (nothing when the phone did not say)
+    SaveFailed(String),
 }
 
 pub fn parse(ev: &PluginEvent) -> Option<Event> {
@@ -45,6 +57,9 @@ pub fn parse(ev: &PluginEvent) -> Option<Event> {
             Some(Event::Files(files, strings(&v["failed"])))
         }
         "failed" => Some(Event::Failed(v["error"].as_str().unwrap_or("That file could not be opened.").into())),
+        "saved" => Some(Event::Saved),
+        "save_denied" => Some(Event::SaveDenied),
+        "save_failed" => Some(Event::SaveFailed(v["error"].as_str().unwrap_or("").into())),
         _ => None,
     }
 }
@@ -56,6 +71,8 @@ pub const FAKE_FILE: usize = 600 * 1024;
 #[derive(Default)]
 pub struct Photos {
     pub opened: Vec<String>,
+    /// the pictures `save` was given, in base64
+    pub saved: Vec<String>,
 }
 
 impl Plugin for Photos {
@@ -75,6 +92,7 @@ impl Plugin for Photos {
                 }
             }
             "open" => self.opened.push(call.value()["path"].as_str().unwrap_or("").to_string()),
+            "save" => self.saved.push(call.value()["d"].as_str().unwrap_or("").to_string()),
             _ => {}
         }
     }
