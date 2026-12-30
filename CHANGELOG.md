@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- A hub that needs Accessibility for unlocking from the phone now asks macOS for it itself (the system's Accessibility prompt): when unlocking is turned on, when the hub starts with unlocking on, and when the phone asks to unlock while it is still missing, at most once per hub run. `hub status` and the phone's message say which setting to allow. Tests, debug builds and `hub demo` never prompt. Needs a hub restart.
+
 ### Fixed
 - `master_status` showed a dead or gone worker of another focus with the `PANE_GONE` hint that suggests resuming or stopping it, though `worker_start` and `worker_stop` both refuse that worker; it now names the other focus and says its own master handles it. Needs a window restart.
 - The reference file of a previous master conversation closed by an account switch now lists unanswered prompts (including turns that ended in an API or quota error), the scheduled prompts created by CronCreate that will not survive the switch, and no longer shows an error notice as its last finished answer; both lists stay bounded in size. Needs a window restart.
