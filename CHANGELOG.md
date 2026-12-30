@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-30
+
 ### Changed
 - Phone app: Face ID or the fingerprint is asked only after you have done nothing in the app for 5 minutes (10 or 15 in **Settings** > **Security**; choosing a longer time takes the check), no longer for every session you open and every return to the app. Time in the background or with the app closed counts. **Unlock Mac** still asks every time. Needs an app update only.
 
@@ -388,6 +390,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.16.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.16.0
 [0.15.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.1
 [0.15.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.0
 [0.14.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.14.1
