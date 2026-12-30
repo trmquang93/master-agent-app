@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- The tests: the peers test of two windows' masters no longer times out on a slow CI runner — its fake `claude` started a second pane process for `auth status`, and two answered the same request. No change to the app.
+
 ## [0.16.0] - 2026-12-30
 
 ### Changed

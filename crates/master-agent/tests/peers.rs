@@ -16,7 +16,7 @@ const HEADER: &str = "[master-agent events";
 /// Runs in a pane: does each request file of its folder against a socket and writes the reply next to it. With --listen it also
 /// plays a window on a socket of its own.
 const CALLER: &str = r#"
-import glob, json, os, socket, subprocess, sys, threading, time
+import fcntl, glob, json, os, socket, subprocess, sys, threading, time
 box = sys.argv[1]
 
 def ask(sock, req):
@@ -28,6 +28,14 @@ def ask(sock, req):
 
 if len(sys.argv) > 3 and sys.argv[2] == "--once":  # a child with its pane's variables taken away
     sys.stdout.write(ask(sys.argv[3], json.loads(sys.argv[4])))
+    sys.exit(0)
+
+# One watcher per box: the window runs the claude command for other things too (`auth status`, `agents`), and two of these loops
+# answering the same request raced on removing it and died together, leaving it unanswered.
+_lock = open(os.path.join(box, "caller.lock"), "w")
+try:
+    fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
     sys.exit(0)
 
 if len(sys.argv) > 2 and sys.argv[2] == "--listen":
@@ -214,7 +222,7 @@ impl World {
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         let tui = concat!(env!("CARGO_MANIFEST_DIR"), "/../ma-master/tests/fake_claude_tui.py");
         let script = format!(
-            "#!/bin/sh\nexport FAKE_LOG='{}'\npython3 -I '{}' '{}' </dev/null >'{}' 2>&1 &\nexec python3 -I '{tui}' \"$@\"\n",
+            "#!/bin/sh\nexport FAKE_LOG='{}'\ncase \"${{1:-}}\" in auth|agents|--version) exec python3 -I '{tui}' \"$@\";; esac\npython3 -I '{}' '{}' </dev/null >'{}' 2>&1 &\nexec python3 -I '{tui}' \"$@\"\n",
             self.path(&format!("{name}.log")).display(),
             self.path("caller.py").display(),
             pane.dir.display(),
