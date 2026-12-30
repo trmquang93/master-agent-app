@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-30
+
 ### Fixed
 - The tests: the peers test of two windows' masters no longer times out on a slow CI runner — its fake `claude` started a second pane process for `auth status`, and two answered the same request. No change to the app.
 
@@ -393,6 +395,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.16.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.16.1
 [0.16.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.16.0
 [0.15.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.1
 [0.15.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.0
