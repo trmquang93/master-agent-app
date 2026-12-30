@@ -23,6 +23,61 @@ pub struct Ask {
     pub options: Vec<Opt>,
     /// `cut`, `redacted` or `unseen`: the Mac cannot show this phone all that an answer would approve. It may only cancel.
     pub blind: String,
+    /// claude's question tool: what to draw instead of the screen's lines; `options` are its rows. None from an older Mac, and for every
+    /// other kind of question.
+    pub form: Option<Form>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Form {
+    /// one per question of a call with several; empty for one question
+    pub tabs: Vec<FormTab>,
+    /// which of them is shown (`tabs.len()`: the review page); None when the Mac cannot tell
+    pub at: Option<usize>,
+    pub question: String,
+    pub header: String,
+    pub multi: bool,
+    pub review: bool,
+    pub rows: Vec<FormRow>,
+    /// what stands in the text field
+    pub text: String,
+    pub answers: Vec<FormAnswer>,
+    /// the longest typed answer the pane on the Mac can take here (0: [`Form::LONGEST`])
+    pub max: usize,
+}
+
+impl Form {
+    /// The longest typed answer a Mac takes (docs/hub/protocol.md); `max` is a shorter one.
+    pub const LONGEST: usize = 2000;
+
+    pub fn longest(&self) -> usize {
+        if self.max > 0 { self.max.min(Self::LONGEST) } else { Self::LONGEST }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FormTab {
+    pub h: String,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FormRow {
+    /// `choice`, `other` (type something), `next`, `submit`, `cancel`
+    pub kind: String,
+    pub label: String,
+    pub desc: String,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FormAnswer {
+    pub h: String,
+    pub a: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

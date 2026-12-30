@@ -1,0 +1,14 @@
+  options: "Owner only" description "Just the person who made it"; "Any
+  member" description "Everyone on the team".
+
+────────────────────────────────────────────────────────────
+  Ask  Start ✔   Formats   Who   Submit
+
+  Who may delete an old export?
+  ❯ 1. Owner only
+       Just the person who made it
+    2. Any member
+       Everyone on the team
+    3. Type something else
+
+  ←/→ to switch · enter to select · esc to cancel

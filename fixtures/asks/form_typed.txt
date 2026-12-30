@@ -1,0 +1,20 @@
+  options: "Owner only" description "Just the person who made it"; "Any
+  member" description "Everyone on the team".
+
+────────────────────────────────────────────────────────────
+  Ask  Start ✔   Formats   Who   Submit
+
+  │ When should the export start? You must still be able
+  │ to cancel it.
+  ❯ 1. On click (Recommended)
+       Starts only when someone clicks Export or asks for
+       a file; closing, cancelling or deleting before that
+       stays possible
+    2. After 1 minute
+       Leaves time to change your mind
+    3. At midnight
+       Runs once a day
+    4. After the list has 4 recipes, and the owner       ✔
+       clearly presses start
+
+  ←/→ to switch · enter to select · esc to cancel

@@ -152,7 +152,8 @@ fn unmarked(title: &str) -> &str {
 pub(super) fn blind(a: &ma_core::detect::Ask) -> Option<&'static str> {
     a.blind().or_else(|| {
         let body = a.body.join("\n");
-        let mut shown = [a.title.as_str(), body.as_str()].into_iter().chain(a.options.iter().map(|o| o.text.as_str()));
+        let typed = a.form.iter().map(|f| f.text.as_str());
+        let mut shown = [a.title.as_str(), body.as_str()].into_iter().chain(a.options.iter().map(|o| o.text.as_str())).chain(typed);
         shown.any(|t| redact(t) != t).then_some("redacted")
     })
 }
@@ -185,6 +186,9 @@ fn pane_of(p: &ma_core::pane::Pane, master: u32) -> Value {
         let mut ask = json!({"id": a.id, "kind": a.kind, "title": text(&a.title), "body": body, "options": options});
         if let Some(why) = blind {
             ask["blind"] = why.into();
+        } else if let Some(form) = &a.form {
+            // nothing here needs redacting: a form with a secret in it is blind
+            ask["form"] = serde_json::to_value(form).unwrap_or_default();
         }
         ask
     });
@@ -471,7 +475,7 @@ mod tests {
 
     #[test]
     fn a_question_with_characters_nobody_sees_is_blind() {
-        let ask = |body: &str, whole| ma_core::detect::Ask { id: "1".into(), kind: ma_proto::Ui::Permission, title: "Do you want to proceed?".into(), body: vec![body.into()], options: vec![], whole, exact: false };
+        let ask = |body: &str, whole| ma_core::detect::Ask { id: "1".into(), kind: ma_proto::Ui::Permission, title: "Do you want to proceed?".into(), body: vec![body.into()], options: vec![], whole, exact: false, form: None };
         assert_eq!(super::blind(&ask("echo ok", true)), None);
         assert_eq!(super::blind(&ask("echo ok", false)), Some("cut"));
         assert_eq!(super::blind(&ask("rm \u{202e}txt.exe", true)), Some("unseen"));

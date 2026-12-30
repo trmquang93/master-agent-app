@@ -99,13 +99,35 @@ After `welcome`: one `master` per window, then `ready`.
 | `said` | the master only: the last line of claude's latest answer (redacted, 200 characters at most); null before one, absent from an older Mac |
 | `draft`, `held` | text is typed on the Mac and not sent; a message of another session waits |
 | `chat` | `feed` has a transcript; else show `screen` |
-| `ask` | null, or `{"id","kind","title","body":[line],"options":[{"n","text","cursor"}],"blind"?}` |
+| `ask` | null, or `{"id","kind","title","body":[line],"options":[{"n","text","cursor"}],"blind"?,"form"?}` (see [Question forms](#question-forms)) |
 
 "Needs you" = `ask` not null.
 
 A Bash permission dialog taller than the pane is still shown whole when claude's hooks told exactly which command it asks about (every unsettled call, from `PreToolUse` or `PermissionRequest`, whose command ends like the visible lines has the same command, one of them was asked about by `PermissionRequest`, and no other tool waits for a permission): `body` is then `Bash command`, the request's other fields, the whole command and claude's warnings, and `ask.id` names that request too.
 
 `blind` is there when the device cannot be shown exactly what an answer would approve: `cut` (the dialog is taller than the pane, claude says it leaves something out, or its choices cannot be read), `redacted` (something that looks like a secret was taken out), `unseen` (characters that are not seen or that reorder the text). `options` is then empty, `answer` and every key but `Esc` and `C-c` are refused (`code:"blind"`): show "answer on the Mac" and a way to cancel.
+
+### Question forms
+
+A question of claude's question tool (AskUserQuestion) carries `form`; `title` is the question and `options` are the form's rows in the same order, written out (`label: description`, `[x]`/`[ ]` for a multiple choice) and ending in "Cancel the question", so a device that ignores `form` can still answer and cancel. Its `id` is over what the form says, not how the screen draws it: the highlight and the pane's width do not change it. The text comes from the tool's input as its hook told it when the screen shows that call, else from the screen. An older Mac, or a dialog that cannot be read as a form, sends no `form`.
+
+```
+form: {"tabs":[{"h","done"}], "at":<index of the question shown; tabs.length: the review page; null: not known>,
+       "question","header","multi","review",
+       "rows":[{"kind":"choice"|"other"|"next"|"submit"|"cancel","label","desc","on"}],
+       "text":<what stands in the text field>, "answers":[{"h","a"}], "max"?:<characters>}
+```
+
+| row | `answer` with its index as `choice` |
+|---|---|
+| `choice` | one choice: picks it and goes on; multiple choice: ticks or unticks it; review page: "Submit answers" or "Cancel" |
+| `other` | with `"text"` (one line, ≤ 2000 characters, ≤ `max` where the form has one): types it, and for a single choice sends it; a multiple choice ticks it. A longer one is refused (`bad_request`) with nothing typed. `""` takes out what the field holds. Without `text`: only moves the highlight |
+| `next`, `submit` | a multiple choice's way on |
+| `cancel` | Esc |
+
+`max` comes with a multiple choice: its ticks can only be read off the screen, so its typed answer stays short enough for the Mac's pane to go on showing every choice. A multiple choice with choices out of sight is `blind` (`cut`). A single choice takes the full 2000 characters in any pane that shows a few lines.
+
+Another question of the call: `keys` `Left`/`Right` with the `ask` id. They do nothing while the highlight is on the `other` or `next` row: send `Up` until it is on a `choice` first.
 
 ## Requests (device → hub)
 
@@ -128,7 +150,7 @@ A Bash permission dialog taller than the pane is still shown whole when claude's
 | `send` | ✓ | `master`, `pane`, `text`, `images` (≤ 4 base64, 5 MB each), `files` (≤ 4 ids of finished uploads), `queue` | `result`, `images`, `files` |
 | `upload` | ✓ | `master`, `pane`, `name`, `size`, `at`, `d` (base64, ≤ 1 MB of bytes), `upload` (the id, after the first piece) | `upload`, `have` |
 | `file` | | `master`, `pane`, `o`, `i`, `file` (the id), `at`; needs `control` | `at`, `size`, `d` |
-| `answer` | ✓ | `master`, `pane`, `ask` (id), `choice` (0-based index in `options`) | |
+| `answer` | ✓ | `master`, `pane`, `ask` (id), `choice` (0-based index in `options`), `text`? (a [form](#question-forms)'s typed answer) | |
 | `keys` | ✓ | `master`, `pane`, `keys` (≤ 8), `ask` while there is one | |
 | `devices` | | | `devices:[{"id","label","mode","connected","created_ms","last_seen_ms","tailscale","you"}]` |
 | `rename` | | `label` | |

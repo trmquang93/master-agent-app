@@ -2,6 +2,7 @@ use crate::config::{is_terminal_identity, Config};
 use crate::detect::{self, Inputs, S1};
 use crate::model_use;
 use crate::picker;
+use crate::question::{self, RowKind, MAX_ANSWER};
 use crate::pty::{self, PtyCtl};
 use crate::tap::{Frame, Remote, Tap};
 use crate::screen::{text_with_scrollback, Screen, ScreenEvent, Vt100Screen};
@@ -124,6 +125,12 @@ mod retype;
 
 /// After this long the same question on screen may be answered again: the first Enter did not take.
 const ANSWERED: Duration = Duration::from_secs(5);
+/// How much of a typed answer is typed before the screen is read again: a field that has grown past the pane shows only its end, so
+/// each piece must be seen while it is that end. The check reaches back `OVERLAP` characters into what was seen before.
+const PIECE: usize = 120;
+const OVERLAP: usize = 40;
+/// Characters deleted before the screen is read again.
+const ERASE: usize = crate::keys::MAX_KEYS;
 
 /// What an attach needs of one pane.
 pub struct Snap {
@@ -948,12 +955,100 @@ impl Pane {
     /// not the dialog takes digits). Another command under the same title and choices is another question: nothing is typed. Returns how
     /// many keys were sent.
     pub fn answer_ask(&self, id: &str, choice: usize) -> Result<usize, ApiErr> {
+        self.answer_ask_with(id, choice, None)
+    }
+
+    /// [`Pane::answer_ask`] for a form of claude's question tool: its "Cancel" row is Esc, and its text field takes `text` (without one
+    /// only the highlight goes there: an Enter on an empty field answers nothing; an empty one takes out what the field holds). A text
+    /// longer than the field may take is refused before a key is typed: never a part of it.
+    pub fn answer_ask_with(&self, id: &str, choice: usize, text: Option<&str>) -> Result<usize, ApiErr> {
         let _one = self.away.lock().unwrap();
         let ask = self.check_seen(Some(id))?.ok_or_else(changed)?;
+        let form = ask.form.as_ref();
+        let kind = form.and_then(|f| f.rows.get(choice)).map(|r| r.kind);
+        let text = text.filter(|_| kind == Some(RowKind::Other)).map(one_line);
+        let max = form.map(|f| f.max).filter(|m| *m > 0).unwrap_or(MAX_ANSWER);
+        if text.as_ref().is_some_and(|t| t.chars().count() > max) {
+            return Err(ApiErr::new(code::BAD_REQUEST, format!("the answer is too long: at most {max} characters here. Nothing was typed")));
+        }
+        if kind == Some(RowKind::Cancel) {
+            return self.send_keys(&["Esc".to_string()]);
+        }
         let (Some(_), Some(at)) = (ask.options.get(choice), ask.options.iter().position(|o| o.cursor)) else { return Err(changed()) };
         let mut keys: Vec<String> = vec![(if choice > at { "Down" } else { "Up" }).to_string(); choice.abs_diff(at)];
+        if kind == Some(RowKind::Other) {
+            let moved = if keys.is_empty() { 0 } else { self.send_keys(&keys)? };
+            // nothing to type, and nothing to take out
+            let held = form.is_some_and(|f| !f.text.is_empty() || f.rows[choice].on);
+            let Some(text) = text.filter(|t| !t.is_empty() || held) else { return Ok(moved) };
+            return self.type_answer(&ask, choice, &text).map(|n| moved + n);
+        }
         keys.push("Enter".into());
         self.confirm(&ask.id, &keys)
+    }
+
+    /// Put `text` in the form's text field, where the highlight was just sent. Every step waits for the screen to show the one before it:
+    /// typed anywhere else, the words would choose by their digits, or go to claude as a message.
+    fn type_answer(&self, ask: &detect::Ask, row: usize, text: &str) -> Result<usize, ApiErr> {
+        let lost = || ApiErr::new(code::BUSY, "the answer could not be typed: look at the question again");
+        let input = self.st.lock().unwrap().s1.question.clone();
+        let same = |f: &question::Form| ask.form.as_ref().is_some_and(|a| a.question == f.question && a.at == f.at);
+        // the highlight is on the field: the form says so, or the field has grown past the pane and only its end is left to read
+        let on_field = |rows: &[String]| match question::read(rows, input.as_ref()) {
+            Some(r) => (same(&r.form) && r.form.rows.get(row).is_some_and(|x| x.cursor && x.kind == RowKind::Other))
+                .then(|| Field::Form { text: question::bare(&r.form.text), whole: r.whole }),
+            None => question::field_tail(rows).map(Field::End),
+        };
+        let mut field = self.until(&on_field).ok_or_else(lost)?;
+        let mut sent = 0;
+        if !field.empty() {
+            (field, sent) = self.erase(&on_field).ok_or_else(lost)?;
+        }
+        if text.is_empty() {
+            return Ok(sent);
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let mut typed = String::new();
+        for piece in chars.chunks(PIECE) {
+            let piece: String = piece.iter().collect();
+            typed.push_str(&piece);
+            self.write_internal(piece.as_bytes());
+            sent += piece.len();
+            let (want, reach) = (question::bare(&typed), question::bare(&piece).chars().count() + OVERLAP);
+            let Some(seen) = self.until(|rows| on_field(rows).filter(|f| f.holds(&want, reach))) else {
+                // a part of an answer is not left in the box, where an Enter on the Mac would send it
+                let _ = self.erase(&on_field);
+                return Err(lost());
+            };
+            field = seen;
+        }
+        if ask.form.as_ref().is_some_and(|f| f.multi) {
+            // a multiple choice ticks what is typed and is sent by its "Next" or "Submit" row, so the form must go on reading
+            if !matches!(field, Field::Form { whole: true, .. }) {
+                let _ = self.erase(&on_field);
+                return Err(ApiErr::new(code::BAD_REQUEST, "the answer is too long for the pane on the Mac: nothing was added"));
+            }
+        } else {
+            sent += self.send_keys(&["Enter".to_string()])?;
+        }
+        Ok(sent)
+    }
+
+    /// Take out all that stands in the text field the highlight is on, however much of it the pane shows. None: it would not go.
+    fn erase(&self, on_field: &impl Fn(&[String]) -> Option<Field>) -> Option<(Field, usize)> {
+        // the caret can be anywhere: to the end of the text, then back over it
+        let mut sent = self.send_keys(&["C-e".to_string()]).ok()?;
+        // (far past the longest answer taken from a device: somebody at the Mac may have typed more)
+        for _ in 0..10 * MAX_ANSWER / ERASE {
+            let before = self.st.lock().unwrap().screen.rows();
+            on_field(&before)?;
+            sent += self.send_keys(&vec!["Backspace".to_string(); ERASE]).ok()?;
+            let now = self.until(|rows| on_field(rows).filter(|f| f.empty() || rows != before.as_slice()))?;
+            if now.empty() {
+                return Some((now, sent));
+            }
+        }
+        None
     }
 
     /// Type keys that confirm the question `id`, once.
@@ -1482,11 +1577,45 @@ fn shown(ask: Option<detect::Ask>) -> Value {
         // no choices to tap on a question that cannot be approved
         let options: Vec<Value> = a.options.iter().filter(|_| blind.is_none()).map(|o| json!({"n": o.n, "text": o.text, "cursor": o.cursor})).collect();
         let mut v = json!({"id": a.id, "lines": a.body, "title": a.title, "options": options});
+        if let Some(form) = a.form.as_ref().filter(|_| blind.is_none()) {
+            v["form"] = serde_json::to_value(form).unwrap_or_default();
+        }
         if let Some(why) = blind {
             v["blind"] = why.into();
         }
         v
     })
+}
+
+/// The words of a typed answer as they can be typed: one line, no control characters.
+fn one_line(text: &str) -> String {
+    let words: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    words.trim().to_string()
+}
+
+/// The text field of a question as the screen shows it, while the highlight is on it. The texts are [`question::bare`].
+enum Field {
+    /// the form reads; `whole`: with nothing of it out of sight that matters
+    Form { text: String, whole: bool },
+    /// only the end of the field's text is on screen
+    End(String),
+}
+
+impl Field {
+    fn empty(&self) -> bool {
+        matches!(self, Field::Form { text, .. } if text.is_empty())
+    }
+
+    /// The field holds `want`: all of it where the form reads; else the screen ends with its last `reach` characters.
+    fn holds(&self, want: &str, reach: usize) -> bool {
+        match self {
+            Field::Form { text, .. } => text == want,
+            Field::End(shown) => {
+                let skip = want.chars().count().saturating_sub(reach);
+                shown.ends_with(&want.chars().skip(skip).collect::<String>())
+            }
+        }
+    }
 }
 
 fn no_claude(pane: u32) -> ApiErr {
@@ -1778,6 +1907,213 @@ mod tests {
         assert!(!p.settled(&id));
         stand(&p);
         assert_eq!(p.answer_ask(&id, 0).unwrap(), 1);
+    }
+
+    fn draw(p: &super::Pane, text: &str) {
+        p.feed(b"\x1b[2J\x1b[H");
+        p.feed(text.replace('\n', "\r\n").as_bytes());
+    }
+
+    fn asked(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/../../fixtures/asks/{name}.txt", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    /// claude's question tool: a device is shown the question's own choices, not the screen, and its taps move the highlight to them.
+    #[test]
+    fn a_question_form_is_answered_by_its_rows_and_cancelled_by_its_last_one() {
+        let p = local();
+        p.st.lock().unwrap().proc = super::Proc::Alive;
+        p.on_hook("UserPromptSubmit", &serde_json::json!({}));
+        draw(&p, &asked("form_multi"));
+        let ask = p.state()["ask"].clone();
+        assert_eq!(ask["title"], "Which formats should it write?", "{ask}");
+        let texts: Vec<&str> = ask["options"].as_array().unwrap().iter().map(|o| o["text"].as_str().unwrap()).collect();
+        assert_eq!(texts[..3], ["[ ] CSV: For spreadsheets", "[ ] JSON: For other programs", "[ ] PDF: For printing"]);
+        assert_eq!(texts[4..], ["Next question", "Cancel the question"]);
+        assert_eq!((ask["form"]["multi"].as_bool(), ask["form"]["rows"].as_array().unwrap().len()), (Some(true), 6));
+        let id = ask["id"].as_str().unwrap().to_string();
+        // the highlight moved on the Mac: the same question
+        draw(&p, &asked("form_multi_next"));
+        assert_eq!(p.ask().unwrap().id, id);
+        // from "Next" back up to JSON, and Enter ticks it
+        assert_eq!(p.answer_ask(&id, 1).unwrap(), b"\x1b[A\x1b[A\x1b[A\r".len());
+        draw(&p, &asked("form_multi"));
+        let id = p.ask().unwrap().id;
+        p.answered.lock().unwrap().take();
+        assert_eq!(p.answer_ask(&id, 5).unwrap(), 1, "the Cancel row is Esc");
+        // the text field with nothing to type: the highlight goes there, and no Enter
+        assert_eq!(p.answer_ask(&id, 3).unwrap(), b"\x1b[B\x1b[B\x1b[B".len());
+    }
+
+    #[test]
+    fn a_typed_answer_is_sent_only_once_the_screen_shows_it_in_the_field() {
+        let p = local();
+        p.st.lock().unwrap().proc = super::Proc::Alive;
+        p.on_hook("UserPromptSubmit", &serde_json::json!({}));
+        // a single question with the highlight on its empty field
+        let empty = asked("form_single_narrow").replace("❯ 1.", "  1.").replace("    4.", "  ❯ 4.");
+        draw(&p, &empty);
+        let id = p.ask().unwrap().id;
+        // nothing shows the words: no Enter
+        assert_eq!(p.answer_ask_with(&id, 3, Some("Once 4 items are saved")).unwrap_err().code, ma_proto::code::BUSY);
+        draw(&p, &empty);
+        let claude = {
+            let (p, empty) = (p.clone(), empty.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                draw(&p, &empty.replace("Type something else", "Once 4 items are saved"));
+            })
+        };
+        let typed = "Once 4 items are saved";
+        assert_eq!(p.answer_ask_with(&id, 3, Some("Once 4\nitems are saved")).unwrap(), typed.len() + 1, "one line, then Enter");
+        claude.join().unwrap();
+    }
+
+    /// claude's question tool as 2.1.358 draws a single choice on an 80x24 pane (fixtures/asks/form_long_field.txt): a text field that
+    /// has grown past the pane shows only its end, with no number and no highlight mark.
+    #[derive(Default)]
+    struct FieldModel {
+        at: usize,
+        text: Vec<char>,
+        entered: Vec<String>,
+        /// the nth write of text is lost (0: none)
+        loses: usize,
+        writes: usize,
+        keys: usize,
+    }
+
+    #[derive(Default)]
+    struct FieldClaude {
+        pane: std::sync::OnceLock<std::sync::Weak<super::Pane>>,
+        model: std::sync::Mutex<FieldModel>,
+    }
+
+    const CHOICES: [&str; 3] = ["On click", "After 1 minute", "At midnight"];
+    const ASKED: &str = "When should the export start?";
+
+    impl FieldClaude {
+        fn draw_now(&self) {
+            let m = self.model.lock().unwrap();
+            let mark = |i: usize| if m.at == i { "  ❯ " } else { "    " };
+            let mut lines = vec!["─".repeat(80), format!("  {ASKED}")];
+            lines.extend(CHOICES.iter().enumerate().map(|(i, c)| format!("{}{}. {c}", mark(i), i + 1)));
+            let text: Vec<String> = m.text.chunks(70).map(|c| c.iter().collect()).collect();
+            lines.push(format!("{}4. {}", mark(3), text.first().map_or("Type something else", String::as_str)));
+            lines.extend(text.iter().skip(1).map(|l| format!("       {l}")));
+            if m.at == 3 && lines.len() + 2 > 24 {
+                let gone = lines.len() - 21;
+                lines.drain(..gone);
+                lines.push(format!(" ↑ {gone} more lines · +3 more options"));
+            } else {
+                lines.truncate(22);
+                lines.push(String::new());
+            }
+            lines.push(if m.at == 3 { "  enter to submit · ctrl+g to edit in VS Code · esc to cancel" } else { "  ↑/↓ to navigate · enter to select · esc to cancel" }.into());
+            drop(m);
+            let pane = self.pane.get().unwrap().upgrade().unwrap();
+            draw(&pane, &lines.join("\n"));
+        }
+    }
+
+    impl crate::tap::Remote for FieldClaude {
+        fn input(&self, _: u32, bytes: &[u8]) {
+            {
+                let mut m = self.model.lock().unwrap();
+                m.keys += 1;
+                let text = std::str::from_utf8(bytes).unwrap();
+                if text.starts_with('\x1b') {
+                    for k in text.split('\x1b').skip(1) {
+                        m.at = if k.ends_with('A') { m.at.saturating_sub(1) } else { (m.at + 1).min(3) };
+                    }
+                } else if text == "\r" {
+                    let said = m.text.iter().collect();
+                    m.entered.push(said);
+                } else if text.starts_with('\x7f') {
+                    let left = m.text.len().saturating_sub(bytes.len());
+                    m.text.truncate(left);
+                } else if m.at == 3 && text != "\x05" {
+                    m.writes += 1;
+                    if m.writes != m.loses {
+                        m.text.extend(text.chars());
+                    }
+                }
+            }
+            self.draw_now();
+        }
+        fn resize(&self, _: u32, _: u16, _: u16) {}
+        fn respawn(&self, _: u32, _: Vec<String>) {}
+        fn shutdown(&self) {}
+        fn restart(&self) {}
+        fn drain(&self, _: bool) {}
+        fn update(&self, _: &str) {}
+        fn layout_reply(&self, _: u64, _: Result<serde_json::Value, String>) {}
+        fn account(&self, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            Err("fake".into())
+        }
+    }
+
+    /// A pane on that fake, stopped on its question with `held` already in the field.
+    fn field_pane(held: &str, loses: usize) -> (std::sync::Arc<super::Pane>, std::sync::Arc<FieldClaude>, String) {
+        let claude = std::sync::Arc::new(FieldClaude::default());
+        *claude.model.lock().unwrap() = FieldModel { text: held.chars().collect(), loses, ..FieldModel::default() };
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let spec = ma_proto::SpawnReq { name: "w".into(), argv: vec![], rows: Some(24), cols: Some(80), ..ma_proto::SpawnReq::default() };
+        let cfg = crate::config::Config { question_settle_ms: 0, ..Default::default() };
+        let p = super::Pane::build(1, spec, std::sync::Arc::new(cfg), tx, None, Some(claude.clone()));
+        claude.pane.set(std::sync::Arc::downgrade(&p)).ok().unwrap();
+        p.st.lock().unwrap().proc = super::Proc::Alive;
+        p.on_hook("UserPromptSubmit", &serde_json::json!({}));
+        let options: Vec<_> = CHOICES.iter().map(|c| serde_json::json!({"label": c})).collect();
+        p.on_hook("PreToolUse", &serde_json::json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": ASKED, "header": "Start", "options": options}]}}));
+        claude.draw_now();
+        let id = p.ask().unwrap().id;
+        (p, claude, id)
+    }
+
+    fn words(n: usize) -> String {
+        let all: String = (0..n / 20 + 1).map(|i| format!("w{i:03} is a demo word. ")).collect();
+        all[..n].trim().to_string()
+    }
+
+    #[test]
+    fn an_answer_far_longer_than_the_pane_is_typed_whole_and_sent_once() {
+        let (p, claude, id) = field_pane("", 0);
+        let answer = words(2000);
+        p.answer_ask_with(&id, 3, Some(&answer)).unwrap();
+        assert_eq!(claude.model.lock().unwrap().entered, [answer]);
+    }
+
+    /// Text left in the field (typed on the Mac, or by a try that failed) shows only its end: all of it goes before the new answer.
+    #[test]
+    fn all_of_a_long_text_in_the_field_is_taken_out_first() {
+        let (p, claude, id) = field_pane(&words(1800), 0);
+        p.answer_ask_with(&id, 3, Some("Only this")).unwrap();
+        assert_eq!(claude.model.lock().unwrap().entered, ["Only this"]);
+    }
+
+    #[test]
+    fn an_answer_that_did_not_arrive_whole_is_neither_sent_nor_left_in_the_field() {
+        let (p, claude, id) = field_pane("", 9);
+        assert_eq!(p.answer_ask_with(&id, 3, Some(&words(1800))).unwrap_err().code, ma_proto::code::BUSY);
+        let m = claude.model.lock().unwrap();
+        assert!(m.entered.is_empty() && m.text.is_empty(), "{:?} {}", m.entered, m.text.len());
+    }
+
+    #[test]
+    fn an_answer_over_the_limit_is_refused_before_a_key() {
+        let (p, claude, id) = field_pane("", 0);
+        assert_eq!(p.answer_ask_with(&id, 3, Some(&"x".repeat(2001))).unwrap_err().code, ma_proto::code::BAD_REQUEST);
+        assert_eq!(claude.model.lock().unwrap().keys, 0);
+        // a multiple choice takes what its pane can go on showing
+        let p = local();
+        p.st.lock().unwrap().proc = super::Proc::Alive;
+        p.on_hook("UserPromptSubmit", &serde_json::json!({}));
+        draw(&p, &asked("form_multi"));
+        let ask = p.ask().unwrap();
+        let max = ask.form.as_ref().unwrap().max;
+        assert!(max > 0 && max < 2000, "{max}");
+        assert_eq!(p.answer_ask_with(&ask.id, 3, Some(&"x".repeat(max + 1))).unwrap_err().code, ma_proto::code::BAD_REQUEST);
+        assert_eq!(p.ask().unwrap().id, ask.id);
     }
 
     /// `local` as it runs for real: a question must stand before it is acted on (here a minute, so no clock can pass it by itself).

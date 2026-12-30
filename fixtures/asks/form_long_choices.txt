@@ -1,0 +1,11 @@
+  When should the export start? You must still be able to cancel it.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Start ✔   Formats   Who   Submit
+
+  When should the export start? You must still be able to cancel it.
+  ❯ 1. On click (Recommended)
+       Starts only when someone clicks Export or asks for a file; closing,
+       cancelling or deleting before that stays possible
+  +3 more options
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

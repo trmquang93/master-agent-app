@@ -1,0 +1,15 @@
+  options: "Owner only" description "Just the person who made it"; "Any
+  member" description "Everyone on the team".
+
+────────────────────────────────────────────────────────────
+  Ask  Start ✔   Formats   Who   Submit
+
+  Start:    After the list has 4 recipes, and the owner
+            clearly presses start
+  Formats:  Not answered
+  Who:      Not answered
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ←/→ to switch · enter to select · esc to cancel

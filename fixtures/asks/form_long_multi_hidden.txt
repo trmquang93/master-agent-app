@@ -1,0 +1,11 @@
+⏺ When should the export start? You must still be able to cancel it.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Start   Formats ✔   Who   Submit
+
+  Which formats should it write?
+  ❯ 1. [✔] CSV
+           For spreadsheets
+       Next
+  +3 more options · Option 4 selected
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel
