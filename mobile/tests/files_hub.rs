@@ -53,6 +53,26 @@ fn cards(app: &App, key: &Key, k: &str) -> Vec<(u64, u64, String, String, String
     items.iter().filter(|e| e.k == k).flat_map(|e| files::listed(e).into_iter().map(|f| (e.o, e.i, f.id.to_string(), f.name.to_string(), f.kind.to_string()))).collect()
 }
 
+/// Taps what opens a file and gives the copy that was shown: the app's own screen for markdown (closed again), else the phone's viewer.
+/// Whichever it is, markdown is only ever on the app's own screen.
+fn fetch(app: &mut App, tap: &str) -> String {
+    let opened = |a: &mut App| a.rt.plugin::<Photos>().unwrap().opened.clone();
+    let before = opened(app).len();
+    app.tap(tap);
+    app.until("the file is shown", |a| a.rt.app.reader.is_some() || opened(a).len() > before);
+    match app.rt.app.reader.as_ref().map(|d| d.path.clone()) {
+        Some(path) => {
+            app.tap("close-doc");
+            path
+        }
+        None => {
+            let path = opened(app).pop().expect("the viewer has it");
+            assert!(!path.ends_with(".md"), "markdown went to the phone's viewer: {path}");
+            path
+        }
+    }
+}
+
 fn run(name: &str, over_relay: bool) {
     let Ok(bin) = std::env::var("MA_HUB_BIN") else {
         eprintln!("skipped: set MA_HUB_BIN to a master-agent binary");
@@ -115,13 +135,42 @@ fn run(name: &str, over_relay: bool) {
     app.until("four cards under the answer", |a| cards(a, &key, "assistant").len() == 4);
     let shown = cards(&app, &key, "assistant");
     assert_eq!(shown.iter().map(|c| c.4.as_str()).collect::<Vec<_>>(), ["video", "pdf", "text", "zip"]);
-    for (n, (o, i, id, name, _)) in shown.iter().enumerate() {
-        app.tap(&format!("open-file:{o}:{i}:{id}"));
-        app.until("the viewer has it", |a| a.rt.plugin::<Photos>().unwrap().opened.len() == n + 1);
-        let got = app.rt.plugin::<Photos>().unwrap().opened[n].clone();
+    for (o, i, id, name, _) in &shown {
+        let got = fetch(&mut app, &format!("open-file:{o}:{i}:{id}"));
         assert!(got.ends_with(name.as_str()), "{got}");
         assert_eq!(std::fs::read(&got).unwrap(), std::fs::read(cwd.join(name)).unwrap(), "{name}");
     }
+
+    // the link line show_picture gives back: the same file, drawn the same way
+    let linked = format!("file://{}", cwd.join("notes.md").display());
+    let answer = format!("Shown: [the notes again]({linked})");
+    writeln!(t, "{}", json!({"type": "assistant", "cwd": cwd, "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": answer}]}})).unwrap();
+    app.until("the link is in the chat", |a| a.see().contains(&format!("link:{linked}")));
+    assert!(fetch(&mut app, &format!("link:{linked}")).ends_with("notes.md"));
+
+    // ---- paths the answer only writes: no card, a tap asks the Mac for the file -----------------------------------------------------
+    let report = ".local/reports/games-analytics-plan-2026-12-30.md";
+    std::fs::create_dir_all(cwd.join(".local/reports")).unwrap();
+    std::fs::write(cwd.join(report), "# Plan\n").unwrap();
+    std::fs::write(cwd.join(".env"), "A=1\n").unwrap();
+    std::fs::write(cwd.join("credentials.json"), "{}").unwrap();
+    let absolute = cwd.join("notes.md").display().to_string();
+    let answer = format!("Chi tiết: `{report}`. Also {absolute} and `config/.env`, `credentials.json`, `gone.md`.");
+    writeln!(t, "{}", json!({"type": "assistant", "cwd": cwd, "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": answer}]}})).unwrap();
+    app.until("the answer is in the chat", |a| a.rt.app.chats.get(&key).is_some_and(|c| c.items.iter().any(|e| e.text.starts_with("Chi tiết"))));
+    assert!(app.see().contains(&format!("link:{report}")), "{}", app.see());
+    let got = fetch(&mut app, &format!("link:{report}"));
+    assert_eq!(std::fs::read_to_string(&got).unwrap(), "# Plan\n");
+    assert!(fetch(&mut app, &format!("link:{absolute}")).ends_with("notes.md"));
+    let before = app.rt.plugin::<Photos>().unwrap().opened.len();
+    // refused, and not there: each says so, nothing is opened
+    std::fs::create_dir_all(cwd.join("config")).unwrap();
+    std::fs::write(cwd.join("config/.env"), "A=1\n").unwrap();
+    for (path, why) in [("config/.env", "does not send that file"), ("credentials.json", "does not send that file"), ("gone.md", "not on the Mac")] {
+        app.tap(&format!("link:{path}"));
+        app.until(why, |a| a.rt.app.download.is_none() && a.see().contains(why));
+    }
+    assert!(app.rt.app.reader.is_none() && app.rt.plugin::<Photos>().unwrap().opened.len() == before);
     let _ = std::fs::remove_file(&log);
 }
 

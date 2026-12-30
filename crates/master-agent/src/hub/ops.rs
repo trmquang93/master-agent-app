@@ -120,10 +120,23 @@ pub fn handle(m: &Manager, images: &remote::images::Store, req: &Value) -> Value
             if req["pics"] != true {
                 return no("view_only", "this device may only view");
             }
-            let (Some(o), Some(i), Some(id), Some(at)) = (req["o"].as_u64(), req["i"].as_u64(), req["file"].as_str(), req["at"].as_u64()) else { return no("bad_request", "which file?") };
-            let Some(found) = transcript().and_then(|p| remote::feed::file(&p, o, i, id, &remote::pics::Pics::new())) else { return no("file", "That file is not there any more.") };
+            let (Some(o), Some(i), Some(at)) = (req["o"].as_u64(), req["i"].as_u64(), req["at"].as_u64()) else { return no("bad_request", "which file?") };
+            // a file the feed listed by its id, or a path the answer names
+            let pics = remote::pics::Pics::new();
+            let found = match (req["file"].as_str(), req["path"].as_str()) {
+                (Some(id), _) => transcript().and_then(|p| remote::feed::file(&p, o, i, id, &pics)).ok_or(("file", "That file is not there any more.".to_string())),
+                (None, Some(written)) => match transcript() {
+                    Some(p) => remote::feed::file_at(&p, o, i, written, pics.home(), Some(pane.launch().0.as_path())),
+                    None => Err(("file", "That file is not there any more.".to_string())),
+                },
+                (None, None) => return no("bad_request", "which file?"),
+            };
+            let found = match found {
+                Ok(f) => f,
+                Err((code, why)) => return no(code, why),
+            };
             match remote::files::piece(&found, at, req["relayed"] == true) {
-                Ok((bytes, size)) => json!({"ok": true, "at": at, "size": size, "d": remote::secret::B64.encode(bytes)}),
+                Ok((bytes, size)) => json!({"ok": true, "at": at, "size": size, "d": remote::secret::B64.encode(bytes), "id": found.id, "n": found.name, "k": found.kind}),
                 Err((code, why)) => no(code, why),
             }
         }

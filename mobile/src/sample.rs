@@ -312,7 +312,12 @@ impl Sample {
             }
             "file" => {
                 let bytes = b"Demo file: on a real Mac, this is the file itself.";
-                done(json!({"at": 0, "size": bytes.len(), "d": base64::engine::general_purpose::STANDARD.encode(bytes)}), None, None)
+                let mut answer = json!({"at": 0, "size": bytes.len(), "d": base64::engine::general_purpose::STANDARD.encode(bytes)});
+                // a tapped path is answered with what the file is, too
+                if let Some(path) = req["path"].as_str() {
+                    (answer["id"], answer["n"], answer["k"]) = ("de30".into(), path.rsplit('/').next().unwrap_or(path).into(), "text".into());
+                }
+                done(answer, None, None)
             }
             "send" => {
                 if p["ask"].is_object() {

@@ -3,7 +3,7 @@
 mod common;
 use common::{start, App};
 use ma_mobile::files::{self, Attached};
-use ma_mobile::model::FileLimits;
+use ma_mobile::model::{Entry, FileLimits};
 use ma_mobile::photos::{Photos, FAKE_FILE};
 use ma_mobile::{Key, OLD_MAC};
 use rustcanvas::PluginEvent;
@@ -70,6 +70,30 @@ fn a_video_is_attached_sent_in_pieces_listed_and_opened() {
     app.tap(&format!("open-file:{o}:{i}:{id}"));
     assert_eq!(app.rt.plugin::<Photos>().unwrap().opened, [path.clone(), path]);
     assert!(app.rt.app.download.is_none());
+}
+
+#[test]
+fn a_tapped_path_is_asked_of_the_mac_by_the_answer_that_names_it() {
+    let mut app = chat("file-path");
+    let path = ".local/reports/games-analytics-plan-2026-12-30.md";
+    let key = shop(6);
+    let e = Entry { k: "assistant".into(), text: format!("Chi tiết: `{path}`."), o: 1 << 40, ..Entry::default() };
+    app.rt.app.chats.get_mut(&key).expect("a chat").items.push(e);
+    app.settle();
+    assert!(app.see().contains(&format!("link:{path}")), "{}", app.see());
+    app.tap(&format!("link:{path}"));
+    // markdown is drawn by the app, not handed to the phone's viewer
+    app.until("the file is on the screen", |a| a.rt.app.reader.is_some());
+    let doc = app.rt.app.reader.as_ref().unwrap();
+    assert!(doc.name == "games-analytics-plan-2026-12-30.md" && doc.text.starts_with("Demo file"), "{} {}", doc.name, doc.text);
+    assert!(app.rt.plugin::<Photos>().unwrap().opened.is_empty());
+
+    // from there the phone's viewer shares it, and it closes back onto the chat
+    let file = app.rt.app.reader.as_ref().unwrap().path.clone();
+    app.tap("share-doc");
+    assert_eq!(app.rt.plugin::<Photos>().unwrap().opened, [file]);
+    app.tap("close-doc");
+    assert!(app.rt.app.reader.is_none() && app.see().contains(&format!("link:{path}")), "{}", app.see());
 }
 
 #[test]

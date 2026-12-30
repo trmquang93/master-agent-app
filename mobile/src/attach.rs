@@ -231,7 +231,7 @@ impl Phone {
         let Some((name, kind, size)) = listed else { return };
         let path = files::place(&self.files_dir, id, &name);
         if path.is_file() {
-            return photos::open(cx, &path.to_string_lossy(), &name, &kind);
+            return self.present(&path, &name, &kind, cx);
         }
         if self.download.take().is_some_and(|d| d.id == id && d.key == key) {
             return;
@@ -243,13 +243,17 @@ impl Phone {
             return self.say(&over_relay(l.relay_max), cx);
         }
         self.download_gen += 1;
-        self.download = Some(Download { key, at, id: id.into(), name, kind, got: 0, size: 0, gen: self.download_gen });
+        self.download = Some(Download { key, at, id: id.into(), name, kind, got: 0, size: 0, gen: self.download_gen, path: None });
         self.pump_download(cx);
     }
 
     fn pump_download(&mut self, cx: &mut Cx) {
         let Some(d) = &self.download else { return };
-        let req = json!({"op": "file", "master": d.key.master, "pane": d.key.pane, "o": d.at.0, "i": d.at.1, "file": d.id, "at": d.got});
+        let mut req = json!({"op": "file", "master": d.key.master, "pane": d.key.pane, "o": d.at.0, "i": d.at.1, "at": d.got});
+        match &d.path {
+            Some(path) => req["path"] = path.as_str().into(),
+            None => req["file"] = d.id.as_str().into(),
+        }
         let (mac, gen) = (d.key.mac.clone(), d.gen);
         self.request(&mac, req, Pending::File { gen }, cx);
     }
@@ -259,13 +263,31 @@ impl Phone {
         let Some(d) = self.download.as_mut().filter(|d| d.gen == gen) else { return };
         let code = msg["code"].as_str().unwrap_or("");
         if msg["ok"] != true {
-            let why = if code == "unknown_op" { OLD_MAC.to_string() } else { refusal(code, msg) };
+            // (a Mac before tapped paths drops `path` and asks which file)
+            let why = if code == "unknown_op" || (code == "bad_request" && d.path.is_some()) { OLD_MAC.to_string() } else { refusal(code, msg) };
             self.download = None;
             return self.say(&why, cx);
+        }
+        if d.path.is_some() {
+            let id = msg["id"].as_str().filter(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or("");
+            if d.got == 0 {
+                d.id = id.into();
+                d.name = msg["n"].as_str().unwrap_or(&d.name).to_string();
+                d.kind = msg["k"].as_str().unwrap_or("").to_string();
+            }
+            if id.is_empty() || id != d.id {
+                self.download = None;
+                return self.say("That file changed while it was read. Tap it again.", cx);
+            }
         }
         let bytes = msg["d"].as_str().and_then(|s| crate::wire::B64.decode(s).ok()).unwrap_or_default();
         let size = msg["size"].as_u64().unwrap_or(0);
         let path = files::place(&self.files_dir, &d.id, &d.name);
+        // a tapped path that was fetched before: the same file is here already
+        if d.path.is_some() && d.got == 0 && path.is_file() {
+            let d = self.download.take().expect("just read");
+            return self.show_fetched(d, &path, cx);
+        }
         let part = path.with_extension("part-of-a-file");
         let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| {
             let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(d.got == 0).open(&part)?;
@@ -285,13 +307,51 @@ impl Phone {
         if std::fs::rename(&part, &path).is_err() {
             return self.say("No room on this phone for that file.", cx);
         }
+        self.show_fetched(d, &path, cx);
+    }
+
+    /// A file that is on the phone: markdown is drawn here, the rest is the phone's viewer's.
+    fn present(&mut self, path: &std::path::Path, name: &str, kind: &str, cx: &mut Cx) {
+        let at = path.to_string_lossy().into_owned();
+        match files::markdown_text(name, path) {
+            Some(text) => {
+                cx.dismiss_keyboard();
+                self.reader = Some(files::Reader { name: name.into(), path: at, kind: kind.into(), text });
+            }
+            None => photos::open(cx, &at, name, kind),
+        }
+    }
+
+    fn show_fetched(&mut self, d: Download, path: &std::path::Path, cx: &mut Cx) {
         // over whatever the person went on to, a viewer must not appear
         if self.open_chat() == Some(&d.key) && !self.away && !self.locked(&d.key) {
-            photos::open(cx, &path.to_string_lossy(), &d.name, &d.kind);
+            self.toast = None;
+            self.present(path, &d.name, &d.kind, cx);
         } else {
             self.say(&format!("{} is here: tap it to open.", d.name), cx);
         }
         cx.animate(50.0);
+    }
+
+    /// A tap on a file path of an answer that no card stands for: the Mac is asked for it by the answer that names it.
+    pub(crate) fn open_path(&mut self, to: &str, cx: &mut Cx) {
+        if !crate::paths::is_file(to) {
+            return;
+        }
+        let Some(key) = self.open_chat().cloned() else { return };
+        let named = self.chats.get(&key).and_then(|c| c.items.iter().rev().find(|e| e.k == "assistant" && e.from.is_null() && e.text.contains(to)));
+        let Some(at) = named.map(|e| (e.o, e.i)) else { return };
+        if self.download.as_ref().is_some_and(|d| d.key == key && d.path.as_deref() == Some(to)) {
+            return;
+        }
+        if !self.mac(&key.mac).is_some_and(|m| m.net == Net::Online) {
+            return self.say("Your Mac is not answering.", cx);
+        }
+        let name = files::local_name(to);
+        self.say(&format!("Opening {name}…"), cx);
+        self.download_gen += 1;
+        self.download = Some(Download { key, at, id: String::new(), name, kind: String::new(), got: 0, size: 0, gen: self.download_gen, path: Some(to.into()) });
+        self.pump_download(cx);
     }
 
     /// A link of an answer that names a listed file.

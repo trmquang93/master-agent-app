@@ -13,6 +13,7 @@ pub use attach::OLD_MAC;
 pub mod outbox;
 pub mod secret;
 pub mod links;
+pub mod paths;
 pub mod pictures;
 pub mod push;
 pub mod remote;
@@ -167,6 +168,9 @@ pub enum Action {
     ViewPic(String),
     ZoomPic,
     ClosePic,
+    /// The markdown file on the full screen: closed, or handed to the phone's viewer to share.
+    CloseDoc,
+    ShareDoc,
     /// the picture at this place of the set on the full screen
     GoPic(usize),
     /// A link of an answer that was tapped, as written.
@@ -528,6 +532,8 @@ pub struct Phone {
     /// the pictures of the chats the canvas holds, by name, with their size in pixels ((0, 0): one that cannot be drawn)
     pub pictures: std::collections::HashMap<String, (u32, u32)>,
     pub viewer: Option<pictures::Viewer>,
+    /// a markdown file on the full screen
+    pub reader: Option<files::Reader>,
     /// the one full picture kept, the last looked at
     pub full: Option<pictures::Full>,
     screen_size: std::cell::Cell<(f32, f32)>,
@@ -664,6 +670,7 @@ impl App for Phone {
             files_dir,
             pictures: Default::default(),
             viewer: None,
+            reader: None,
             full: None,
             screen_size: Default::default(),
             layout: 1,
@@ -818,6 +825,9 @@ impl App for Phone {
     }
 
     fn back(&self) -> Option<Action> {
+        if self.reader.is_some() {
+            return Some(Action::CloseDoc);
+        }
         if self.viewer.is_some() {
             return Some(Action::ClosePic);
         }
@@ -832,10 +842,10 @@ impl App for Phone {
     }
 
     fn back_drag(&mut self, event: BackDrag, cx: &mut Cx) -> bool {
-        // the swipe back from the edge closes the picture; the chat under it stays where it is
-        if self.viewer.is_some() {
+        // the swipe back from the edge closes the picture or the file; the chat under it stays where it is
+        if self.viewer.is_some() || self.reader.is_some() {
             if matches!(event, BackDrag::Commit { .. }) {
-                self.viewer = None;
+                (self.viewer, self.reader) = (None, None);
             }
             return true;
         }
@@ -959,6 +969,8 @@ impl App for Phone {
             A::ViewPic(name) => format!("view:{name}"),
             A::ZoomPic => "zoom-pic".into(),
             A::ClosePic => "close-pic".into(),
+            A::CloseDoc => "close-doc".into(),
+            A::ShareDoc => "share-doc".into(),
             A::GoPic(at) => format!("pic:{at}"),
             A::OpenLink(to) => format!("link:{to}"),
             A::AskMaster(m, w, i) => format!("ask-master:{m}/{w}/{i}"),
@@ -1047,6 +1059,8 @@ impl App for Phone {
             "view" => A::ViewPic(arg.into()),
             "zoom-pic" => A::ZoomPic,
             "close-pic" => A::ClosePic,
+            "close-doc" => A::CloseDoc,
+            "share-doc" => A::ShareDoc,
             "pic" => A::GoPic(arg.parse().ok()?),
             "link" => A::OpenLink(arg.into()),
             "item" | "ask-master" => {
@@ -1434,16 +1448,17 @@ impl Phone {
     }
 
     /// A tap on a link of an answer that names a picture: shown, or asked for first.
-    fn open_picture_link(&mut self, to: &str, cx: &mut Cx) {
-        let Some(key) = self.open_chat().cloned() else { return };
+    fn open_picture_link(&mut self, to: &str, cx: &mut Cx) -> bool {
+        let Some(key) = self.open_chat().cloned() else { return false };
         let found = self.chats.get(&key).and_then(|c| {
             c.items.iter().rev().find_map(|e| pictures::listed(e).into_iter().find(|p| p.path == Some(to)).map(|p| ((e.o, e.i), p.id.to_string(), p.name)))
         });
-        let Some((entry, id, name)) = found else { return };
+        let Some((entry, id, name)) = found else { return false };
         match name.or_else(|| self.picture_named(&key, &id)) {
             Some(name) => self.act(Action::ViewPic(name), cx),
             None => self.ask_picture(key, entry, id, true, cx),
         }
+        true
     }
 
     /// The chat on screen, if any (on a tablet too: it is the top of the stack).
@@ -1654,17 +1669,24 @@ impl Phone {
             }
             Action::GoPic(at) => self.go_picture(at, cx),
             Action::ClosePic => self.viewer = None,
+            Action::CloseDoc => self.reader = None,
+            Action::ShareDoc => {
+                if let Some(d) = &self.reader {
+                    photos::open(cx, &d.path, &d.name, &d.kind);
+                }
+            }
             Action::OpenLink(to) => {
                 if links::web(&to) {
                     cx.open_url(&to);
-                } else if !self.open_file_link(&to, cx) {
-                    self.open_picture_link(&to, cx);
+                } else if !self.open_file_link(&to, cx) && !self.open_picture_link(&to, cx) {
+                    self.open_path(&to, cx);
                 }
             }
             Action::Back => {
                 cx.dismiss_keyboard();
                 self.sheet = None;
                 self.viewer = None;
+                self.reader = None;
                 self.nav.pop(cx);
             }
             Action::Pair => {
@@ -2029,6 +2051,7 @@ impl Phone {
         }
         self.sheet = None;
         self.viewer = None;
+        self.reader = None;
         // beside the list, coming back to the chat that was there keeps what was attached to it
         if !(self.columns() && self.sel.as_ref() == Some(&key)) {
             self.photos.clear();
@@ -2793,6 +2816,7 @@ impl Phone {
                     // a tap made before leaving sends no password afterwards
                     self.unlock_calls.clear();
                     self.viewer = None;
+                    self.reader = None;
                     // the sheet goes with the app; the Mac tells of the request again when it is back
                     self.checked = false;
                     if self.secret.take().is_some_and(|s| s.shown) {
@@ -3348,6 +3372,7 @@ impl Phone {
         let busy = self.sample.is_some()
             || self.sheet.is_some()
             || self.viewer.is_some()
+            || self.reader.is_some()
             || self.secret.is_some()
             || self.guarded.is_some()
             || self.answering.is_some()

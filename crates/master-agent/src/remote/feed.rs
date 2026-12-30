@@ -686,6 +686,17 @@ pub fn file(path: &Path, o: u64, i: u64, id: &str, pics: &Pics) -> Option<files:
     named.into_iter().find(|f| f.id == id)
 }
 
+/// The file of a path the answer (`o`, `i`) names as `written`. A phone's path is only ever looked for after the transcript is seen to hold it.
+pub fn file_at(path: &Path, o: u64, i: u64, written: &str, home: &Path, launched: Option<&Path>) -> Result<files::Found, files::Refused> {
+    let unnamed = ("file", "That message does not name this file.".to_string());
+    let record = record_at(path, o).ok_or_else(|| unnamed.clone())?;
+    let item = items_of(o, &record).into_iter().nth(usize::try_from(i).unwrap_or(usize::MAX));
+    if !item.is_some_and(|v| v["k"] == "assistant" && v["from"].is_null() && files::mentions(v["text"].as_str().unwrap_or(""), written)) {
+        return Err(unnamed);
+    }
+    files::at_path(written, home, &[record["cwd"].as_str().map(Path::new), launched])
+}
+
 /// The one picture `id` of the item (`o`, `i`), made from that record of the transcript again by the rules of the feed: a phone names no file.
 pub fn picture(path: &Path, o: u64, i: u64, id: &str, mut pics: Pics) -> Option<Value> {
     let record = record_at(path, o)?;
@@ -1430,6 +1441,24 @@ mod tests {
         assert_eq!(item["files"][0]["n"], "ScreenRecording_12-27-2026_22-30-15_1.mov");
         let got = file(&p, item["o"].as_u64().unwrap(), 0, item["files"][0]["id"].as_str().unwrap(), &Pics::with(t.path(), 1 << 20));
         assert_eq!(got.map(|f| f.path), Some(path), "and it can be fetched back");
+    }
+
+    #[test]
+    fn a_path_is_given_only_for_the_answer_that_names_it() {
+        let t = tempfile::tempdir().unwrap();
+        let work = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::write(work.join("plan.md"), "p").unwrap();
+        std::fs::write(work.join("other.md"), "o").unwrap();
+        let said = |kind: &str, text: &str| json!({"type": kind, "cwd": work, "message": {"content": [{"type": "text", "text": text}]}}).to_string();
+        let p = write_file("path", &[said("assistant", "Chi tiết: `plan.md`."), said("user", "show me other.md")]);
+        let items = read(&p, None).unwrap().items;
+        let at = |n: usize| (items[n]["o"].as_u64().unwrap(), items[n]["i"].as_u64().unwrap());
+        let ask = |(o, i): (u64, u64), written: &str| file_at(&p, o, i, written, &work, None).map(|f| f.name).map_err(|e| e.1);
+        assert_eq!(ask(at(0), "plan.md").unwrap(), "plan.md");
+        // a file that is there, but that this answer does not name; the person's own words; no such record
+        for no in [ask(at(0), "other.md"), ask(at(1), "other.md"), ask((1 << 40, 0), "plan.md"), ask((at(0).0, 9), "plan.md")] {
+            assert!(no.unwrap_err().contains("does not name"));
+        }
     }
 
 }

@@ -173,6 +173,96 @@ pub fn kind_of(path: &str) -> Option<&'static str> {
     })
 }
 
+/// Kinds of data and settings, where a password or a key is usually kept.
+const DATA_EXT: [&str; 12] = ["json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "csv", "tsv", "xml", "txt"];
+/// A folder whose files stay on the Mac, wherever it lies.
+const SECRET_DIRS: [&str; 12] = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".git", ".appstoreconnect", "gcloud", "private_keys", "secrets", ".secrets"];
+
+/// Keys, credentials, .env and the like: by folder and by name (the bytes are not read).
+fn secret(p: &Path) -> bool {
+    if p.parent().is_some_and(|d| d.components().any(|c| c.as_os_str().to_str().is_some_and(|c| SECRET_DIRS.contains(&c.to_ascii_lowercase().as_str())))) {
+        return true;
+    }
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+    const WORDS: [&str; 10] = ["secret", "secrets", "credential", "credentials", "password", "passwords", "passwd", "token", "tokens", "adminsdk"];
+    let joined = stem.replace(['-', '_', '.'], "");
+    name.starts_with(".env")
+        || stem.starts_with("id_rsa")
+        || stem.starts_with("id_ed25519")
+        || ["env", "pem", "key", "p8", "p12", "pfx", "keystore", "jks", "mobileprovision", "kdbx"].contains(&ext)
+        || (DATA_EXT.contains(&ext) && (stem.split(['-', '_', '.', ' ']).any(|w| WORDS.contains(&w)) || ["serviceaccount", "privatekey", "apikey"].iter().any(|w| joined.contains(w)) || name == "auth.json" || name == "settings.local.json"))
+        // a document only by its whole name: "password-reset.md" is a plan, "passwords.md" is not
+        || (["md", "markdown", "doc", "docx", "xls", "xlsx", ""].contains(&ext) && WORDS.contains(&stem))
+}
+
+/// A file a phone may be given: of a kind it takes, and not one that holds keys.
+pub fn sendable(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| kind_of(s).is_some()) && !secret(p)
+}
+
+/// The path a written name means: no line number after it (`src/lib.rs:12`, `a.md#L3`).
+fn without_line(s: &str) -> &str {
+    let mut s = s.split_once("#L").map_or(s, |(p, _)| p);
+    while let Some((p, _)) = s.rsplit_once(':').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || b == b'-')) {
+        s = p;
+    }
+    s
+}
+
+/// Does `text` hold `written` as a whole name, not as a part of a longer one?
+pub fn mentions(text: &str, written: &str) -> bool {
+    let edge = |c: char| c.is_whitespace() || "\"'`()<>[]{},;*|".contains(c);
+    !written.is_empty()
+        && written.len() < 1024
+        && text.match_indices(written).any(|(at, _)| {
+            let after = text[at + written.len()..].trim_start_matches(['.', ':']);
+            text[..at].chars().next_back().is_none_or(edge) && after.chars().next().is_none_or(edge)
+        })
+}
+
+/// The file a tapped path means, when a message names it and the phone was given no card for it. A relative one is looked for in each folder of
+/// `cwds` in turn (where the message was written, then where the session started), and must stay inside it; what may be read is
+/// `pics::allowed` and `sendable`. Each no says which it is.
+pub fn at_path(written: &str, home: &Path, cwds: &[Option<&Path>]) -> Result<Found, Refused> {
+    let no = |why: &str| -> Result<Found, Refused> { refused("file", why.to_string()) };
+    let kept = || no("The Mac does not send that file: keys, passwords, settings and files outside what a session may show stay on it.");
+    if home.as_os_str().is_empty() {
+        return kept();
+    }
+    let raw = without_line(written.trim());
+    let raw = raw.strip_prefix("file://").unwrap_or(raw);
+    // a link's target writes a space as %20; a name may also hold a % of its own
+    for path in [Some(raw.to_string()), pics::unescape(raw)].into_iter().flatten() {
+        for cwd in cwds {
+            let p = match path.strip_prefix("~/") {
+                Some(r) => home.join(r),
+                None if Path::new(&path).is_absolute() => PathBuf::from(&path),
+                None => match cwd {
+                    Some(c) => c.join(&path),
+                    None => continue,
+                },
+            };
+            let Ok(md) = std::fs::metadata(&p) else { continue };
+            if md.is_dir() {
+                return no("That is a folder, not a file.");
+            }
+            let Some(real) = pics::allowed(&path, home, *cwd, &sendable) else {
+                return match kind_of(&path) {
+                    None if !secret(&p) => no("The phone cannot get that kind of file."),
+                    _ => kept(),
+                };
+            };
+            let own = is_upload(&real);
+            return match Found::new(real, written.to_string(), own) {
+                Some(f) => Ok(f),
+                None => no("That file is empty, or over 100 MB."),
+            };
+        }
+    }
+    no("That file is not on the Mac: nothing by that name in the session's folder.")
+}
+
 /// One file a message names.
 pub struct Found {
     pub path: PathBuf,
@@ -228,8 +318,7 @@ pub fn named(text: &str, home: &Path, cwd: Option<&str>) -> Vec<Found> {
         if out.len() == MAX_LISTED {
             break;
         }
-        let ok = |p: &Path| p.to_str().is_some_and(|s| kind_of(s).is_some());
-        if let Some(f) = pics::allowed(&path, home, cwd.map(Path::new), &ok).and_then(|r| {
+        if let Some(f) = pics::allowed(&path, home, cwd.map(Path::new), &sendable).and_then(|r| {
             let own = is_upload(&r);
             Found::new(r, written, own)
         }) {
@@ -335,6 +424,66 @@ mod tests {
         let (bytes, size) = piece(&found[1], 0, false).unwrap();
         let said = String::from_utf8(bytes).unwrap();
         assert!(!said.contains("ghp_0123") && said.contains("plain") && size == said.len() as u64, "{said}");
+    }
+
+    #[test]
+    fn a_tapped_path_is_found_in_the_session_s_folder_and_keys_stay_on_the_mac() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(t.path()).unwrap();
+        let (home, work) = (root.join("home"), root.join("home/work"));
+        for (name, bytes) in [
+            ("work/.local/reports/plan-2026-12-30.md", "# Plan"), ("work/src/lib.rs", "fn a() {}"), ("work/src/secret.rs", "fn b() {}"), ("work/my notes.md", "n"),
+            ("work/.env", "A=1"), ("work/prod.env", "A=1"), ("work/id_rsa", "k"), ("work/key.pem", "k"), ("work/config/credentials.json", "{}"), ("work/api-token.yml", "a: 1"),
+            ("work/secrets/notes.md", "n"), ("work/passwords.md", "n"), ("work/password-reset.md", "plan"), ("work/a.bin", "b"), (".ssh/notes.md", "n"), (".claude/x.json", "{}"), ("docs/out.md", "o"),
+        ] {
+            let p = home.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        symlink(home.join(".ssh/notes.md"), work.join("innocent.md")).unwrap();
+        symlink(work.join("config/credentials.json"), work.join("plain.json")).unwrap();
+        symlink(home.join("docs/out.md"), work.join("outside.md")).unwrap();
+        let sub = work.join("src");
+        let ask = |written: &str, cwd: &Path| at_path(written, &home, &[Some(cwd), Some(&work)]).map(|f| (f.name, f.kind)).map_err(|e| e.1);
+
+        // relative to the session's folder, dot folders inside it too; where the message was written first, then where the session started
+        assert_eq!(ask(".local/reports/plan-2026-12-30.md", &work).unwrap(), ("plan-2026-12-30.md".to_string(), "text"));
+        assert_eq!(ask(".local/reports/plan-2026-12-30.md", &sub).unwrap().0, "plan-2026-12-30.md");
+        assert_eq!(ask("src/lib.rs:12:3", &work).unwrap().0, "lib.rs");
+        assert_eq!(ask("lib.rs#L4", &sub).unwrap().0, "lib.rs");
+        assert_eq!(ask("src/secret.rs", &work).unwrap().0, "secret.rs", "source code is code");
+        assert_eq!(ask("my%20notes.md", &work).unwrap().0, "my notes.md");
+        assert_eq!(ask("password-reset.md", &work).unwrap().0, "password-reset.md", "a plan about passwords");
+        // an absolute one, and ~/ : a folder of home that is not hidden
+        assert_eq!(ask(&work.join("src/lib.rs").display().to_string(), &work).unwrap().0, "lib.rs");
+        assert_eq!(ask("~/docs/out.md", &work).unwrap().0, "out.md");
+
+        let missing = ask("no/such.md", &work).unwrap_err();
+        assert!(missing.contains("not on the Mac"), "{missing}");
+        assert!(ask("src", &work).unwrap_err().contains("folder"));
+        assert!(ask("a.bin", &work).unwrap_err().contains("kind of file"));
+        let absolute = home.join(".claude/x.json").display().to_string();
+        for kept in [
+            ".env", "prod.env", "id_rsa", "key.pem", "config/credentials.json", "api-token.yml", "secrets/notes.md", "passwords.md",
+            // out of the folder, by ".." or by a link, and a link to a secret under an innocent name
+            "../docs/out.md", "outside.md", "innocent.md", "plain.json", "~/.ssh/notes.md", &absolute,
+        ] {
+            let said = ask(kept, &work).expect_err(kept);
+            assert!(said.contains("does not send that file"), "{kept}: {said}");
+        }
+        assert!(at_path("src/lib.rs", Path::new(""), &[Some(&work)]).is_err(), "no home: nothing is read");
+    }
+
+    #[test]
+    fn a_path_must_be_named_whole_by_the_message() {
+        let text = "Chi tiết: `.local/reports/a-2026.md`. See [n](docs/n.md), /tmp/x/y.txt: and `src/lib.rs:3`\n```\necho `date\n```\nthen `README.md`";
+        for named in [".local/reports/a-2026.md", "docs/n.md", "/tmp/x/y.txt", "src/lib.rs:3", "README.md"] {
+            assert!(mentions(text, named), "{named}");
+        }
+        for not in ["reports/a-2026.md", "a-2026.md", "/tmp/x", "lib.rs:3", ".local/reports/a-2026", "/etc/passwd", ""] {
+            assert!(!mentions(text, not), "{not}");
+        }
     }
 
     #[test]
