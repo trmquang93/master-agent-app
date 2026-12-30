@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - Phone app and hub page: a question of claude's question tool was shown as the raw terminal screen with only arrow keys. The question, every choice with its description, the other questions of the call and submit or cancel are now buttons; the app also takes a typed answer, up to 2000 characters (in a multiple choice, as many as the Mac's pane can show, which the app says before sending) and takes it out again. Needs a window restart on the Mac; an older app gets the buttons too (not the typed answer or going back to an earlier question).
+- A saved command that signs in by a token or an API key was called "not logged in" (`worker_start` with `account`, the account box). It is now accepted, told apart by its config folder; the folder alone must hold the sign-in for a worker. Needs a window restart.
 - Claude Code's grey hint or suggested prompt, with the cursor on its first letter, was taken for typed text. Needs a window restart.
 
 ### Added

@@ -305,7 +305,7 @@ Ask the master for it by the name of a saved command: *"start a worker on `claud
 - It takes your own words: without them the start is refused. Ask for that worker, or give a standing instruction (*"when this account is out of quota use the other one"*): the master saves it as a rule in your words, and it counts after restarts and in new sessions until you take it back. A resume needs none.
 - A master whose own account is out of quota cannot act: move the window to another account (above) or wait. It does not see how much is left.
 
-- Only the config folder that command signs in from is carried over (`CLAUDE_CONFIG_DIR`). Nothing is copied between accounts, and the command's flags and other variables are not applied. A command that signs in by a token, an API key or a provider setting is refused.
+- Only the config folder that command signs in from is carried over (`CLAUDE_CONFIG_DIR`). Nothing is copied between accounts, and the command's flags and other variables are not applied. A token or API key kept in that folder's own settings works; a command that sets it itself (in the alias or in front of it) is refused. Two sign-ins without an email are told apart by folder and method only, so keep each in a folder of its own.
 - The account must be logged in. Folder trust and any other dialog there are yours to answer, in the worker's pane.
 - The worker stays on that account: a resume (also after a restart) asks claude that the folder still signs in to it, and refuses otherwise. When the master moves to another account, it keeps running.
 - `master_status` shows `acct=<name>`; the pane and its card show `@<name>`.

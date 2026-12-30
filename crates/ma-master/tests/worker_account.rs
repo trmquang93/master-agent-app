@@ -191,6 +191,39 @@ fn a_resume_keeps_the_account_and_checks_the_folder_still_signs_in_to_it() {
     assert!(h.refused("worker_start", json!({"name": "ana", "cwd": h.repo, "brief": "go on", "resume": true, "account": "b"})).contains("a resume keeps its account"));
 }
 
+/// Pass: a folder that signs in by a token of its own (no org, no email) takes a worker and resumes it; a command that alone has
+/// the token is still refused.
+#[test]
+fn an_account_that_signs_in_by_a_token_in_its_folder_takes_a_worker() {
+    let at = Arc::new(std::sync::OnceLock::<PathBuf>::new());
+    let root = at.clone();
+    let token = |dir: &std::path::Path| json!({"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty", "configDirectory": dir});
+    let h = H::with(move |cfg| {
+        cfg.accounts = Some(Arc::new(move |name: &str| {
+            // what the saved command itself answers: signed in by a token, whether the folder holds it or only the command
+            let dir = root.get().unwrap().join(format!("acct-{name}"));
+            Ok(ma_core::account::parse_status(&token(&dir).to_string()).unwrap())
+        }));
+    });
+    let root = h.root();
+    at.set(root.clone()).unwrap();
+    let t = root.join("acct-t");
+    std::fs::create_dir_all(&t).unwrap();
+    std::fs::write(t.join("fake-account.json"), token(&t).to_string()).unwrap();
+    // acct-alias holds no sign-in, acct-b another one
+    sign_in(&root.join("acct-b"), "bob");
+    for account in ["alias", "b"] {
+        let e = h.refused("worker_start", json!({"name": "no", "cwd": h.repo, "brief": "b", "account": account, "user_quote": "GO"}));
+        assert!(e.contains("alone does not sign in"), "{e}");
+    }
+
+    start_on(&h, "bee", "t");
+    assert_eq!(h.env_dump()["env"]["CLAUDE_CONFIG_DIR"], t.display().to_string());
+    h.settle("bee");
+    h.ok("worker_stop", json!({"name": "bee", "summary": "half done: parser left"}));
+    h.ok("worker_start", json!({"name": "bee", "cwd": h.repo, "brief": "go on", "resume": true}));
+}
+
 /// Pass: the master moving to another account closes its own workers and leaves the one on an account of its own running and owned.
 #[test]
 fn a_master_that_moves_accounts_leaves_the_worker_with_its_own_running() {
