@@ -1922,6 +1922,36 @@ fn switching_the_account_replaces_the_workers_and_says_it_once() {
     assert!(resumed["is_error"] == true && text.contains("another Claude account") && text.contains("/refs/ana-"), "{resumed}");
 }
 
+/// Pass: a reference file keeps what was sent to the worker after its brief (`worker_send`), with a secret blanked.
+#[test]
+fn a_reference_file_keeps_the_messages_sent_after_the_brief() {
+    let w = World::new("acctsends");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+    let (mut c, _) = start_on_a(&w, &mut win, &[("ana", 1), ("cy", 1)]);
+    let ana = meta_of(&w, "ana")["session_id"].as_str().unwrap().to_string();
+    let cy = meta_of(&w, "cy")["session_id"].as_str().unwrap().to_string();
+    tool(&mut c, "worker_send", json!({"name": "ana", "text": "commit and push to your own branch; token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}));
+    tool(&mut c, "worker_send", json!({"name": "cy", "text": "attach a sample screenshot of the screen"}));
+    for (name, sid, text) in [("ana", &ana, "commit and push"), ("cy", &cy, "sample screenshot")] {
+        let what = format!("{name}'s sent message in its transcript");
+        c.until(&what, |_| {
+            std::fs::read_to_string(w.dir.join(format!("home/.claude/projects/fake/{sid}.jsonl"))).is_ok_and(|t| t.contains(text))
+        });
+    }
+    c.until("both workers idle", |c| ["ana", "cy"].iter().all(|n| pane_named(c, n).is_some_and(|p| p["ui"] == "idle")));
+    let r = account(&mut c, json!({"action": "switch", "name": "b"}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    let got = account_messages(&w);
+    let msg = got.last().unwrap();
+    let aref = reference(msg, "ACCOUNT_WORKER\tana");
+    assert!(aref.contains("commit and push to your own branch") && aref.contains("token=[redacted]") && !aref.contains("ghp_"), "{aref}");
+    let cref = reference(msg, "ACCOUNT_WORKER\tcy");
+    assert!(cref.contains("attach a sample screenshot of the screen"), "{cref}");
+}
+
 /// Pass: `/login` in the running master is seen at its next prompt: the ACCOUNT message comes with that prompt and the old workers are
 /// replaced. A prompt on the same account says nothing, before and after.
 #[test]
