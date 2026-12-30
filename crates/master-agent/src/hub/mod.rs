@@ -206,7 +206,7 @@ fn print_status(v: &Value) {
     match (v["unlock"] == true, v["can_type"] == true) {
         (false, _) => println!("unlock from the phone: off"),
         (true, true) => println!("unlock from the phone: on"),
-        (true, false) => println!("unlock from the phone: on, but this hub may not type: System Settings > Privacy & Security > Accessibility"),
+        (true, false) => println!("unlock from the phone: on, but this hub lacks Accessibility: allow master-agent in System Settings > Privacy & Security > Accessibility (it asks macOS once per run; restart the hub to ask again)"),
     }
     for d in v["devices"].as_array().into_iter().flatten() {
         let seen = if d["connected"].as_u64().unwrap_or(0) > 0 {

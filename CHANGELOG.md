@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- A hub that needs Accessibility for unlocking from the phone now asks macOS for it itself (the system's Accessibility prompt): when unlocking is turned on, when the hub starts with unlocking on, and when the phone asks to unlock while it is still missing, at most once per hub run. `hub status` and the phone's message say which setting to allow. Tests, debug builds and `hub demo` never prompt. Needs a hub restart.
+
 ### Changed
 - `memory` rules: the master writes the rule line in its own words, and `user_quote` is consent only (checked by the gate, never written to `notes.md`). `memory add` of a rule needs `text` (its line) and `user_quote`; `memory edit` that makes or changes a rule line needs `user_quote`, and the `meaning` parameter is gone. Old `rule: <quote> (meaning: ...)` lines are still read as rules. Needs a window restart.
 

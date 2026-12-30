@@ -364,6 +364,8 @@ struct Hub {
     waiting_relay: Mutex<Vec<(u64, TcpStream)>>,
     /// keeps the Mac from sleeping while it is to be reached through the relay
     awake: Mutex<Option<std::process::Child>>,
+    /// macOS was asked for Accessibility in this run, at most once
+    ask: unlock::AskOnce,
 }
 
 fn now_ms() -> u64 {
@@ -440,6 +442,7 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
         relay: OnceLock::new(),
         waiting_relay: Mutex::new(vec![]),
         awake: Mutex::new(None),
+        ask: unlock::AskOnce::default(),
         store,
         opts,
     });
@@ -617,11 +620,19 @@ impl Hub {
         (st.tail, st.web_host) = (t, web);
     }
 
+    /// Ask macOS once per run for the permission unlocking needs, while it is missing.
+    fn ask_permission(&self) {
+        if self.ask.request(&*self.opts.screen) {
+            eprintln!("hub: asked macOS for Accessibility: System Settings > Privacy & Security > Accessibility");
+        }
+    }
+
     /// Once a second while the owner has unlocking on: what the devices that may unlock are told.
     fn look_at_screen(&self) {
         if !self.st.lock().unwrap().cfg.unlock {
             return;
         }
+        self.ask_permission();
         let (lock, can_type) = (self.opts.screen.lock(), self.opts.screen.permitted());
         let mut st = self.st.lock().unwrap();
         (st.screen, st.can_type) = (lock, can_type);
@@ -1109,9 +1120,6 @@ fn admin(hub: &Arc<Hub>, conn: u64, pid: Option<u32>, tx: &Sender<Value>, v: &Va
                 return;
             }
             st.unlock.forgive();
-            if on {
-                hub.opts.screen.ask_permission();
-            }
             drop(st);
             hub.look_at_screen();
             st = hub.st.lock().unwrap();
@@ -2112,6 +2120,9 @@ fn request(hub: &Arc<Hub>, ws: &mut Ws, me: &Paired, v: &Value) -> bool {
             std::thread::spawn(move || {
                 let outcome = unlock::attempt(&*hub.opts.screen, &password);
                 unlock::wipe(&mut password);
+                if outcome == unlock::Outcome::Permission {
+                    hub.ask_permission();
+                }
                 eprintln!("hub: unlock asked by {label} ({device}): {outcome:?}");
                 let mut st = hub.st.lock().unwrap();
                 st.unlock.end(outcome);

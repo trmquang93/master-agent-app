@@ -2533,6 +2533,64 @@ fn the_app_unlocks_a_locked_screen_and_nothing_else_ever_types() {
     evidence("unlock-hub.log", &out);
 }
 
+/// The pass condition of asking: while Accessibility is missing, a hub with unlocking on asks macOS for it (the stand-in records it),
+/// once per run, at start and when a phone asks to unlock; a granted screen is never asked; the phone is told what to do. Nothing real is
+/// prompted.
+#[test]
+fn the_hub_asks_for_accessibility_once_when_missing() {
+    let w = World::new("askperm");
+    let screen = w.folder("screen");
+    let state = |s: &str| std::fs::write(screen.join("state"), s).unwrap();
+    let asked = || std::fs::read_to_string(screen.join("asked")).unwrap_or_default().matches("asked").count();
+    let reset = || {
+        let _ = std::fs::remove_file(screen.join("asked"));
+    };
+    let settle = || {
+        until("the old hub's socket gone", || (!w.sock().exists()).then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    std::fs::write(screen.join("password"), "pa ss").unwrap();
+    state("denied");
+    let env = [("MASTER_AGENT_FAKE_SCREEN", screen.display().to_string())];
+    let hub = w.hub_with(&env);
+    assert_eq!(w.status()["unlock"], false);
+    assert_eq!(asked(), 0, "nothing asked while unlocking is off");
+    assert_eq!(w.admin(json!({"t": "admin", "cmd": "unlock", "on": true}))["unlock"], true);
+    assert_eq!(asked(), 1, "asked when missing and turned on");
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(asked(), 1, "not asked twice");
+
+    let mut phone = app_phone(&w, "control", "ios", false);
+    phone.wait("the windows", |p| p.ready.then_some(()));
+    let r = phone.request(json!({"op": "unlock", "password": "pa ss"}));
+    assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("permission")), "{r}");
+    let err = r["error"].as_str().unwrap_or("");
+    assert!(err.contains("Accessibility") && err.contains("System Settings"), "{err}");
+    assert_eq!(asked(), 1, "a phone asking does not ask macOS again in the same run");
+    drop(phone);
+    let _ = w.admin(json!({"t": "admin", "cmd": "quit"}));
+    drop(hub);
+
+    // a hub that starts with unlocking already on asks on start, once per new run
+    settle();
+    reset();
+    state("denied");
+    let hub = w.hub_with(&env);
+    until("the ask at start", || (asked() >= 1).then_some(()));
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(asked(), 1, "asked once at start");
+    let _ = w.admin(json!({"t": "admin", "cmd": "quit"}));
+    drop(hub);
+
+    // granted: never asked
+    settle();
+    reset();
+    state("unlocked");
+    let _hub = w.hub_with(&env);
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(asked(), 0, "a granted screen is never asked");
+}
+
 /// The last word a phone had of the screen.
 fn screen_said(p: &Phone) -> Option<String> {
     p.events.iter().rev().find(|e| e["ev"] == "screen").and_then(|e| e["state"].as_str()).map(String::from)

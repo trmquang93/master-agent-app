@@ -62,7 +62,7 @@ Coming from the old per-window page (`--remote-web`): pair again. The live termi
 | | |
 |---|---|
 | Turn on, at the Mac | `master-agent hub unlock on` (off again: `off`). Off by default; a pane may not change it |
-| Allow typing, once | System Settings > Privacy & Security > **Accessibility**. macOS asks when you turn it on; `hub status` says when it is missing |
+| Allow typing, once | macOS asks the hub for **Accessibility** itself (when unlocking is turned on, when the hub starts with it on, or when the phone asks to unlock), at most once per hub run; allow `master-agent` in System Settings > Privacy & Security > **Accessibility**. `hub status` and the phone say when it is missing |
 | On the phone | **Unlock Mac** shows while the screen is locked. The first time it asks for the Mac's password and keeps it in the iPhone's Keychain; Face ID every time. Forget it on that Mac's screen in the app |
 
 - **Widget** (iOS 17 or later, Android): a Home Screen widget with one button. **Unlock Mac** opens the app, which asks for Face ID or your fingerprint as usual; **Lock Mac** asks the Mac from the widget (on iPhone the phone has to be unlocked). It needs the same switch and needs no Accessibility to lock.

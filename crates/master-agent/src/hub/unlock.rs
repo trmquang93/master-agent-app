@@ -3,6 +3,7 @@
 //!
 //! The one rule: a key is posted only while the Mac says that its screen is locked, asked again before every key.
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,8 +40,10 @@ pub trait Screen: Send + Sync {
     fn lock(&self) -> Lock;
     /// Whether this process may post keys (Accessibility).
     fn permitted(&self) -> bool;
-    /// Have macOS ask the person at the Mac for that permission.
-    fn ask_permission(&self) {}
+    /// Have macOS ask the person at the Mac for that permission; true: it was asked. A stand-in never does.
+    fn ask_permission(&self) -> bool {
+        false
+    }
     /// Wake the display and count as the user being active: without that the lock screen refuses a right password.
     fn wake(&self) {}
     /// false: the key could not be posted
@@ -79,7 +82,7 @@ impl Outcome {
         Some(match self {
             Outcome::Unlocked => return None,
             Outcome::NotLocked => ("not_locked", "The screen is not locked, or the Mac cannot tell. Nothing was typed."),
-            Outcome::Permission => ("permission", "The Mac does not let master-agent type. On the Mac: System Settings, Privacy & Security, Accessibility."),
+            Outcome::Permission => ("permission", "The Mac does not let master-agent type yet. On the Mac: allow master-agent in System Settings > Privacy & Security > Accessibility. The hub asked macOS for it; restart the hub to ask again if nothing showed."),
             Outcome::Rejected => ("rejected", "The Mac is still locked: it did not accept the password. If it changed, forget it in this app and enter it again."),
             Outcome::Interrupted => ("interrupted", "The screen changed while typing, so typing stopped."),
             Outcome::Unconfirmed => ("unconfirmed", "The password was typed, but the Mac cannot tell whether it unlocked."),
@@ -223,6 +226,26 @@ impl Limits {
     }
 }
 
+/// Whether this process may show macOS's own permission prompt: only the person's real hub does, never a test, a debug build or a stand-in
+/// screen (`MASTER_AGENT_FAKE_SCREEN`, `hub demo`).
+pub fn may_prompt() -> bool {
+    !cfg!(test) && !cfg!(debug_assertions) && std::env::var_os("MASTER_AGENT_FAKE_SCREEN").is_none_or(|v| v.is_empty())
+}
+
+/// Asks macOS for the Accessibility permission at most once per hub run, and only while it is missing.
+#[derive(Default)]
+pub struct AskOnce(AtomicBool);
+
+impl AskOnce {
+    /// Ask if the permission is missing and this run has not asked: true when the system prompt was shown.
+    pub fn request(&self, screen: &dyn Screen) -> bool {
+        if screen.permitted() || self.0.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        screen.ask_permission()
+    }
+}
+
 /// The real screen, in a release build on macOS. A debug build (every test) never posts a key: it has the stand-in that
 /// MASTER_AGENT_FAKE_SCREEN names, or none.
 pub fn screen() -> Arc<dyn Screen> {
@@ -275,6 +298,10 @@ impl Screen for Fake {
     fn permitted(&self) -> bool {
         self.read("state").trim() != "denied"
     }
+    fn ask_permission(&self) -> bool {
+        use std::io::Write as _;
+        std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("asked")).and_then(|mut f| f.write_all(b"asked\n")).is_ok()
+    }
     fn press(&self, key: Press) -> bool {
         use std::io::Write as _;
         let mut keys = self.read("keys");
@@ -323,7 +350,9 @@ mod mac {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
+        static kCFBooleanTrue: Ref;
         fn CFRelease(cf: Ref);
+        fn CFDictionaryCreate(alloc: Ref, keys: *const Ref, values: *const Ref, n: isize, key_cb: *const c_void, value_cb: *const c_void) -> Ref;
         fn CFStringCreateWithCString(alloc: Ref, s: *const c_char, encoding: u32) -> Ref;
         fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
         fn CFGetTypeID(cf: Ref) -> usize;
@@ -341,11 +370,12 @@ mod mac {
         fn CGEventSetFlags(event: Ref, flags: u64);
         fn CGEventPost(tap: u32, event: Ref);
         fn CGPreflightPostEventAccess() -> bool;
-        fn CGRequestPostEventAccess() -> bool;
     }
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
+        static kAXTrustedCheckOptionPrompt: Ref;
         fn AXIsProcessTrusted() -> u8;
+        fn AXIsProcessTrustedWithOptions(options: Ref) -> u8;
     }
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
@@ -456,8 +486,22 @@ mod mac {
         fn permitted(&self) -> bool {
             unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
         }
-        fn ask_permission(&self) {
-            unsafe { CGRequestPostEventAccess() };
+        fn ask_permission(&self) -> bool {
+            if !super::may_prompt() {
+                return false;
+            }
+            // the system prompt for Accessibility also adds this program to the list in System Settings
+            unsafe {
+                let keys = [kAXTrustedCheckOptionPrompt];
+                let values = [kCFBooleanTrue];
+                let opts = CFDictionaryCreate(null(), keys.as_ptr(), values.as_ptr(), 1, null(), null());
+                if opts.is_null() {
+                    return false;
+                }
+                AXIsProcessTrustedWithOptions(opts);
+                CFRelease(opts);
+            }
+            true
         }
         fn wake(&self) {
             let name = string(c"master-agent: unlock from the phone");
@@ -488,6 +532,13 @@ mod mac {
         #[test]
         fn the_lock_call_is_there() {
             assert!(lock_call().is_some());
+        }
+
+        /// In a test it never prompts: the guard turns the request away before any system call.
+        #[test]
+        fn a_test_run_never_asks_macos() {
+            assert!(!super::super::may_prompt());
+            assert!(!MacScreen.ask_permission());
         }
 
         /// Reads only: run by hand, at an unlocked screen.
@@ -540,6 +591,46 @@ mod tests {
             true
         }
         fn pause(&self, _: u64) {}
+    }
+
+    /// A fake permission check: `granted` says whether this process may type; `asked` counts the prompts.
+    struct Permit {
+        granted: bool,
+        asked: Mutex<u32>,
+    }
+
+    impl Screen for Permit {
+        fn lock(&self) -> Lock {
+            Lock::Unknown
+        }
+        fn permitted(&self) -> bool {
+            self.granted
+        }
+        fn ask_permission(&self) -> bool {
+            *self.asked.lock().unwrap() += 1;
+            true
+        }
+        fn press(&self, _: Press) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn accessibility_is_asked_when_missing_and_once_a_run() {
+        let missing = Permit { granted: false, asked: Mutex::new(0) };
+        let ask = AskOnce::default();
+        assert!(ask.request(&missing), "asked when missing");
+        assert_eq!(*missing.asked.lock().unwrap(), 1);
+        assert!(!ask.request(&missing), "not asked twice in a run");
+        assert_eq!(*missing.asked.lock().unwrap(), 1);
+        let granted = Permit { granted: true, asked: Mutex::new(0) };
+        assert!(!AskOnce::default().request(&granted), "not asked when granted");
+        assert_eq!(*granted.asked.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_test_run_never_shows_the_system_prompt() {
+        assert!(!may_prompt());
     }
 
     #[test]
