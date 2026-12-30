@@ -13,6 +13,7 @@ pub mod events;
 pub mod items_watch;
 pub mod peers;
 pub mod sweep;
+pub mod trust;
 pub mod worker;
 pub mod worker_files;
 pub mod worker_hints;

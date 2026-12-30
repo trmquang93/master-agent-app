@@ -37,6 +37,7 @@ Workers on an account of their own go on running meanwhile; what they report wai
 2. The worker's environment is the usual one with `CLAUDE_CONFIG_DIR` set to that folder (unset for `~/.claude`), without the master's sign-in variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, the Bedrock / Vertex / Foundry switches), plus `MASTER_AGENT_ACCOUNT=<name>` for the window to show.
 3. The claude the worker will run is asked `auth status` with that environment. Another account than step 1's: refused. So a command that signs in by more than its folder never runs a worker on the wrong account.
 4. All of it happens before anything of an earlier worker of the name is removed.
+5. Folder trust: when the user's own (master's) account already trusts the worker's folder (in its `.claude.json`, for that folder, a folder above it or the main checkout of its worktree), that exact folder is marked trusted in the worker's account config before launch, so claude does not stop at the folder-trust question while the user is away. Only that one folder entry is added (`hasTrustDialogAccepted`): no parent or sibling folder, nothing else copied. Nothing else in the target config changes, and a config that is missing, broken or a symlink is left as it is. A folder the master's account does not trust still asks as before. The config contents are never logged.
 
 ## Record and resume
 
