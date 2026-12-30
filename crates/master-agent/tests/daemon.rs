@@ -1952,6 +1952,35 @@ fn a_reference_file_keeps_the_messages_sent_after_the_brief() {
     assert!(cref.contains("attach a sample screenshot of the screen"), "{cref}");
 }
 
+/// Pass: the master reference file of an account switch lists the prompts of the previous conversation that got no answer (including one
+/// that ended in an API/quota error) and the CronCreate jobs that will not survive the switch, and keeps an error notice out of its last
+/// finished answer.
+#[test]
+fn the_master_reference_file_lists_unanswered_prompts_and_scheduled_jobs() {
+    let w = World::new("acctmasterref");
+    sign_in(&w, "a", "ann");
+    sign_in(&w, "b", "bob");
+    let mut win = accounts_window(&w);
+    let (mut c, sid) = start_on_a(&w, &mut win, &[]);
+    let transcript = w.dir.join(format!("home/.claude/projects/fake/{sid}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let recs = [
+        json!({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": "check the due items"}}),
+        json!({"type": "assistant", "isApiErrorMessage": true, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your limit · resets 3pm"}]}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c1", "name": "CronCreate", "input": {"cron": "0 9 * * 6", "prompt": "write the Saturday report", "recurring": true}}]}}),
+    ];
+    std::fs::write(&transcript, recs.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    let r = account(&mut c, json!({"action": "switch", "name": "b"}));
+    assert_eq!(r["ok"], true, "{r}");
+    c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
+    let got = account_messages(&w);
+    let text = reference(got.last().unwrap(), "ACCOUNT_MASTER");
+    assert!(text.contains("check the due items") && text.contains("failed: You've hit your limit"), "{text}");
+    assert!(text.contains("write the Saturday report") && text.contains("0 9 * * 6"), "{text}");
+    let last = text.split("## Last finished answer").nth(1).unwrap_or("");
+    assert!(!last.contains("You've hit your limit"), "{text}");
+}
+
 /// Pass: the reference file records the git state of every worktree the worker claimed or its brief named, including a merge in progress
 /// in a worktree other than the worker's folder.
 #[test]
