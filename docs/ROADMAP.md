@@ -1,12 +1,12 @@
 # Roadmap
 
-Master Agent runs on macOS with Claude Code today. This page says what comes next and, concretely, what in the code ties it to macOS and to Claude Code.
+Master Agent runs on macOS with Claude Code as the master today; Codex CLI also runs as a worker since 0.14.0 (not as the master). This page says what comes next and, concretely, what in the code ties it to macOS and to Claude Code.
 
 ```
-now        macOS + Claude Code
+now        macOS + Claude Code master, Claude and Codex workers
 next       Linux
 then       Windows (WSL first, native later)
-parallel   agent adapter layer -> Codex CLI, Gemini CLI, OpenCode, Aider
+parallel   agent adapter layer -> Codex master, Gemini CLI, OpenCode, Aider
 ```
 
 No dates. Order follows the effort listed below.
@@ -34,7 +34,7 @@ Where macOS and Linux differ in the code. Linux branches (`#[cfg(not(target_os =
 
 ## Other coding agents
 
-Goal: a worker (and the master) can be Codex CLI, Gemini CLI, OpenCode or Aider, mixed in one window.
+Codex CLI works as a worker (0.14.0) and not yet as the master. Goal: a worker and the master can be Codex CLI, Gemini CLI, OpenCode or Aider, mixed in one window.
 
 Plan: put what is Claude-specific behind one `Agent` trait (an adapter), keep the grid, daemon, notes and MCP tools agent-neutral, and ship one adapter per agent. Claude Code stays the reference adapter.
 
@@ -77,7 +77,7 @@ Order of work:
 
 1. Extract the `Agent` trait from the table above with Claude as the only implementation; no behaviour change, tests unchanged.
 2. A "plain terminal agent" adapter: tier 3 only (screen-only state, no MCP, no hooks). It works for anything with a prompt and shows the limits.
-3. Codex CLI and Gemini CLI (both read MCP server config), then OpenCode, then Aider (no MCP: master can start and read it, workers cannot call `report`).
+3. Gemini CLI (reads MCP server config), then OpenCode, then Aider (no MCP: master can start and read it, workers cannot call `report`); Codex CLI shipped as a worker in 0.14.0, not yet as the master.
 4. Mixed windows: a master of one kind with workers of another.
 
 ## Not planned

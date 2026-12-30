@@ -192,6 +192,34 @@ fn master_status_shows_focus_workers_claims_items_and_the_layers() {
     assert!(t.contains("OVERLAP\tprobe-work-sido\tapi"), "{t} (err={err})");
 }
 
+/// i364: master_status named another focus's dead worker as PANE_GONE, whose hint suggested worker_start or worker_stop, both refused.
+#[test]
+fn master_status_names_another_focus_dead_worker_without_suggesting_refused_calls() {
+    let g = G::new();
+    g.ok("master_start", json!({"title": "Probe work"}));
+    let (err, t) = g.call_as(&g.other, "master_start", json!({"title": "Second", "new": true}));
+    assert!(!err && t.contains("CREATED"), "{t}");
+    let (err, t) = g.call_as(&g.other, "worker_start", json!({"name": "web", "cwd": g.repo, "brief": "b"}));
+    assert!(!err, "{t}");
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(g.notes_dir().join("workers/web/meta.json")).unwrap()).unwrap();
+    let pane = meta["pane"].as_u64().unwrap() as u32;
+    g.m.kill(pane, false, true).unwrap();
+    g.until("the pane is dead", || g.m.pane(pane).map_or(true, |p| p.state()["proc"] != "alive"));
+    let lines = g.ok("master_status", json!({}));
+    let status = lines.join("\n");
+    assert!(status.contains("CLI_WORKER\tweb\tdead"), "{status}");
+    let gone = fields(&lines, "PANE_GONE_OTHER");
+    assert_eq!(gone.len(), 1, "one line for the other focus's dead worker: {status}");
+    let owner = gone[0][3].clone();
+    assert!(fields(&lines, "PANE_GONE").is_empty(), "no actionable PANE_GONE hint: {status}");
+    assert!(!status.contains("do PANE_GONE:"), "{status}");
+    assert!(lines.iter().any(|l| l.starts_with("do PANE_GONE_OTHER:") && l.contains("another focus")), "{status}");
+    let refused = g.refused("worker_stop", json!({"name": "web", "summary": "done"}));
+    assert!(refused.contains(&format!("worker web belongs to focus {owner}, not to yours")), "{refused}");
+    let refused = g.refused("worker_start", json!({"name": "web", "cwd": g.repo, "brief": "x", "resume": true}));
+    assert!(refused.contains(&format!("worker web belongs to focus {owner}, not to yours")), "{refused}");
+}
+
 #[test]
 fn a_workers_question_and_report_leave_the_skills_agents_file_and_a_json_record() {
     let g = G::new();

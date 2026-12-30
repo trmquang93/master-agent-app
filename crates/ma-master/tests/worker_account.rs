@@ -89,6 +89,32 @@ fn a_worker_starts_under_the_named_account_and_one_without_the_option_is_as_befo
 }
 
 #[test]
+fn a_folder_the_master_trusts_is_marked_trusted_for_the_workers_account() {
+    let (mut h, b) = window();
+    let root = h.root();
+    let master_dir = root.join("acct-a");
+    std::fs::create_dir_all(&master_dir).unwrap();
+    h.set_env(&[("CLAUDE_CONFIG_DIR", &master_dir.display().to_string())]);
+    let key = h.repo.display().to_string();
+    std::fs::write(master_dir.join(".claude.json"), json!({"projects": {key.clone(): {"hasTrustDialogAccepted": true}}}).to_string()).unwrap();
+    let target = b.join(".claude.json");
+    std::fs::write(&target, json!({"theme": "dark", "projects": {}}).to_string()).unwrap();
+
+    start_on(&h, "bee", "b");
+    let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    assert_eq!(after["projects"][&key]["hasTrustDialogAccepted"], true, "the worker's folder is trusted in its account");
+    assert_eq!(after["theme"], "dark", "other settings of the target config are kept");
+    assert_eq!(after["projects"].as_object().unwrap().len(), 1, "only that exact folder is added");
+
+    // a folder the master does not trust still asks the dialog: its config is not touched
+    let other = root.join("untrusted-repo");
+    std::fs::create_dir_all(&other).unwrap();
+    let before = std::fs::read_to_string(&target).unwrap();
+    h.ok("worker_start", json!({"name": "cee", "cwd": other, "brief": "the brief", "account": "b", "user_quote": "GO"}));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
+}
+
+#[test]
 fn the_default_folder_as_an_account_is_not_named_in_the_environment() {
     let (mut h, _) = window();
     let master_dir = h.root().join("acct-a").display().to_string();

@@ -252,15 +252,20 @@ impl Inner {
         self.gate.accept(ctx, q).map_err(|e| BErr(format!("{what}: user_quote refused: {e}")))
     }
 
+    /// The focus a worker belongs to: the one that owns `cli_<session id>`, else the one meta.json recorded.
+    fn owner_focus(&self, meta: &Value) -> Option<String> {
+        let sid = meta["session_id"].as_str().unwrap_or("");
+        let owner = if sid.is_empty() { None } else { self.notes.owner_of(&format!("cli_{sid}")).or_else(|| self.notes.owner_of(sid)) };
+        owner.or_else(|| meta["focus"].as_str().filter(|s| !s.is_empty()).map(String::from))
+    }
+
     /// The worker belongs to one focus (the one that owns `cli_<session id>`, else the one meta.json recorded): another master may
     /// not send to it, stop it, resume it or take it, unless `any_focus` (the user's word).
     fn check_owner(&self, ctx: &CallCtx, a: &Value, name: &str, meta: &Value) -> R<()> {
         if flag(a, "any_focus") {
             return self.need_quote(ctx, a, "any_focus");
         }
-        let sid = meta["session_id"].as_str().unwrap_or("");
-        let owner = if sid.is_empty() { None } else { self.notes.owner_of(&format!("cli_{sid}")).or_else(|| self.notes.owner_of(sid)) };
-        let owner_id = owner.or_else(|| meta["focus"].as_str().filter(|s| !s.is_empty()).map(String::from));
+        let owner_id = self.owner_focus(meta);
         let mine = self.my_focus(ctx)?;
         match owner_id {
             Some(o) if o != mine => Err(BErr(format!(
@@ -1172,13 +1177,23 @@ impl Inner {
 
     /// `CLI_WORKER` lines (and `PANE_GONE` / `NEEDS_USER` after one that needs it) of every window worker of the notes folder.
     pub fn status_text(&self, only: Option<&str>) -> String {
+        self.status_text_for(only, None)
+    }
+
+    /// As `status_text`, with the focus `mine` that asks: a dead worker of another focus gets `PANE_GONE_OTHER`, not a `PANE_GONE` hint
+    /// that suggests `worker_start` / `worker_stop` (both refused by [`Self::check_owner`]). `None`: do not tell focuses apart.
+    pub fn status_text_for(&self, only: Option<&str>, mine: Option<&str>) -> String {
         let mut o = Out::new(self.cfg.words);
-        o.lines = self.status_lines(only);
+        o.lines = self.status_lines_for(only, mine);
         o.finish(None).text
     }
 
     /// Without `only`, the stopped workers (nothing to do about them) are one `STOPPED_WORKERS` line with the latest names.
     pub fn status_lines(&self, only: Option<&str>) -> Vec<String> {
+        self.status_lines_for(only, None)
+    }
+
+    pub fn status_lines_for(&self, only: Option<&str>, mine: Option<&str>) -> Vec<String> {
         let root = self.root().join("workers");
         let mut names: Vec<String> = match only {
             Some(n) => vec![n.to_string()],
@@ -1222,7 +1237,10 @@ impl Inner {
                 out.out(&["CLOUD", &n, meta["url"].as_str().unwrap_or("-"), &problem]);
             }
             if state == "dead" || state == "gone" {
-                out.out(&["PANE_GONE", &n, state]);
+                match (mine, self.owner_focus(&meta)) {
+                    (Some(m), Some(o)) if o != m => out.out(&["PANE_GONE_OTHER", &n, state, &o]),
+                    _ => out.out(&["PANE_GONE", &n, state]),
+                }
             } else if state == "dialog" {
                 let ui = self.pane_info(&meta).and_then(|i| i["ui"].as_str().map(String::from));
                 self.needs_dialog(&mut out, &n, ui.as_deref(), truthy(&meta["buffered"]));

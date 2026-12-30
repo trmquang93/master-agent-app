@@ -297,6 +297,7 @@ fn a_cloud_worker_of_another_account_is_replaced() {
     *h.m.master_seen.lock().unwrap() = Some(Seen { who: ann.clone(), ..Seen::default() });
     h.start();
     assert!(h.layer.account_switch(&ann, None, &[]).unwrap().is_empty(), "the same account: nothing");
+    ma_master::cloud::record_send(&h.root.join("notes/workers/cl"), "And push the branch too", 2.0, false).unwrap();
     *h.m.master_seen.lock().unwrap() = Some(Seen { who: bob.clone(), ..Seen::default() });
     let lines = h.layer.account_switch(&bob, None, &[]).unwrap();
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -304,6 +305,7 @@ fn a_cloud_worker_of_another_account_is_replaced() {
     let path = lines[0].1.iter().find_map(|f| f.strip_prefix("ref=")).unwrap();
     let text = std::fs::read_to_string(path).unwrap();
     assert!(text.contains(&format!("https://claude.ai/code/{SID}")) && text.contains("Say PONG"), "{text}");
+    assert!(text.contains("And push the branch too"), "{text}");
     until("its pane is closed", || h.pane().is_none_or(|p| p["proc"] != "alive"));
     let (bad, said) = h.call("worker_start", json!({"name": "cl", "cwd": h.work, "brief": "", "resume": true}));
     assert!(bad && said.contains("another Claude account"), "{said}");

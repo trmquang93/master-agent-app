@@ -173,6 +173,7 @@ impl MasterLayer {
 
     fn status(&self, ctx: &CallCtx) -> ToolOut {
         let mut out: Vec<String> = vec![];
+        let mut mine: Option<String> = None;
         match self.ad.with_me(ctx) {
             Err(e) => out.push(format!("NOT_ATTACHED\t{e}\trun master_start")),
             Ok((notes, me)) => match notes.my_record(&me) {
@@ -181,6 +182,8 @@ impl MasterLayer {
                     out.push(format!("{}\t{}\trun master_start", tag.trim(), rest.trim()));
                 }
                 Ok(rec) => {
+                    let id = ma_notes::pyutil::gs(&rec, "id");
+                    mine = (!id.is_empty()).then(|| id.to_string());
                     out.extend(self.focus_lines(&notes, &rec));
                     out.extend(self.claim_lines(&rec));
                     if let Ok(items) = notes.items_list(&me) {
@@ -189,7 +192,7 @@ impl MasterLayer {
                 }
             },
         }
-        let w = self.workers.status_text(None);
+        let w = self.workers.status_text_for(None, mine.as_deref());
         if !w.is_empty() {
             out.push(w);
         } else {

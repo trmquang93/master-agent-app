@@ -93,6 +93,8 @@ impl Inner {
                 "account: the config folder of `{name}` alone does not sign in to its account (the command also sets a token, an API key or a provider): a worker cannot run under it"
             )));
         }
+        // the folder the user's own account trusts is trusted for the worker's account too (never fails the start)
+        let _ = crate::trust::carry_folder_trust(&self.home(), &self.account(ctx), &dir, std::path::Path::new(cwd));
         Ok(Some(Own { name: name.to_string(), dir, who }))
     }
 

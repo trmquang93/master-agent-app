@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- `master_status` showed a dead or gone worker of another focus with the `PANE_GONE` hint that suggests resuming or stopping it, though `worker_start` and `worker_stop` both refuse that worker; it now names the other focus and says its own master handles it. Needs a window restart.
+- The reference file of a previous master conversation closed by an account switch now lists unanswered prompts (including turns that ended in an API or quota error), the scheduled prompts created by CronCreate that will not survive the switch, and no longer shows an error notice as its last finished answer; both lists stay bounded in size. Needs a window restart.
+- The reference file of a worker closed by an account switch now records the git state of every worktree the worker claimed or its brief named (branch, merge or rebase in progress, status), not only its folder, and stays bounded in size. Needs a window restart.
+- A worker started on another Claude account (`worker_start` with `account`) no longer gets stuck on claude's folder-trust question for a folder your own account already trusts: that exact folder is marked trusted in the other account's config before it starts. A folder your account does not trust still asks as before, and a missing, broken or symlinked config is left untouched. Needs a window restart.
+- The reference file of a worker closed by an account switch now keeps the messages sent to it after its brief (`worker_send`), bounded and with secrets blanked. Needs a window restart.
+
 ## [0.16.1] - 2026-12-30
 
 ### Fixed
