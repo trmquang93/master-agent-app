@@ -302,7 +302,7 @@ A session belongs to the Claude account that started it. When the master opens o
 
 Ask the master for it by the name of a saved command: *"start a worker on `claude-work` to run the review"* (`worker_start` with `account: "claude-work"`). Workers started without it run on the master's account, as before.
 
-- It takes your own words: without them the start is refused. Ask for that worker, or give a standing instruction (*"when this account is out of quota use the other one"*): the master saves it as a rule in your words, and it counts after restarts and in new sessions until you take it back. A resume needs none.
+- It takes your own words: without them the start is refused. Ask for that worker, or give a standing instruction (*"when this account is out of quota use the other one"*): the master saves it as a rule (its line in the master's words, quoting your words as consent, never stored in the file), and it counts after restarts and in new sessions until you take it back. A resume needs none.
 - A master whose own account is out of quota cannot act: move the window to another account (above) or wait. It does not see how much is left.
 
 - Only the config folder that command signs in from is carried over (`CLAUDE_CONFIG_DIR`). Nothing is copied between accounts, and the command's flags and other variables are not applied. A token or API key kept in that folder's own settings works; a command that sets it itself (in the alias or in front of it) is refused. Two sign-ins without an email are told apart by folder and method only, so keep each in a folder of its own.

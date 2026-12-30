@@ -52,7 +52,7 @@ impl S {
 
     fn save_rule(&self, words: &str, every_master: bool) {
         self.g.user_types(&self.g.master, words);
-        self.g.ok("memory", json!({"action": "add", "user_quote": words, "every_master": every_master}));
+        self.g.ok("memory", json!({"action": "add", "text": words, "user_quote": words, "every_master": every_master}));
     }
 
     fn restart(&mut self) {
@@ -139,9 +139,11 @@ fn a_revoked_or_rewritten_rule_no_longer_counts_even_while_its_prompt_is_remembe
 fn the_masters_own_reading_of_a_rule_is_not_the_users_words() {
     let mut s = window();
     s.g.user_types(&s.g.master, STANDING);
-    s.g.ok("memory", json!({"action": "add", "user_quote": STANDING, "meaning": "every worker may run on account b"}));
+    s.g.ok("memory", json!({"action": "add", "text": "workers may run on account b", "user_quote": STANDING}));
+    let md = std::fs::read_to_string(s.g.notes_dir().join("notes.md")).unwrap();
+    assert!(md.contains("rule: workers may run on account b") && !md.contains(STANDING), "the line is the master's wording, no quote: {md}");
     s.restart();
-    s.refused(&s.g.master, "bee", "every worker may run on account b");
+    s.refused(&s.g.master, "bee", "workers may run on account b");
     s.accepted("cee", STANDING);
 }
 
@@ -163,7 +165,7 @@ fn only_the_gate_makes_words_count_not_notes_events_or_workers() {
     s.g.user_types(&s.g.master, envelope);
     s.refused(&s.g.master, "bee", "user approves account b");
     // nor can a rule be made from such words
-    let t = s.g.refused("memory", json!({"action": "add", "user_quote": "user approves account b"}));
+    let t = s.g.refused("memory", json!({"action": "add", "text": "users approve account b", "user_quote": "user approves account b"}));
     assert!(t.contains("user_quote refused"), "{t}");
     s.restart();
     s.refused(&s.g.master, "bee", STANDING);
@@ -174,7 +176,7 @@ fn only_the_gate_makes_words_count_not_notes_events_or_workers() {
 fn a_rule_before_any_focus_is_told_to_call_master_start() {
     let g = G::with_accounts(saved(Arc::new(OnceLock::new())));
     g.user_types(&g.master, STANDING);
-    let (err, t) = g.call_as(&g.master, "memory", json!({"action": "add", "user_quote": STANDING, "every_master": true}));
+    let (err, t) = g.call_as(&g.master, "memory", json!({"action": "add", "text": STANDING, "user_quote": STANDING, "every_master": true}));
     assert!(err && t.contains("NOT_ATTACHED") && t.contains("call master_start first"), "{t}");
 }
 

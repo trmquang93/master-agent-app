@@ -315,12 +315,8 @@
             "description": "add rule: every master of this project holds it, not only this focus (use it for which account workers may run on)",
             "type": "boolean"
           },
-          "meaning": {
-            "description": "what the rule means, in your words (add rule, optional)",
-            "type": "string"
-          },
           "new": {
-            "description": "replacement (edit)",
+            "description": "replacement (edit); a rule line in your own words",
             "type": "string"
           },
           "old": {
@@ -328,11 +324,11 @@
             "type": "string"
           },
           "text": {
-            "description": "the note to add",
+            "description": "the note to add; for a rule, the rule line in your own words (required for a rule)",
             "type": "string"
           },
           "user_quote": {
-            "description": "a rule (add) or a new rule line (edit): the user's own words, copied from a prompt they typed to you",
+            "description": "a rule (add) or a new rule line (edit): the user's own words, copied from a prompt they typed to you, checked as consent; it is not written to notes.md",
             "type": "string"
           }
         },

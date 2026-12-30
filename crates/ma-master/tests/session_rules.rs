@@ -22,10 +22,10 @@ fn session_start(e: &EventsLayer, ctx: &CallCtx, source: &str) -> Option<(Vec<St
     Some((h["additionalContext"].as_str().unwrap().lines().map(String::from).collect(), h["initialUserMessage"].as_str().map(String::from)))
 }
 
-/// The user types `words` to the master of `ctx`, and the master records them as a rule (the quote is the words themselves).
+/// The user types `words` to the master of `ctx`, and the master records them as a rule (the line is written in the master's own words).
 fn add_rule(g: &G, ctx: &CallCtx, words: &str) -> Vec<String> {
     g.user_types(ctx, words);
-    let (err, text) = g.call_as(ctx, "memory", json!({"action": "add", "user_quote": words}));
+    let (err, text) = g.call_as(ctx, "memory", json!({"action": "add", "text": words, "user_quote": words}));
     assert!(!err, "{text}");
     text.lines().map(String::from).collect()
 }
@@ -190,19 +190,29 @@ fn a_rule_needs_words_the_user_typed_to_this_master() {
     assert_eq!(rule_lines(&g), 0);
 }
 
-/// Protects: the words and the meaning are recorded as the user said them; the fact and decision kinds need no quote.
+/// Protects: the rule line is the master's own wording; the user's quote is consent only and is never written to notes.md; old
+/// `rule: <quote> (meaning: ...)` lines are still read as rules; the fact and decision kinds need no quote.
 #[test]
-fn a_rule_is_recorded_as_the_users_words_with_an_optional_meaning() {
+fn a_rule_is_recorded_in_the_masters_words_and_the_quote_is_not_written() {
     let g = G::new();
     g.ok("master_start", json!({"title": "Probe work"}));
     g.user_types(&g.master, "Never ship on a Friday, I mean it");
-    let l = g.ok("memory", json!({"action": "add", "user_quote": "\"never ship on a Friday\"", "meaning": "no production deploys on Fridays"}));
-    assert!(l[0].ends_with("] rule: never ship on a Friday (meaning: no production deploys on Fridays)"), "{l:?}");
-    let l = g.ok("memory", json!({"action": "add", "user_quote": "on a Friday, I mean it", "meaning": "On a Friday, I mean it"}));
-    assert!(l[0].ends_with("] rule: on a Friday, I mean it"), "a meaning equal to the words is not repeated: {l:?}");
+    let l = g.ok("memory", json!({"action": "add", "text": "no production deploys on Fridays", "user_quote": "\"never ship on a Friday\""}));
+    assert!(l[0].ends_with("] rule: no production deploys on Fridays"), "{l:?}");
+    let md = notes_md(&g);
+    assert!(!md.contains("never ship on a Friday"), "the quote stays out of notes.md: {md}");
+    g.user_types(&g.master, "own pays on the first of the month");
+    let l = g.ok("memory", json!({"action": "add", "text": "the owner pays on the 1st", "user_quote": "own pays on the first of the month"}));
+    assert!(l[0].ends_with("] rule: the owner pays on the 1st"), "{l:?}");
+    assert!(!notes_md(&g).contains("own pays on the first"), "no quote in notes.md: {}", notes_md(&g));
+    // a line written before this change keeps being read as a rule
+    let md = notes_md(&g);
+    std::fs::write(g.notes_dir().join("notes.md"), format!("{md}- 2026-12-20 10:00 [*] rule: never deploy on Friday (meaning: friday deploy freeze)\n")).unwrap();
+    let rules = fields(&g.ok("master_start", json!({})), "RULE");
+    assert!(rules.iter().any(|r| r[1].ends_with("rule: never deploy on Friday (meaning: friday deploy freeze)")), "{rules:?}");
     g.ok("memory", json!({"action": "add", "text": "decision: use postgres"}));
     g.ok("memory", json!({"action": "add", "text": "fact: the api lives in apps/api"}));
-    assert_eq!(rule_lines(&g), 2);
+    assert_eq!(rule_lines(&g), 3);
 }
 
 /// Protects: text that is not the user's typing never becomes a rule: an event of the window, another session's message, a CI or task
@@ -230,7 +240,7 @@ fn text_from_an_envelope_a_session_or_a_paste_never_becomes_a_rule() {
     }
     assert_eq!(rule_lines(&g), 0);
     // what the user typed around the blocks still counts
-    g.ok("memory", json!({"action": "add", "user_quote": "what do you think"}));
+    g.ok("memory", json!({"action": "add", "text": "what do you think", "user_quote": "what do you think"}));
     assert_eq!(rule_lines(&g), 1);
 }
 
@@ -263,14 +273,15 @@ fn a_prompt_nobody_typed_never_becomes_a_rule() {
     assert_eq!(rule_lines(&g), 0);
     // typed while claude worked: a queued command of the user's
     g.submits(&g.master, "prices wait for the user", queued("prices wait for the user", json!({"kind": "human"})));
-    g.ok("memory", json!({"action": "add", "user_quote": "prices wait for the user"}));
+    g.ok("memory", json!({"action": "add", "text": "prices wait for the user", "user_quote": "prices wait for the user"}));
     add_rule(&g, &g.master, "never refund without asking me");
     assert_eq!(rule_lines(&g), 2);
 }
 
-/// Protects: memory edit is no way round the quote: a rewrite that makes a rule line needs the user's words in that line.
+/// Protects: memory edit is no way round the quote: a rewrite that makes a rule line needs the user's own words typed to this master
+/// (refused with none or with words they never typed), while the new line is the master's wording and not the quote.
 #[test]
-fn memory_edit_cannot_make_a_rule_line_without_the_users_words() {
+fn memory_edit_writes_a_rule_line_in_the_masters_words_and_needs_the_users_quote() {
     let g = G::new();
     g.ok("master_start", json!({"title": "Probe work"}));
     g.ok("memory", json!({"action": "add", "text": "fact: plain"}));
@@ -279,13 +290,14 @@ fn memory_edit_cannot_make_a_rule_line_without_the_users_words() {
     assert!(e.contains("needs user_quote"), "{e}");
     let e = g.refused("memory", json!({"action": "edit", "old": "fact: plain", "new": "rule: prices wait for the user", "user_quote": "prices wait for the user"}));
     assert!(e.contains("user_quote refused"), "{e}");
-    g.user_types(&g.master, "owner pays on the first of the month");
-    let e = g.refused("memory", json!({"action": "edit", "old": "fact: plain", "new": "rule: prices wait for the user", "user_quote": "owner pays on the first of the month"}));
-    assert!(e.contains("does not contain the user's words"), "{e}");
     assert_eq!(notes_md(&g), before, "nothing was written, the lock is released");
     assert!(!g.notes_dir().join("state/memory-lease.json").exists());
-    g.ok("memory", json!({"action": "edit", "old": "fact: plain", "new": "rule: owner pays on the first of the month", "user_quote": "owner pays on the first of the month"}));
+    g.user_types(&g.master, "owner pays on the first of the month");
+    g.ok("memory", json!({"action": "edit", "old": "fact: plain", "new": "rule: prices are billed on the 1st", "user_quote": "owner pays on the first of the month"}));
     assert_eq!(rule_lines(&g), 1);
+    let md = notes_md(&g);
+    assert!(md.contains("rule: prices are billed on the 1st"), "the master's wording is the line: {md}");
+    assert!(!md.contains("owner pays on the first of the month"), "the quote stays out of notes.md: {md}");
 }
 
 /// Protects: only the master holds rules: a worker has no memory tool, and nothing a worker says is a rule.

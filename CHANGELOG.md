@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- `memory` rules: the master writes the rule line in its own words, and `user_quote` is consent only (checked by the gate, never written to `notes.md`). `memory add` of a rule needs `text` (its line) and `user_quote`; `memory edit` that makes or changes a rule line needs `user_quote`, and the `meaning` parameter is gone. Old `rule: <quote> (meaning: ...)` lines are still read as rules. Needs a window restart.
+
 ### Fixed
 - `master_status` showed a dead or gone worker of another focus with the `PANE_GONE` hint that suggests resuming or stopping it, though `worker_start` and `worker_stop` both refuse that worker; it now names the other focus and says its own master handles it. Needs a window restart.
 - The reference file of a previous master conversation closed by an account switch now lists unanswered prompts (including turns that ended in an API or quota error), the scheduled prompts created by CronCreate that will not survive the switch, and no longer shows an error notice as its last finished answer; both lists stay bounded in size. Needs a window restart.

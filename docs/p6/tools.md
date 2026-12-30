@@ -148,11 +148,10 @@ Callable by: master.
 | `action` | one of `add`, `read`, `edit` | yes | what to do |
 | `agreed` | string | no | the user's own words agreeing that a rule line may change or go (edit) |
 | `every_master` | boolean | no | add rule: every master of this project holds it, not only this focus (use it for which account workers may run on) |
-| `meaning` | string | no | what the rule means, in your words (add rule, optional) |
-| `new` | string | no | replacement (edit) |
+| `new` | string | no | replacement (edit); a rule line in your own words |
 | `old` | string | no | text to replace (edit) |
-| `text` | string | no | the note to add |
-| `user_quote` | string | no | a rule (add) or a new rule line (edit): the user's own words, copied from a prompt they typed to you |
+| `text` | string | no | the note to add; for a rule, the rule line in your own words (required for a rule) |
+| `user_quote` | string | no | a rule (add) or a new rule line (edit): the user's own words, copied from a prompt they typed to you, checked as consent; it is not written to notes.md |
 
 ## items
 
