@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Phone app: when Claude Code suggests the next prompt in its box, the chat shows it as a bubble marked **Double click to send**; a double tap sends exactly that text. Needs a window restart, a hub restart and an app update; with an older Mac there is no bubble.
 
 ### Fixed
+- A saved command that signs in by a token or an API key was called "not logged in" (`worker_start` with `account`, the account box). It is now accepted, told apart by its config folder; the folder alone must hold the sign-in for a worker. Needs a window restart.
 - Claude Code's grey hint or suggested prompt, with the cursor on its first letter, was taken for typed text. Needs a window restart.
 
 ## [0.15.1] - 2026-12-28

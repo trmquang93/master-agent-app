@@ -25,6 +25,12 @@ impl Who {
         Who { org: hash(org_id), id: hash(&format!("{org_id}\n{}", email.to_lowercase())) }
     }
 
+    /// A sign-in that names no account (a token or a key kept in the config folder, another endpoint): the folder is the account,
+    /// told apart also by how it signs in.
+    fn of_folder(dir: &str, method: &str, provider: &str) -> Who {
+        Who::new(&format!("folder:{}\n{method}\n{provider}", dir.trim_end_matches('/')), "")
+    }
+
     pub fn from_json(v: &Value) -> Option<Who> {
         let w: Who = serde_json::from_value(v.clone()).ok()?;
         (!w.id.is_empty()).then_some(w)
@@ -49,7 +55,7 @@ pub fn hash(s: &str) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    /// None: not signed in, or a sign-in that names no account (an API key)
+    /// None: not signed in, or a sign-in that names neither an account nor its config folder
     pub who: Option<Who>,
     pub email: String,
     pub plan: String,
@@ -63,9 +69,13 @@ pub fn parse_status(text: &str) -> Option<Status> {
     let v: Value = serde_json::from_str(text.get(a..=b)?).ok()?;
     let logged_in = v["loggedIn"].as_bool()?;
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    let (org, email) = (s("orgId"), s("email"));
-    let who = (logged_in && !(org.is_empty() && email.is_empty())).then(|| Who::new(&org, &email));
-    Some(Status { who, email, plan: s("subscriptionType"), config_dir: s("configDirectory") })
+    let (org, email, config_dir) = (s("orgId"), s("email"), s("configDirectory"));
+    let who = match logged_in {
+        true if !(org.is_empty() && email.is_empty()) => Some(Who::new(&org, &email)),
+        true if !config_dir.is_empty() => Some(Who::of_folder(&config_dir, &s("authMethod"), &s("apiProvider"))),
+        _ => None,
+    };
+    Some(Status { who, email, plan: s("subscriptionType"), config_dir })
 }
 
 /// Run `cmd` (a command ending in `auth status`) in a session of its own (an interactive shell must not take the window's terminal).
@@ -125,6 +135,22 @@ mod tests {
         assert_eq!(who.org, Who::new("o1", "b@x.io").org);
         assert_eq!(parse_status("{\"loggedIn\": false}").unwrap().who, None);
         assert_eq!(parse_status("error: unknown command"), None);
+    }
+
+    #[test]
+    fn a_token_sign_in_is_told_apart_by_its_config_folder() {
+        let status = |logged_in: bool, dir: &str, method: &str| {
+            let v = serde_json::json!({"loggedIn": logged_in, "authMethod": method, "apiProvider": "firstParty", "configDirectory": dir});
+            parse_status(&v.to_string()).unwrap().who
+        };
+        let a = status(true, "/h/.claude-a", "oauth_token").expect("a token in the folder is a sign-in");
+        assert_eq!(status(true, "/h/.claude-a/", "oauth_token"), Some(a.clone()));
+        let b = status(true, "/h/.claude-b", "oauth_token").unwrap();
+        assert!(a.id != b.id && a.org != b.org, "two folders are two accounts");
+        assert_ne!(status(true, "/h/.claude-a", "api_key").unwrap().id, a.id);
+        assert!(!a.json().to_string().contains("claude-a"));
+        assert_eq!(status(false, "/h/.claude-a", "none"), None);
+        assert_eq!(status(true, "", "oauth_token"), None, "nothing to tell it by");
     }
 
     #[test]
