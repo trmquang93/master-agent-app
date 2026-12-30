@@ -1,15 +1,22 @@
 package com.quangtran.masteragent
 
+import android.Manifest
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasCall
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasEnv
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasPlugin
@@ -21,8 +28,9 @@ import java.util.UUID
 import kotlin.math.max
 
 /**
- * Kotlin half of the app's `photos` plugin (src/photos.rs): the system's pickers, which need no permission, and the viewer
- * (ViewerActivity). Each picture goes to Rust as a small JPEG in base64; a video or another file goes as a copy in the app's cache.
+ * Kotlin half of the app's `photos` plugin (src/photos.rs): the system's pickers, the viewer (ViewerActivity) and saving a picture
+ * to the gallery (MediaStore; storage permission only on Android 9). Each picture goes to Rust as a small JPEG in base64; a video or
+ * another file goes as a copy in the app's cache.
  */
 class PhotosPlugin : RustCanvasPlugin {
     override val ns = "photos"
@@ -48,7 +56,74 @@ class PhotosPlugin : RustCanvasPlugin {
                     .putExtra("name", call.args.optString("name"))
                     .putExtra("kind", call.args.optString("kind"))
             )
+            "save" -> {
+                val bytes = try { Base64.decode(call.args.optString("d"), Base64.DEFAULT) } catch (e: Exception) { null }
+                if (bytes == null || bytes.isEmpty()) {
+                    env.ctx.emit("save_failed", mapOf("error" to "it is not a picture"))
+                    return
+                }
+                // Android 10 and later add the app's own pictures without a permission
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(env.activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    pendingSave = bytes to env
+                    env.activity.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), SAVE_PERMISSION)
+                    return
+                }
+                save(bytes, env)
+            }
             else -> env.ctx.fail(call.token, "unknown op '${call.op}'")
+        }
+    }
+
+    companion object {
+        private fun save(bytes: ByteArray, env: RustCanvasEnv) {
+            Thread {
+                val png = bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()
+                val name = "master-agent-${System.currentTimeMillis()}." + if (png) "png" else "jpg"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, if (png) "image/png" else "image/jpeg")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Master Agent")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+                val resolver = env.activity.contentResolver
+                var uri: Uri? = null
+                val result: Pair<String, Map<String, Any>> = try {
+                    uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw java.io.IOException("no place in the gallery")
+                    val out = resolver.openOutputStream(uri) ?: throw java.io.IOException("the gallery would not open")
+                    out.use { it.write(bytes) }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                        resolver.update(uri, done, null, null)
+                    }
+                    "saved" to emptyMap<String, Any>()
+                } catch (e: SecurityException) {
+                    "save_denied" to emptyMap<String, Any>()
+                } catch (e: Exception) {
+                    uri?.let { runCatching { resolver.delete(it, null, null) } }
+                    "save_failed" to mapOf<String, Any>("error" to (e.message ?: ""))
+                }
+                val (event, data) = result
+                env.activity.runOnUiThread { env.ctx.emit(event, data) }
+            }.start()
+        }
+
+        private const val SAVE_PERMISSION = 4107
+        private var pendingSave: Pair<ByteArray, RustCanvasEnv>? = null
+
+        /// The answer to the storage permission a save on Android 9 asked for.
+        fun onPermissionResult(code: Int, results: IntArray) {
+            if (code != SAVE_PERMISSION) return
+            val pending = pendingSave ?: return
+            pendingSave = null
+            val granted = results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                save(pending.first, pending.second)
+            } else {
+                pending.second.ctx.emit("save_denied", emptyMap<String, Any>())
+            }
         }
     }
 }

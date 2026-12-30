@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Claude Code's grey hint or suggested prompt, with the cursor on its first letter, was taken for typed text. Needs a window restart.
 
 ### Added
+- Phone app: while looking at a picture full screen, **Save** puts it in Photos on iPhone and iPad (asked only to add pictures) and in the gallery on Android, and says when it was saved, refused or could not be saved. Needs an app update only.
 - Phone app: tap a file path in an answer (inline code such as `.local/reports/plan.md`, or a path written from the root) to open that file; markdown is rendered as the chat renders an answer, with a Share button to the system viewer. Keys, credentials, `.env` and the like stay on the Mac. Needs a window restart, a hub restart and an app update; with an older Mac the app says it needs an update.
 - A worker can run on another Claude account than its master: ask for it by the name of a saved start command (`worker_start` with `account`, which needs your own words as `user_quote`: typed to the master, or saved as a rule, which counts until you take it back). It stays on that account when resumed and when the master switches accounts; the pane shows `@name`.
 - The masters of different windows on one Mac see each other and send each other short messages (the `masters` tool; docs/masters.md). Needs a window restart.

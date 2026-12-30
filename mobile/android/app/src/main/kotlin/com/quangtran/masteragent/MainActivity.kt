@@ -101,6 +101,11 @@ class MainActivity : ComponentActivity() {
         setContent { RustView(filesDir.absolutePath) }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        PhotosPlugin.onPermissionResult(requestCode, grantResults)
+    }
+
     // Every touch, key and wheel step says that the person is at the app (`idle` in Rust). Not `onUserInteraction`: Android also
     // calls that on the way out of the app.
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {

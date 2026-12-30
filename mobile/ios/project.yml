@@ -72,6 +72,7 @@ targets:
         NSCameraUsageDescription: Scan the QR code shown on your Mac to pair with it
         NSFaceIDUsageDescription: Confirm it is you when you open a session or unlock your Mac
         NSLocalNetworkUsageDescription: Connect to master-agent on your Mac over your own network
+        NSPhotoLibraryAddUsageDescription: Save a picture you are looking at to your photo library
         # only the system's ciphers (CryptoKit)
         ITSAppUsesNonExemptEncryption: false
         RustCanvasKeychainGroup: $(AppIdentifierPrefix)com.quangtran.masteragent.shared

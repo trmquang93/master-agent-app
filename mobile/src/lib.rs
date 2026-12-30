@@ -169,6 +169,8 @@ pub enum Action {
     ViewPic(String),
     ZoomPic,
     ClosePic,
+    /// Saves the picture on the full screen to the phone's photo library.
+    SavePic,
     /// The markdown file on the full screen: closed, or handed to the phone's viewer to share.
     CloseDoc,
     ShareDoc,
@@ -1043,6 +1045,7 @@ impl App for Phone {
             A::ViewPic(name) => format!("view:{name}"),
             A::ZoomPic => "zoom-pic".into(),
             A::ClosePic => "close-pic".into(),
+            A::SavePic => "save-pic".into(),
             A::CloseDoc => "close-doc".into(),
             A::ShareDoc => "share-doc".into(),
             A::GoPic(at) => format!("pic:{at}"),
@@ -1137,6 +1140,7 @@ impl App for Phone {
             "view" => A::ViewPic(arg.into()),
             "zoom-pic" => A::ZoomPic,
             "close-pic" => A::ClosePic,
+            "save-pic" => A::SavePic,
             "close-doc" => A::CloseDoc,
             "share-doc" => A::ShareDoc,
             "pic" => A::GoPic(arg.parse().ok()?),
@@ -1472,6 +1476,16 @@ impl Phone {
         self.pictures.get(name).filter(|s| s.0 > 0).map(|s| (name.as_str(), *s))
     }
 
+    /// The picture on the full screen as base64: the source's own pixels once they are here, else the light copy.
+    fn viewed_data(&self) -> Option<&str> {
+        let v = self.viewer.as_ref()?;
+        let (_, shot) = self.gallery().into_iter().find(|(_, s)| s.of() == v.of)?;
+        match self.full.as_ref().filter(|f| f.key == v.key && !shot.id.is_empty() && f.id == shot.id) {
+            Some(full) => Some(&full.d),
+            None => shot.d,
+        }
+    }
+
     /// The name of the picture on the full screen; None while it is not here yet.
     pub fn viewed(&self) -> Option<String> {
         let v = self.viewer.as_ref()?;
@@ -1520,7 +1534,7 @@ impl Phone {
         let name = format!("full:{}.{id}", key.pane);
         let Some(size) = pictures::png_of(d).and_then(|png| cx.put_image(name.clone(), png)) else { return };
         let shown = self.viewer.as_ref().is_some_and(|v| v.key == key && v.of == id);
-        if let Some(old) = self.full.replace(pictures::Full { key, id, name: name.clone() }).filter(|old| old.name != name) {
+        if let Some(old) = self.full.replace(pictures::Full { key, id, name: name.clone(), d: d.to_string() }).filter(|old| old.name != name) {
             cx.remove_image(old.name.clone());
             self.pictures.remove(&old.name);
         }
@@ -1752,6 +1766,10 @@ impl Phone {
             }
             Action::GoPic(at) => self.go_picture(at, cx),
             Action::ClosePic => self.viewer = None,
+            Action::SavePic => match self.viewed_data().map(str::to_string) {
+                Some(d) => photos::save(cx, &d),
+                None => self.say("The picture is still loading.", cx),
+            },
             Action::CloseDoc => self.reader = None,
             Action::ShareDoc => {
                 if let Some(d) = &self.reader {

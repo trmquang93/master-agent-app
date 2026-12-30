@@ -1,10 +1,11 @@
+import Photos
 import PhotosUI
 import QuickLook
 import RustCanvasPluginKit
 import UIKit
 import UniformTypeIdentifiers
 
-/// Swift half of the app's `photos` plugin (src/photos.rs): the system's pickers, which need no permission, and Quick Look. Each
+/// Swift half of the app's `photos` plugin (src/photos.rs): the system's pickers, Quick Look and saving a picture to Photos (add only). Each
 /// picture, picked or pasted, goes to Rust as a small JPEG in base64; a video or another file goes as a copy in the app's temporary folder.
 final class PhotosPlugin: NSObject, RustCanvasPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, QLPreviewControllerDataSource {
     let ns = "photos"
@@ -37,8 +38,35 @@ final class PhotosPlugin: NSObject, RustCanvasPlugin, PHPickerViewControllerDele
             present(picker)
         case "open":
             open(call.args["path"] as? String ?? "", call.args["name"] as? String ?? "file", call.args["kind"] as? String ?? "")
+        case "save":
+            save(call.args["d"] as? String ?? "")
         default:
             ctx?.fail(call.token, "unknown op '\(call.op)'")
+        }
+    }
+
+    /// Saves a picture to Photos. Only adding is asked for; the library is never read. Answers `saved`, `save_denied` or `save_failed`.
+    private func save(_ d: String) {
+        guard let data = Data(base64Encoded: d), !data.isEmpty else {
+            ctx?.emit("save_failed", ["error": "it is not a picture"])
+            return
+        }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { self?.ctx?.emit("save_denied", [:]) }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            }) { ok, error in
+                DispatchQueue.main.async {
+                    if ok {
+                        self?.ctx?.emit("saved", [:])
+                    } else {
+                        self?.ctx?.emit("save_failed", ["error": error?.localizedDescription ?? ""])
+                    }
+                }
+            }
         }
     }
 
