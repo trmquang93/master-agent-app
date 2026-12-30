@@ -16,7 +16,7 @@ const HEADER: &str = "[master-agent events";
 /// Runs in a pane: does each request file of its folder against a socket and writes the reply next to it. With --listen it also
 /// plays a window on a socket of its own.
 const CALLER: &str = r#"
-import glob, json, os, socket, subprocess, sys, threading, time
+import fcntl, glob, json, os, socket, subprocess, sys, threading, time
 box = sys.argv[1]
 
 def ask(sock, req):
@@ -28,6 +28,14 @@ def ask(sock, req):
 
 if len(sys.argv) > 3 and sys.argv[2] == "--once":  # a child with its pane's variables taken away
     sys.stdout.write(ask(sys.argv[3], json.loads(sys.argv[4])))
+    sys.exit(0)
+
+# One watcher per box: the window runs the claude command for other things too (`auth status`, `agents`), and two of these loops
+# answering the same request raced on removing it and died together, leaving it unanswered.
+_lock = open(os.path.join(box, "caller.lock"), "w")
+try:
+    fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
     sys.exit(0)
 
 if len(sys.argv) > 2 and sys.argv[2] == "--listen":
@@ -94,13 +102,36 @@ fn listen(path: &Path, reply: Value) {
 /// Requests made by the caller script that watches `dir`.
 struct Pane {
     dir: PathBuf,
+    root: PathBuf,
     n: std::cell::Cell<u32>,
 }
 
 impl Pane {
-    fn new(dir: PathBuf) -> Pane {
+    fn new(dir: PathBuf, root: PathBuf) -> Pane {
         std::fs::create_dir_all(&dir).unwrap();
-        Pane { dir, n: Default::default() }
+        Pane { dir, root, n: Default::default() }
+    }
+
+    /// What the pane's processes printed and what is left in its folder, for a timeout to explain itself.
+    fn diagnostics(&self) -> String {
+        let tail = |p: &Path, n: usize| -> String {
+            let s = String::from_utf8_lossy(&std::fs::read(p).unwrap_or_default()).into_owned();
+            let skip = s.len().saturating_sub(n);
+            format!("\n--- {} ({} bytes) ---\n{}", p.display(), s.len(), s.get(skip..).unwrap_or(&s))
+        };
+        let mut out = String::new();
+        for dir in [&self.dir, &self.root] {
+            let mut names: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            out.push_str(&format!("\n{}: {names:?}", dir.display()));
+        }
+        for name in ["alpha-caller.log", "beta-caller.log", "daemon.out", "window.out", "alpha.log", "beta.log"] {
+            let p = self.root.join(name);
+            if p.is_file() {
+                out.push_str(&tail(&p, 3000));
+            }
+        }
+        out
     }
 
     fn raw(&self, body: Value) -> Value {
@@ -108,7 +139,16 @@ impl Pane {
         let f = self.dir.join(format!("{:03}", self.n.get()));
         std::fs::write(f.with_extension("new"), body.to_string()).unwrap();
         std::fs::rename(f.with_extension("new"), f.with_extension("req")).unwrap();
-        let text = until("the pane's process answered", || std::fs::read_to_string(f.with_extension("res")).ok());
+        let end = Instant::now() + Duration::from_secs(60);
+        let text = loop {
+            if let Ok(t) = std::fs::read_to_string(f.with_extension("res")) {
+                break t;
+            }
+            if Instant::now() >= end {
+                panic!("timeout: the pane's process answered {body}{}", self.diagnostics());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text:?} for {body}"))
     }
 
@@ -177,12 +217,12 @@ impl World {
         let repo = self.path(name);
         std::fs::create_dir_all(&repo).unwrap();
         assert!(Command::new("git").args(["init", "-q"]).arg(&repo).status().unwrap().success());
-        let pane = Pane::new(self.path(&format!("{name}-box")));
+        let pane = Pane::new(self.path(&format!("{name}-box")), self.root.path().to_path_buf());
         let claude = self.path(&format!("{name}-bin/claude"));
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         let tui = concat!(env!("CARGO_MANIFEST_DIR"), "/../ma-master/tests/fake_claude_tui.py");
         let script = format!(
-            "#!/bin/sh\nexport FAKE_LOG='{}'\npython3 -I '{}' '{}' </dev/null >'{}' 2>&1 &\nexec python3 -I '{tui}' \"$@\"\n",
+            "#!/bin/sh\nexport FAKE_LOG='{}'\ncase \"${{1:-}}\" in auth|agents|--version) exec python3 -I '{tui}' \"$@\";; esac\npython3 -I '{}' '{}' </dev/null >'{}' 2>&1 &\nexec python3 -I '{tui}' \"$@\"\n",
             self.path(&format!("{name}.log")).display(),
             self.path("caller.py").display(),
             pane.dir.display(),
@@ -283,7 +323,7 @@ fn masters_of_two_windows_see_each_other_and_talk_and_nothing_else_does() {
     }
 
     // a worker of window A: a pane the master starts
-    let worker = Pane::new(w.path("worker-box"));
+    let worker = Pane::new(w.path("worker-box"), w.root.path().to_path_buf());
     let fake = w.run().join("fake.sock");
     let argv = json!(["python3", "-I", w.path("caller.py"), worker.dir, "--listen", fake]);
     let spawned = a.raw(json!({"req": {"id": 1, "op": "spawn", "name": "api", "argv": argv, "cwd": repo_a, "env": {"PATH": std::env::var("PATH").unwrap()}}}));
