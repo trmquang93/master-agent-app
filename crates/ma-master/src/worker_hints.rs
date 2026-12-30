@@ -43,6 +43,11 @@ const HINTS: &[(&str, &str, &str)] = &[
         "the worker's pane is dead or gone (its session survives): worker_start with resume=true and its name, or worker_stop (with a summary of what it did) when it is finished",
     ),
     (
+        "PANE_GONE_OTHER",
+        "the worker's pane is dead or gone and the worker belongs to another focus (the last field): its own master resumes or stops it; ask that master (your calls would be refused unless the user allows --any-focus)",
+        "the worker's pane is dead or gone and the worker belongs to another focus (the last field): its own master resumes or stops it; ask that master (your calls would be refused unless the user allows any_focus)",
+    ),
+    (
         "VIEWER_OPENED",
         "the workers' panes are shown (split: a column right of your pane; cc: an iTerm window): tell the user to hide it with worker.py viewer --detach (closing a split only detaches; closing a cc window kills the panes in it)",
         "the worker column is shown: tell the user it can be hidden with worker_view hide",

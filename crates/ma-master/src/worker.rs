@@ -175,6 +175,10 @@ impl WorkerLayer {
         self.0.status_lines(only)
     }
 
+    pub fn status_lines_for(&self, only: Option<&str>, mine: Option<&str>) -> Vec<String> {
+        self.0.status_lines_for(only, mine)
+    }
+
     /// Type the brief that waited behind a dialog, now that the pane shows its input box. None: nothing is held for this worker.
     pub fn type_held(&self, name: &str) -> Option<Result<(), String>> {
         self.0.type_held(name).map_err(|e| e.0).transpose()
@@ -212,6 +216,10 @@ impl WorkerLayer {
     /// The same lines with their `do <TAG>:` hints, as the skill's `status` prints them.
     pub fn status_text(&self, only: Option<&str>) -> String {
         self.0.status_text(only)
+    }
+
+    pub fn status_text_for(&self, only: Option<&str>, mine: Option<&str>) -> String {
+        self.0.status_text_for(only, mine)
     }
 
     /// The turn that ended since the last call (the skill's `wait` without waiting): (text, interrupted); moves the read mark.
