@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Fixed
+- The account box (`prefix a`) could show `Busy: .` and wait on `w` or `c` when a worker finished its turn between the box opening and Enter: Enter now checks the panes' current state, the busy question keeps the names it was asked about, and the switch goes on when they have ended meanwhile. Needs a window restart.
+- The tests: a wait of the daemon tests no longer times out on a loaded machine (it now has the same 60 s as the window's waits). No change to the app.
 - `master_status` showed a dead or gone worker of another focus with the `PANE_GONE` hint that suggests resuming or stopping it, though `worker_start` and `worker_stop` both refuse that worker; it now names the other focus and says its own master handles it. Needs a window restart.
 - The reference file of a previous master conversation closed by an account switch now lists unanswered prompts (including turns that ended in an API or quota error), the scheduled prompts created by CronCreate that will not survive the switch, and no longer shows an error notice as its last finished answer; both lists stay bounded in size. Needs a window restart.
 - The reference file of a worker closed by an account switch now records the git state of every worktree the worker claimed or its brief named (branch, merge or rebase in progress, status), not only its folder, and stays bounded in size. Needs a window restart.

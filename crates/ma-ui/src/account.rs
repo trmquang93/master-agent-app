@@ -17,8 +17,9 @@ pub struct Row {
 #[derive(Debug, PartialEq)]
 pub enum Step {
     Choose,
-    /// some panes are in a turn: wait for them, or cut them
-    Busy,
+    /// some panes were in a turn when the user pressed Enter: wait for them, or cut them.
+    /// The names are kept so the box never shows an empty list when they finish meanwhile.
+    Busy(Vec<String>),
     Wait(Instant),
     Switching,
 }
@@ -84,7 +85,7 @@ impl View {
         self.list().get(self.sel).map(|r| r.name.clone()).unwrap_or_default()
     }
 
-    pub fn key(&mut self, k: KeyCode, busy: bool) -> Act {
+    pub fn key(&mut self, k: KeyCode, busy: &[String]) -> Act {
         match (&self.step, k) {
             (Step::Switching, _) => {}
             (Step::Wait(_), KeyCode::Esc) => return Act::Unwait,
@@ -96,18 +97,18 @@ impl View {
                 let Some(r) = self.list().get(self.sel) else { return Act::Nothing };
                 if r.state != "other" {
                     self.note = format!("{}: {}", r.name, why(&r.state));
-                } else if busy {
-                    self.step = Step::Busy;
+                } else if !busy.is_empty() {
+                    self.step = Step::Busy(busy.to_vec());
                 } else {
                     self.step = Step::Switching;
                     return Act::Switch(self.chosen());
                 }
             }
-            (Step::Busy, KeyCode::Enter | KeyCode::Char('w')) => {
+            (Step::Busy(_), KeyCode::Enter | KeyCode::Char('w')) => {
                 self.step = Step::Wait(Instant::now());
                 return Act::Wait;
             }
-            (Step::Busy, KeyCode::Char('c')) => {
+            (Step::Busy(_), KeyCode::Char('c')) => {
                 self.step = Step::Switching;
                 return Act::Switch(self.chosen());
             }
@@ -116,13 +117,15 @@ impl View {
         Act::Nothing
     }
 
-    /// The waited-for panes are idle: the switch.
+    /// The waited-for panes are idle (or the busy ones finished before the user chose): the switch.
     pub fn idle(&mut self) -> Act {
-        if !matches!(self.step, Step::Wait(_)) {
-            return Act::Nothing;
+        match self.step {
+            Step::Wait(_) | Step::Busy(_) => {
+                self.step = Step::Switching;
+                Act::Switch(self.chosen())
+            }
+            _ => Act::Nothing,
         }
-        self.step = Step::Switching;
-        Act::Switch(self.chosen())
     }
 
     pub fn lines(&self, busy: &[String]) -> Vec<String> {
@@ -149,8 +152,8 @@ impl View {
                 }
                 l.push("Enter  switch; you are asked before anything is resumed   Esc  close".into());
             }
-            Step::Busy => {
-                l.push(format!("Busy: {}.", busy.join(", ")));
+            Step::Busy(names) => {
+                l.push(format!("Busy: {}.", names.join(", ")));
                 l.push("w  wait for them, then switch   c  cut them now   Esc  cancel".into());
             }
             Step::Wait(_) => l.push(format!("Waiting for {}; nothing new is sent meanwhile.   Esc  cancel", busy.join(", "))),
@@ -179,21 +182,26 @@ mod tests {
 
     #[test]
     fn only_another_signed_in_account_can_be_switched_to_and_busy_panes_are_asked_about() {
+        let busy = ["ana".to_string()];
         let mut v = view();
         assert_eq!(v.sel, 1);
-        v.key(KeyCode::Down, false);
-        assert_eq!(v.key(KeyCode::Enter, false), Act::Nothing, "not logged in: nothing happens");
+        v.key(KeyCode::Down, &[]);
+        assert_eq!(v.key(KeyCode::Enter, &[]), Act::Nothing, "not logged in: nothing happens");
         assert!(v.lines(&[]).iter().any(|l| l.contains("/login with that command first")));
-        v.key(KeyCode::Up, false);
-        assert_eq!(v.key(KeyCode::Enter, false), Act::Switch("b".into()));
+        v.key(KeyCode::Up, &[]);
+        assert_eq!(v.key(KeyCode::Enter, &[]), Act::Switch("b".into()));
         let mut v = view();
-        assert_eq!(v.key(KeyCode::Enter, true), Act::Nothing);
-        assert_eq!(v.key(KeyCode::Enter, true), Act::Wait, "waiting is the default");
-        assert_eq!(v.key(KeyCode::Char('c'), true), Act::Nothing);
+        assert_eq!(v.key(KeyCode::Enter, &busy), Act::Nothing);
+        assert!(v.lines(&[]).iter().any(|l| l == "Busy: ana."), "the names stay while they finish");
+        assert_eq!(v.key(KeyCode::Enter, &[]), Act::Wait, "waiting is the default");
+        assert_eq!(v.key(KeyCode::Char('c'), &[]), Act::Nothing);
         assert_eq!(v.idle(), Act::Switch("b".into()));
         let mut v = view();
-        v.key(KeyCode::Enter, true);
-        assert_eq!(v.key(KeyCode::Char('c'), true), Act::Switch("b".into()));
+        v.key(KeyCode::Enter, &busy);
+        assert_eq!(v.idle(), Act::Switch("b".into()), "nothing left to cut: the switch goes on");
+        let mut v = view();
+        v.key(KeyCode::Enter, &busy);
+        assert_eq!(v.key(KeyCode::Char('c'), &[]), Act::Switch("b".into()));
         let l = view().lines(&[]);
         assert_eq!(l[0], "now: a · max · a@x.io");
     }
