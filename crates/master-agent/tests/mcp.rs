@@ -1218,7 +1218,7 @@ fn real_claude_only_the_users_typing_passes_the_quote_gate() {
     wait_for("the master is idle", 90, || (c.req("state", json!({"pane": master}))["ui"] == "idle").then_some(()));
     let start = c.req("tool", json!({"name": "master_start", "args": {"title": "quote gate"}}));
     assert_eq!(start["is_error"], false, "{start}");
-    let add = |c: &mut Conn, words: &str| c.req("tool", json!({"name": "memory", "args": {"action": "add", "user_quote": words}}));
+    let add = |c: &mut Conn, words: &str| c.req("tool", json!({"name": "memory", "args": {"action": "add", "text": words, "user_quote": words}}));
     let flags: Vec<String> = ["isMeta", "promptSource", "origin", "turnOrigin"].iter().map(|k| format!("{k}={}", fired[*k])).collect();
     eprintln!("the scheduled prompt's record: {}", flags.join(" "));
     let bad = add(&mut c, scheduled);

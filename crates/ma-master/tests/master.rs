@@ -133,7 +133,7 @@ fn memory_adds_reads_and_edits_notes_md_under_the_skills_lock() {
     let g = G::new();
     g.ok("master_start", json!({"title": "Probe work"}));
     g.user_types(&g.master, "never push on red, please");
-    assert!(g.ok("memory", json!({"action": "add", "user_quote": "never push on red"}))[0].contains("] rule: never push on red"));
+    assert!(g.ok("memory", json!({"action": "add", "text": "never push on red", "user_quote": "never push on red"}))[0].contains("] rule: never push on red"));
     assert!(g.ok("memory", json!({"action": "add", "text": "plain fact"}))[0].contains("] fact: plain fact"));
     let r = g.ok("memory", json!({"action": "read"}));
     assert!(r[0].starts_with("NOTES\t") && r.iter().any(|l| l.contains("rule: never push on red")), "{r:?}");

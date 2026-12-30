@@ -278,16 +278,16 @@ impl MasterLayer {
                     None => return fail("memory add needs text: the note to record (start it with decision:, fact: or rule:; default fact)"),
                 };
                 if kind == "rule" {
-                    // a rule is the user's own words, typed to this master: the model's summary, a session's message or pasted text cannot make one
-                    let Some(quote) = sarg(a, "user_quote") else {
-                        return fail("a rule needs user_quote: the user's own words, copied from a prompt they typed to you in this session (not from the summary, a message of a session or pasted text); add meaning if the words need one. If they have not said it, ask them");
-                    };
+                    // a rule needs the user's own words, typed to this master, as consent; the line written is the master's text, never the quote
+                    if sarg(a, "user_quote").is_none() {
+                        return fail("a rule needs user_quote: the user's own words, copied from a prompt they typed to you in this session (not from the summary, a message of a session or pasted text), as consent; add text as the rule line in your own words. If they have not said it, ask them");
+                    }
                     if let Err(e) = self.quote_ok(ctx, a, "a rule") {
                         return e;
                     }
-                    let quote = quote.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`')).to_string();
-                    let meaning = sarg(a, "meaning").map(str::to_string).unwrap_or_else(|| text.clone());
-                    text = if meaning.trim().is_empty() || squash(&meaning).to_lowercase() == squash(&quote).to_lowercase() { quote } else { format!("{quote} (meaning: {})", squash(&meaning)) };
+                    if text.trim().is_empty() {
+                        return fail("a rule needs text: the rule line in your own words (user_quote is only the user's consent and is not written to notes.md)");
+                    }
                 }
                 let before = std::fs::read_to_string(&path).unwrap_or_default();
                 let every = (kind == "rule" && barg(a, "every_master")).then_some("*");
@@ -377,7 +377,7 @@ impl MasterLayer {
     }
 
     /// A rewrite of notes.md that brings a rule line into being (a new one, or an old one changed) is as much a rule as `add`: it needs the user's
-    /// words from a prompt they typed to this master, and the new line must contain them. Otherwise `edit` would be a way round the quote.
+    /// words from a prompt they typed to this master as consent. The quote is not written to the line: the line is the master's own wording.
     fn check_new_rules(&self, ctx: &CallCtx, a: &Value, before: &str, after: &str) -> Result<Vec<String>, String> {
         let had: Vec<String> = ma_notes::memory::rules_in(before).into_iter().map(|r| r.text).collect();
         let added: Vec<String> = ma_notes::memory::rules_in(after).into_iter().map(|r| r.text).filter(|r| !had.contains(r)).collect();
@@ -385,17 +385,10 @@ impl MasterLayer {
             return Ok(added);
         }
         let Some(q) = sarg(a, "user_quote") else {
-            return Err("this edit makes a rule line (a new one, or an old one changed): it needs user_quote, the user's own words copied from a prompt they typed to you, and the new line must contain them".into());
+            return Err("this edit makes a rule line (a new one, or an old one changed): it needs user_quote, the user's own words copied from a prompt they typed to you, as consent; write the new line in your own words".into());
         };
         self.gate.accept(ctx, q).map_err(|e| format!("this edit makes a rule line: user_quote refused: {e}"))?;
-        let q = ma_guard::quote::normalize(q);
-        let q = q.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'));
-        let with_words: Vec<String> = added.into_iter().filter(|r| ma_guard::quote::normalize(r).contains(q)).collect();
-        if !with_words.is_empty() {
-            Ok(with_words)
-        } else {
-            Err("this edit makes a rule line that does not contain the user's words (user_quote): write the rule as they said it".into())
-        }
+        Ok(added)
     }
 
     fn items(&self, ctx: &CallCtx, a: &Value) -> ToolOut {

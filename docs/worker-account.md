@@ -11,9 +11,9 @@ A `worker_start` that names an `account` needs `user_quote`. Without it nothing 
 | typed in the master pane (same gate as `force`) | among the last 20 prompts and the window has not restarted; compaction does not matter |
 | saved as a rule from them (`memory add`, or a rule line made by `memory edit`) | the rule line stands unchanged: after a restart, a compaction, in a new master session |
 
-A standing instruction ("when this account is out of quota use the other one") is for the second row: the master saves it at once, with `every_master` so that a master of another focus holds it too. Without `every_master` it is that focus's rule, as every rule is.
+A standing instruction ("when this account is out of quota use the other one") is for the second row: the master saves it at once, with `every_master` so that a master of another focus holds it too. Without `every_master` it is that focus's rule, as every rule is. The rule line is the master's own wording; the user's quote is consent only and is not written to `notes.md`.
 
-- Which words of a rule are the user's is kept in `state/rule-words.jsonl`, written only when the gate accepted them. A line added by an editor, a worker or a summary is not in it, so it is no consent; neither are the master's `meaning`, events, worker text or tool results. A rule saved before this change is not in it either: say it once more.
+- Which words of a rule are the user's is kept in `state/rule-words.jsonl`, written only when the gate accepted them. A line added by an editor, a worker or a summary is not in it, so it is no consent; neither is the master's wording of the rule, events, worker text or tool results. A rule saved before this change is not in it either: say it once more.
 - Revoked: the line removed or changed (`memory edit`, or by hand). The record is dropped and the words are cut from the remembered prompts. Putting the line back by hand does not restore it; saying it again does.
 - The gate checks who said the words, not what they mean.
 - A process of the same user that edits `state/` on purpose can forge this, as it can run claude on that account itself.

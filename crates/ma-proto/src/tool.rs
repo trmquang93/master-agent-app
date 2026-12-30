@@ -345,12 +345,11 @@ pub fn defs() -> &'static [ToolDef] {
                 obj(
                     vec![
                         ("action", e(&["add", "read", "edit"], "what to do")),
-                        ("text", s("the note to add")),
+                        ("text", s("the note to add; for a rule, the rule line in your own words (required for a rule)")),
                         ("old", s("text to replace (edit)")),
-                        ("new", s("replacement (edit)")),
+                        ("new", s("replacement (edit); a rule line in your own words")),
                         ("agreed", s("the user's own words agreeing that a rule line may change or go (edit)")),
-                        ("user_quote", s("a rule (add) or a new rule line (edit): the user's own words, copied from a prompt they typed to you")),
-                        ("meaning", s("what the rule means, in your words (add rule, optional)")),
+                        ("user_quote", s("a rule (add) or a new rule line (edit): the user's own words, copied from a prompt they typed to you, checked as consent; it is not written to notes.md")),
                         ("every_master", b("add rule: every master of this project holds it, not only this focus (use it for which account workers may run on)")),
                     ],
                     &["action"],
