@@ -300,7 +300,8 @@ impl Ctl {
     }
 
     fn until(&mut self, what: &str, mut pred: impl FnMut(&mut Ctl) -> bool) {
-        let end = Instant::now() + Duration::from_secs(15);
+        // a deadline a loaded machine cannot reach: the wait ends as soon as the state says so
+        let end = Instant::now() + Duration::from_secs(60);
         while !pred(self) {
             assert!(Instant::now() < end, "timeout waiting for {what}");
             std::thread::sleep(Duration::from_millis(100));

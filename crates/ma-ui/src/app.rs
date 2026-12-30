@@ -1190,6 +1190,15 @@ impl App {
             }
             return false;
         }
+        if matches!(v.step, account::Step::Busy(_)) {
+            // (they finished before the user said wait or cut: nothing is left to cut, the switch goes on)
+            if idle {
+                let act = v.idle();
+                self.account_act(act);
+                return true;
+            }
+            return false;
+        }
         let Some(r) = v.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
         v.rx = None;
         match (&v.step, r) {
@@ -2324,9 +2333,12 @@ impl App {
                 return;
             }
             Mode::Account(_) => {
-                let busy = !self.busy_on_the_master_account().is_empty();
+                // (a pane can have finished its turn since the last refresh: Enter must not see it busy when it is not)
+                self.info_at = Instant::now() - Duration::from_secs(10);
+                self.refresh_info();
+                let busy = self.busy_on_the_master_account();
                 let Mode::Account(v) = &mut self.mode else { return };
-                let act = v.key(k.code, busy);
+                let act = v.key(k.code, &busy);
                 self.account_act(act);
                 return;
             }
