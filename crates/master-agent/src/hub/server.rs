@@ -1363,6 +1363,8 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
         Ok(r) => r,
         Err(e) => return end("refused", &e, json!({})),
     };
+    // noted while the asker is surely there
+    let session = secret::Session::of(pid);
     let (from, key) = asker(hub, pid);
     let (from, key) = {
         let mut st = hub.st.lock().unwrap();
@@ -1402,7 +1404,7 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
         end(status, error, more);
     };
     // looked at first: what cannot be done is said before anybody types
-    let ready = match request.ready() {
+    let ready = match request.ready(&session) {
         Ok(r) => r,
         Err(e) => {
             hub.st.lock().unwrap().refused.push(Instant::now());

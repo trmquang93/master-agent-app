@@ -1992,6 +1992,96 @@ fn a_frame_that_is_not_https_or_changes_while_typing_gets_nothing() {
     assert_eq!(w.log("ax.in").len(), 0);
 }
 
+/// A safari-mcp server with an agent window, as that tool files it: the server's pid names a file that holds the window's id. It hangs
+/// from this test (as the asker does: the asker's own session) or from another process (another session).
+struct SafariMcp(Child);
+
+impl SafariMcp {
+    fn own(w: &World, window: u64) -> SafariMcp {
+        let server = Command::new("sleep").arg("60").spawn().unwrap();
+        file_window(w, server.id(), window);
+        SafariMcp(server)
+    }
+    fn of_another_session(w: &World, window: u64) -> SafariMcp {
+        let mut session = Command::new("sh").args(["-c", "sleep 60 & echo $!; wait"]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut pid = String::new();
+        BufReader::new(session.stdout.take().unwrap()).read_line(&mut pid).unwrap();
+        file_window(w, pid.trim().parse().unwrap(), window);
+        SafariMcp(session)
+    }
+}
+
+impl Drop for SafariMcp {
+    fn drop(&mut self) {
+        // the server under the other session first: it would outlive its parent
+        let _ = Command::new("pkill").args(["-P", &self.0.id().to_string()]).status();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn file_window(w: &World, server: u32, window: u64) {
+    let agents = w.dir.join("home/.local/share/safari-mcp/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(agents.join(server.to_string()), window.to_string()).unwrap();
+}
+
+/// Pass: a field of another session's agent window is not asked for, the asker's own is filled.
+#[test]
+fn a_secret_never_goes_into_another_sessions_agent_window() {
+    let w = World::new("secwin");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    let top = "https://example.com/login";
+    frame_page(&w, top, top, 1);
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &[top], 0)]));
+    let other = SafariMcp::of_another_session(&w, 7);
+    for target in [serde_json::from_str(PAGE).unwrap(), json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"})] {
+        let r = Asker::ask(&w, target, 5).answer();
+        assert_eq!(r["status"], "refused", "{r}");
+        assert!(r["error"].as_str().unwrap().contains("another session's agent window"), "{r}");
+    }
+    assert_eq!(w.log("osascript.in"), "", "the window is not touched");
+    assert_eq!(w.log("dialog.args"), "", "nobody is asked");
+
+    // the same window as the asker's own session's
+    drop(other);
+    std::fs::remove_dir_all(w.dir.join("home/.local/share/safari-mcp")).unwrap();
+    let _own = SafariMcp::own(&w, 7);
+    let _other = SafariMcp::of_another_session(&w, 8);
+    page(&w, top, "example.com", json!("https://example.com/session"));
+    let asker = Asker::page(&w);
+    at_the_mac(&w, "OK\nat the desk\n");
+    let r = asker.answer();
+    assert_eq!(r["status"], "done", "{r}");
+}
+
+/// Pass: a window that becomes another session's while the person types gets nothing, on a page and in a frame.
+#[test]
+fn a_window_that_another_session_took_while_the_secret_was_typed_gets_nothing() {
+    let w = World::new("secwin2");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    let top = "https://example.com/login";
+    frame_page(&w, top, top, 1);
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &[top], 0)]));
+    for target in [serde_json::from_str(PAGE).unwrap(), json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"})] {
+        page(&w, top, "example.com", json!("https://example.com/session"));
+        let _ = std::fs::remove_file(w.dir.join("dialog.pid"));
+        let asker = Asker::ask(&w, target, 30);
+        until("the dialog", || w.dir.join("dialog.pid").exists().then_some(()));
+        let other = SafariMcp::of_another_session(&w, 7);
+        at_the_mac(&w, "OK\nhunter2\n");
+        let r = asker.answer();
+        assert_eq!(r["status"], "failed", "{r}");
+        assert!(r["error"].as_str().unwrap().starts_with("nothing was filled: that tab is in another session's"), "{r}");
+        drop(other);
+        std::fs::remove_dir_all(w.dir.join("home/.local/share/safari-mcp")).unwrap();
+    }
+    assert!(!w.log("osascript.in").contains("hunter2"), "{}", w.log("osascript.in"));
+    assert_eq!(w.log("ax.in"), "", "nothing was typed in the frame");
+}
+
 #[test]
 fn a_command_a_file_and_the_keychain_get_a_secret_that_never_comes_back() {
     let w = World::new("secto");
