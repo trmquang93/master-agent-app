@@ -66,6 +66,7 @@ impl World {
             ("FAKE_RAW".into(), self.dir.join("master.raw").display().to_string()),
             ("FAKE_HOOKS".into(), "1".into()),
             ("MASTER_AGENT_NO_NOTIFY".into(), "1".into()), // never a real notification on the Mac that runs the tests
+            ("MASTER_AGENT_NO_ONBOARD".into(), "1".into()),
         ]
     }
 

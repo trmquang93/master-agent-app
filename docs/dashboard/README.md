@@ -6,6 +6,10 @@ A board of three columns, Open items | Workers | Done. `prefix l` or the `[ grid
 
 While the master pane shows the home screen (no claude started yet, or its claude ended and the home screen is back) the board is not drawn: the home screen has the whole window, with no divider, tab bar or chip, at every size. The board is there as soon as a claude runs in the master pane (any state of it, idle at its prompt included), with or without workers, and goes again when that claude exits and the home screen returns; workers that are still running stay on `prefix 2-9` and `Tab next`, and the board shows them again with the next claude. Zoom, `prefix c` and the resize keys act as before once the board is there. The window knows the home screen by the title (OSC 2, `ma_core::HOME_TITLE`) the master pane's prompt script sets before it shows it and replaces before it runs the chosen command; a master started with `-- <cmd>` has no home screen and always has the board.
 
+## First run: no worker yet
+
+With no worker and nothing under Done, the Workers column says so and offers three sample prompts and a demo. With the keyboard on the board (`prefix Tab`), or by a click: `1`-`3` put that sample into the master's input box, unsent (refused over typed text or at a dialog); `t`, "Try it", asks once and then sends the master a brief that has it start two workers (one reads the README, one lists TODOs and asks one question) and sum up; after `y` the keyboard stays on the board and the cursor goes to the worker that needs you, so `Enter` opens its question. That they only read is asked in the brief, not enforced. The same keys typed in the master pane go to claude. The very first window (no `ui.toml`, commands file or saved state) starts on the dashboard when it is at least 120 columns wide (the master and the board side by side) (narrower: the grid, as always), and shows the grid while it is made narrower than that; none of this is saved as the layout.
+
 ## Columns
 
 | Column | Holds |

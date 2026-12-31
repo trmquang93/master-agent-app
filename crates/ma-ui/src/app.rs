@@ -2,6 +2,7 @@
 use crate::account;
 use crate::caps::Caps;
 use crate::menu;
+use crate::onboard;
 use crate::copymode::{self, Copy};
 use crate::keys;
 use crate::outertty;
@@ -48,6 +49,8 @@ pub struct UiOpts {
     pub hub: Option<Arc<dyn HubCtl>>,
     /// notifications outside the window: `prefix b` shows, tests and switches them (the switch is kept in `arrange_file`, ui.toml)
     pub notifier: Option<Arc<Notifier>>,
+    /// nothing of an earlier run is on this Mac: this window starts on the dashboard, which says what to try (not saved as the choice)
+    pub first_run: bool,
 }
 
 /// How `run` ended. Restart: the panes are still running (standalone) or the daemon was told to restart (attach); the caller winds
@@ -156,6 +159,8 @@ enum Mode {
     Notify,
     /// `prefix a`: open the master again with another saved command (another account)
     Account(account::View),
+    /// `t` on the empty board: start the demo's two workers? Only y runs it
+    Demo,
 }
 
 /// What a restart's layout still has to put back, by pane name (the ids are new).
@@ -326,7 +331,15 @@ struct App {
     reveal: bool,
     dscroll: dashboard::Scroll,
     model: dashboard::Model,
+    /// the first run's dashboard is on: it is there only while the window is wide enough to keep the master beside it, until the user picks a layout
+    first_board: bool,
+    /// the demo was confirmed and the keyboard stayed on the board: the cursor goes to the first worker that needs the user, unless a key or click came first
+    follow_ask: bool,
     arranged: Option<dashboard::Arranged>,
+    /// the rows of the empty board's samples and demo (empty: there are workers, or no room, or no board)
+    onboard: Vec<onboard::Row>,
+    /// the demo's brief on its way to the master
+    demo_rx: Option<Receiver<Result<(), String>>>,
     /// the last output line of the worker cards on screen (Working, Idle), read at most every 150 ms
     last_lines: HashMap<u32, String>,
     /// the project folder and branch of each working directory, and when they were read
@@ -563,6 +576,7 @@ impl App {
 
     /// The keyboard back to the master pane (the cursor stays, drawn dim).
     fn to_master(&mut self) {
+        self.follow_ask = false;
         self.board_focus = false;
         let m = self.master;
         self.focus_pane(m);
@@ -783,6 +797,7 @@ impl App {
 
     /// Switch the arrangement of this window. Entering the dashboard with a worker focused hands the keyboard to the board (its pane is gone).
     fn set_arrange(&mut self, a: Arrange) {
+        self.first_board = false;
         self.lopts.arrange = a;
         if a == Arrange::Dashboard && self.focus != self.master {
             self.board_focus = true;
@@ -1294,6 +1309,9 @@ impl App {
         if self.home && self.lopts.arrange == Arrange::Dashboard && !self.lopts.zoom {
             self.focus = self.master;
         }
+        if self.first_board {
+            self.lopts.arrange = if area.width >= dashboard::DASH_SPLIT_MIN { Arrange::Dashboard } else { Arrange::Grid };
+        }
         let ws = self.workers();
         self.refresh_items();
         self.lopts.items = self.item_cards.len() + self.items.done.len(); // (the board also stays for workers that ended and have no pane any more)
@@ -1334,7 +1352,7 @@ impl App {
         let rect = |r: Rect| serde_json::json!({"x": r.x, "y": r.y, "w": r.width, "h": r.height});
         *self.info_json.lock().unwrap() = serde_json::json!({
             "cols": area.width, "rows": area.height, "focus": self.focus, "zoom": self.lopts.zoom, "column": self.lopts.column,
-            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended", Mode::Remote(_) => "remote", Mode::Notify => "notify", Mode::Account(_) => "account" },
+            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Demo => "demo", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended", Mode::Remote(_) => "remote", Mode::Notify => "notify", Mode::Account(_) => "account" },
             "panes": self.layout.panes.iter().map(|p| serde_json::json!({"pane": p.id, "header": rect(p.header), "content": rect(p.content), "button": self.button_rect(p.header).map_or(serde_json::Value::Null, rect)})).collect::<Vec<_>>(),
             "master_at": self.lopts.master_at.name(), "divider": self.layout.divider.map_or(serde_json::Value::Null, rect),
             "arrange": arrange_name(self.lopts.arrange), "grid": [self.layout.grid.0, self.layout.grid.1], "more": self.layout.more,
@@ -1461,10 +1479,18 @@ impl App {
         if gone {
             self.cursor = None;
         }
+        if self.follow_ask && self.board_focus && self.popup.is_none() {
+            let asking = self.model.cards(board::Lane::NeedsYou).iter().find(|c| matches!(c.key, Cursor::Worker(_))).map(|c| c.key.clone());
+            if let Some(c) = asking {
+                self.follow_ask = false;
+                self.set_cursor(c);
+            }
+        }
         if self.cursor.is_none() && self.board_focus && self.layout.dashboard {
             self.cursor = self.start_card();
             self.reveal = true;
         }
+        self.onboard.clear();
         let Some(rect) = self.layout.board else {
             self.arranged = None;
             return;
@@ -1506,6 +1532,10 @@ impl App {
         if changed {
             self.model = build(self);
         }
+        let fresh = ws.is_empty() && self.model.count(dashboard::WORKERS) == 0 && self.model.count(dashboard::DONE) == 0;
+        if let Some(column) = a.columns.iter().find(|c| fresh && c.column == dashboard::WORKERS && c.rect.width > 0) {
+            self.onboard = onboard::rows(column.body, &prefix_name(self.prefix), self.board_keys());
+        }
         self.arranged = Some(a);
     }
 
@@ -1542,6 +1572,7 @@ impl App {
             let theme = Theme::new(self.caps.depth, self.caps.color, self.caps.unicode, &self.m.cfg.colors.read().unwrap());
             dashboard::render(buf, a, &self.model, self.cursor.as_ref(), self.board_keys(), &theme);
             self.paint_dots(buf, a, &theme);
+            onboard::draw(buf, &self.onboard, &theme);
             theme.flatten(buf, r);
             if !self.caps.color {
                 // NO_COLOR / a mono terminal: the board's lane and glyph colours go, the glyphs, names and counts stay
@@ -1582,6 +1613,7 @@ impl App {
                 let l = v.lines(&self.busy_on_the_master_account());
                 Some(render::popup(buf, body, "account", &l.iter().map(String::as_str).collect::<Vec<_>>()))
             }
+            Mode::Demo => Some(render::popup(buf, body, onboard::CONFIRM_TITLE, &onboard::CONFIRM)),
             Mode::Quit => {
                 let n = self.workers().len();
                 let mut l = vec![format!("Ends the master and {n} worker(s) now.")];
@@ -2342,6 +2374,20 @@ impl App {
                 self.account_act(act);
                 return;
             }
+            Mode::Demo => {
+                self.mode = Mode::Normal;
+                if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+                    // (asked again: text can have reached the master's box from a phone while the box was up)
+                    match self.demo_blocked() {
+                        Some(why) => {
+                            self.to_master();
+                            self.banner(why);
+                        }
+                        None => self.run_demo(),
+                    }
+                }
+                return;
+            }
             Mode::Quit => {
                 if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                     self.quit = true;
@@ -2400,6 +2446,7 @@ impl App {
 
     /// A key while the board has the keyboard: it moves the cursor or opens a card; nothing else does anything, and nothing reaches a worker.
     fn board_key(&mut self, k: KeyEvent) {
+        self.follow_ask = false; // the user is choosing: the cursor is theirs
         let mv = match k.code {
             KeyCode::Left => Some(Move::Left),
             KeyCode::Right => Some(Move::Right),
@@ -2420,8 +2467,86 @@ impl App {
         match k.code {
             KeyCode::Enter | KeyCode::Char(' ') if plain => self.open_cursor(false),
             KeyCode::Esc => self.to_master(),
+            KeyCode::Char(c @ '1'..='3') if plain && !self.onboard.is_empty() => self.pick(onboard::Pick::Sample(c as usize - '1' as usize)),
+            KeyCode::Char('t') if plain && !self.onboard.is_empty() => self.pick(onboard::Pick::Try),
             _ => {}
         }
+    }
+
+    /// A choice of the empty board: a sample goes into the master's input box (unsent), "Try it" asks first.
+    fn pick(&mut self, pick: onboard::Pick) {
+        let Ok(p) = self.m.pane(self.master) else { return };
+        match pick {
+            onboard::Pick::Sample(i) => match p.offer(onboard::SAMPLES[i]) {
+                Ok(()) => {
+                    self.scroll.remove(&self.master);
+                    self.board_focus = false;
+                    self.goto(self.master);
+                }
+                Err(e) => self.banner(format!("not typed into the master: {}", e.msg)),
+            },
+            onboard::Pick::Try if self.demo_rx.is_some() => self.banner("the demo is already on its way to the master"),
+            onboard::Pick::Try => match self.demo_blocked() {
+                // (asked before the confirm box: a yes must not end in a refusal; the keyboard goes where the reason is)
+                Some(why) => {
+                    self.to_master();
+                    self.banner(why);
+                }
+                None => self.mode = Mode::Demo,
+            },
+        }
+    }
+
+    /// Why the master cannot take the demo's brief now, in words for somebody new.
+    fn demo_blocked(&self) -> Option<&'static str> {
+        let Ok(p) = self.m.pane(self.master) else { return Some("the master is not running") };
+        let s = p.state();
+        let ui = s["ui"].as_str().unwrap_or("");
+        if s["proc"] != "alive" {
+            Some("the master is not running")
+        } else if ["trust", "dialog", "permission", "held"].contains(&ui) {
+            Some("first answer the question in the master's pane, then try again")
+        } else if ui == "busy" {
+            Some("the master is working: try again when it is idle")
+        } else if s["draft"] == true {
+            Some("send or clear the text in the master's box, then try again")
+        } else if !p.input_box() {
+            Some("the master is not ready yet: try again in a moment")
+        } else {
+            None
+        }
+    }
+
+    /// The confirmed demo: its brief to the master, off this thread (a send waits for proof that the turn started).
+    fn run_demo(&mut self) {
+        let (m, master) = (self.m.clone(), self.master);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.demo_rx = Some(rx);
+        // the keyboard stays on the board, so Enter opens the question
+        self.follow_ask = true;
+        std::thread::spawn(move || {
+            let sent = match m.remote() {
+                // attach mode: the pane is the daemon's, so the brief goes in as typed and Enter follows it
+                Some(_) => m.pane(master).and_then(|p| {
+                    p.offer(onboard::DEMO_BRIEF)?;
+                    std::thread::sleep(Duration::from_millis(500));
+                    p.user_input(b"\r");
+                    Ok(())
+                }),
+                None => m.send(master, None, onboard::DEMO_BRIEF.into(), false, false, false).map(|_| ()),
+            };
+            let _ = tx.send(sent.map_err(|e| e.msg));
+        });
+    }
+
+    fn tick_demo(&mut self) -> bool {
+        let Some(sent) = self.demo_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
+        self.demo_rx = None;
+        if let Err(e) = sent {
+            self.to_master();
+            self.banner_long(format!("the demo did not start: {e}"));
+        }
+        true
     }
 
     fn board_move(&mut self, mv: Move) {
@@ -2453,6 +2578,8 @@ impl App {
         if let Some(c) = to {
             self.board_focus = true;
             self.set_cursor(c);
+        } else if !self.onboard.is_empty() {
+            self.board_focus = true; // no card yet, but its keys (1-3, t) are there
         }
     }
 
@@ -2861,6 +2988,12 @@ impl App {
             match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.board_focus = true;
+                    self.follow_ask = false;
+                    if let Some(pick) = onboard::hit(&self.onboard, m.column, m.row) {
+                        self.drag = Some(Drag::Swallow);
+                        self.pick(pick);
+                        return;
+                    }
                     match hit {
                         dashboard::Hit::Card(c) => {
                             self.set_cursor(c);
@@ -3473,6 +3606,11 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
         dscroll: dashboard::Scroll::default(),
         model: dashboard::Model::default(),
         arranged: None,
+        // (a first run in a narrow window stays the grid, also when it grows)
+        first_board: opts.first_run && opts.restore_ui.is_none() && cterm::size().is_ok_and(|(w, _)| w >= dashboard::DASH_SPLIT_MIN),
+        follow_ask: false,
+        onboard: vec![],
+        demo_rx: None,
         last_lines: HashMap::new(),
         projects: HashMap::new(),
         lines_at: Instant::now() - Duration::from_secs(10),
@@ -3558,6 +3696,7 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
             app.apply_restore();
             app.tick_restart_wait();
             dirty |= app.tick_accounts();
+            dirty |= app.tick_demo();
             dirty |= app.tick_dots(started.elapsed());
             // headers and the status bar show state and age: keep them fresh (faster while a pane is not settled)
             let settled = app.info.values().all(|i| i.ui == "idle" || i.ui == "no claude" || i.dead);

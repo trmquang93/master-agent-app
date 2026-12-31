@@ -1253,6 +1253,37 @@ impl Pane {
 
     // ---- send ------------------------------------------------------------------------------------------------
 
+    /// Put `text` into the input box and leave it there, unsent (a sample the window offers). Refused, with nothing typed, when the pane
+    /// cannot take it: not running, a dialog, typed text in the box, or a message on its way in. Never waits for one.
+    pub fn offer(&self, text: &str) -> Result<(), ApiErr> {
+        let Ok(_one) = self.one_send.try_lock() else { return Err(ApiErr::new(code::BUSY, "a message is being typed into the pane: try again")) };
+        self.holding_keys(|| {
+            let s = self.state();
+            if s["proc"] != json!(Proc::Alive) {
+                return Err(ApiErr::new(code::DEAD, format!("pane {} is not running", self.id)));
+            }
+            if self.at_home() {
+                return Err(no_claude(self.id));
+            }
+            let ui: Ui = serde_json::from_value(s["ui"].clone()).unwrap_or(Ui::Starting);
+            if matches!(ui, Ui::Trust | Ui::Dialog | Ui::Permission | Ui::Held) || !self.input_box() {
+                return Err(ApiErr::new(code::DIALOG, "it is not at its input box"));
+            }
+            if s["draft"] == json!(true) {
+                return Err(ApiErr::new(code::DRAFT, "the input box holds a typed draft"));
+            }
+            let bytes = if self.st.lock().unwrap().screen.modes().bracketed_paste { format!("\x1b[200~{text}\x1b[201~") } else { text.to_string() };
+            match &self.remote {
+                Some(r) => r.input(self.id, bytes.as_bytes()),
+                None => self.write_raw(bytes.as_bytes()).map_err(|e| ApiErr::new(code::DEAD, format!("write failed: {e}")))?,
+            }
+            // as if typed: the next reader of the box waits until it is on the screen
+            let mut t = self.typed.lock().unwrap();
+            *t = (t.0 + 1, Instant::now());
+            Ok(())
+        })
+    }
+
     /// Type one message (bracketed paste, pause, Enter) and wait for proof that the turn started.
     /// Refuses (never types) when the pane is dead, shows a dialog, is busy (unless queue), or holds a typed draft.
     pub fn send(&self, text: &str, queue: bool, force: bool) -> Result<&'static str, ApiErr> {

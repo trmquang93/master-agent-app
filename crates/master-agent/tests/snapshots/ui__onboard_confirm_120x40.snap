@@ -1,0 +1,44 @@
+---
+source: crates/master-agent/tests/ui.rs
+expression: snap(&o)
+---
+ ○ master  idle Ns              [ full ]│╭─────────────────╮ ╭─────────────────────────────────────╮ ╭─────────────────╮
+ ▐▛███▛█   Claude Code v2.1.348 (fake)  ││ ● Open items  0 │ │ ● Workers                        0  │ │ ● Done       0  │
+▝▜██████▀  Sonnet 5.5 with high effort  ││                 │ │                                     │ │                 │
+ ▝▝   ▝▝   <dir>                        ││ none open       │ │ No workers yet. Ask the master for  │ │ nothing yet     │
+                                        ││                 │ │ work, or try a sample:              │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │ [1] Split into 2 workers: review    │ │                 │
+                                        ││                 │ │     code / write missing tests      │ │                 │
+                                        ││                 │ │ [2] Find and fix the build error    │ │                 │
+                                        ││                 │ │ [3] Read the repo and propose 3     │ │                 │
+                                        ││                 │ │     tasks                           │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │ [t] Try it (1 minute, read only)    │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │ Press 1-3 or t. Esc: back to the    │ │                 │
+                          ╭─ Try it ─────────────────────────────────────────────────────────╮     │ │                 │
+                          │ Starts 2 workers, uses your tokens. Run?                         │     │ │                 │
+                          │ One reads the README; one lists TODOs and asks you one question. │     │ │                 │
+                          │ Read only is asked in their brief, it is not enforced.           │     │ │                 │
+                          │                                                                  │     │ │                 │
+                          │ y  run      any other key  cancel                                │     │ │                 │
+                          ╰──────────────────────────────────────────────────────────────────╯     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+                                        ││                 │ │                                     │ │                 │
+─────────────────────────────────────── ││                 │ │                                     │ │                 │
+❯ Try "edit <filepath> to…"             ││                 │ │                                     │ │                 │
+─────────────────────────────────────── ││                 │ │                                     │ │                 │
+  ➜  proj  ⎇ main  ◆ Sonnet 5.5  ⚡high ││                 │ │                                     │ │                 │
+  v2.1.348  ◇ Concise                   ││                 │ │                                     │ │                 │
+  ⏵⏵ bypass permissions on (shift+tab t ││                 │ │                                     │ │                 │
+                                        │╰─────────────────╯ ╰─────────────────────────────────────╯ ╰─────────────────╯
+prefix: Ctrl-]  1[○master]  Tab next  z full  s side  c col  [ copy  t log  p paste  ] key  r revive  u update  m phone
+b bell  a account  R restart  q quit  ? help                                                                  l [ dash ]

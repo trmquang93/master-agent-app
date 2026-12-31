@@ -194,6 +194,7 @@ impl World {
             ("MASTER_AGENT_DIR", p("run")),
             ("MASTER_AGENT_CONFIG", p("commands.toml")),
             ("MASTER_AGENT_NO_NOTIFY", "1".into()),
+            ("MASTER_AGENT_NO_ONBOARD", "1".into()),
             ("MASTER_AGENT_NO_UPDATE", "1".into()),
             ("HOME", p("home")),
             ("CLAUDE_CONFIG_DIR", p(account)),

@@ -98,6 +98,7 @@ impl Outer {
         }
         cmd.env("MASTER_AGENT_CONFIG", dir.join("commands.toml")); // never the user's own commands file
         cmd.env("MASTER_AGENT_NO_NOTIFY", "1"); // never a real notification on the Mac that runs the tests
+        cmd.env("MASTER_AGENT_NO_ONBOARD", "1"); // each test starts in an empty config folder: not the first run it looks like
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -1202,7 +1203,7 @@ impl Lost {
         cmd.args(["--state-file", "state.json", "--", "/bin/sh", "-c", "trap '' HUP; echo $$ > pane.pid; echo PANE-UP; while :; do sleep 1; done"]);
         cmd.current_dir(&dir).env_clear().env("PATH", std::env::var("PATH").unwrap()).env("HOME", dir.join("home"));
         cmd.env("MASTER_AGENT_DIR", dir.join("rt")).env("MASTER_AGENT_CONFIG", dir.join("commands.toml"));
-        cmd.env("MASTER_AGENT_NO_NOTIFY", "1").env("MASTER_AGENT_NO_UPDATE", "1").env("TERM", "xterm-256color").env("LANG", "en_US.UTF-8").env("SSH_CONNECTION", "1 2 3 4");
+        cmd.env("MASTER_AGENT_NO_NOTIFY", "1").env("MASTER_AGENT_NO_ONBOARD", "1").env("MASTER_AGENT_NO_UPDATE", "1").env("TERM", "xterm-256color").env("LANG", "en_US.UTF-8").env("SSH_CONNECTION", "1 2 3 4");
         cmd.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave.try_clone().unwrap());
         unsafe {
             cmd.pre_exec(move || {
@@ -1377,7 +1378,7 @@ fn ui_inside_tmux() {
     std::fs::create_dir_all(dir.join("home")).unwrap();
     std::fs::write(dir.join("ui.toml"), "arrange = \"dashboard\"\n").unwrap();
     let cmd = format!(
-        "cd {d}; exec env -i PATH=\"$PATH\" HOME={d}/home MASTER_AGENT_CONFIG={d}/commands.toml TERM=\"$TERM\" LANG=en_US.UTF-8 MASTER_AGENT_NO_NOTIFY=1 SSH_CONNECTION='1 2 3 4' FAKE_HOOKS=1 FAKE_SOURCE=resume FAKE_LOG={d}/master.log FAKE_RAW={d}/master.raw {bin} --state-file {d}/state.json -- {w}",
+        "cd {d}; exec env -i PATH=\"$PATH\" HOME={d}/home MASTER_AGENT_CONFIG={d}/commands.toml TERM=\"$TERM\" LANG=en_US.UTF-8 MASTER_AGENT_NO_NOTIFY=1 MASTER_AGENT_NO_ONBOARD=1 SSH_CONNECTION='1 2 3 4' FAKE_HOOKS=1 FAKE_SOURCE=resume FAKE_LOG={d}/master.log FAKE_RAW={d}/master.raw {bin} --state-file {d}/state.json -- {w}",
         d = dir.display(), bin = BIN, w = wrapper.display()
     );
     let o = std::process::Command::new(&t.bin)
@@ -1445,7 +1446,7 @@ fn ui_inside_tmux_shift_enter_needs_the_documented_tmux_settings() {
         let conf_path = dir.join("tmux.conf");
         std::fs::write(&conf_path, format!("set -g default-terminal tmux-256color\n{conf}")).unwrap();
         let cmd = format!(
-            "cd {d}; exec env -i PATH=\"$PATH\" HOME={d}/home TERM=\"$TERM\" LANG=en_US.UTF-8 MASTER_AGENT_NO_NOTIFY=1 SSH_CONNECTION='1 2 3 4' FAKE_HOOKS=1 FAKE_SOURCE=resume FAKE_LOG={d}/master.log FAKE_RAW={d}/master.raw {bin} --state-file {d}/state.json -- {w}",
+            "cd {d}; exec env -i PATH=\"$PATH\" HOME={d}/home TERM=\"$TERM\" LANG=en_US.UTF-8 MASTER_AGENT_NO_NOTIFY=1 MASTER_AGENT_NO_ONBOARD=1 SSH_CONNECTION='1 2 3 4' FAKE_HOOKS=1 FAKE_SOURCE=resume FAKE_LOG={d}/master.log FAKE_RAW={d}/master.raw {bin} --state-file {d}/state.json -- {w}",
             d = dir.display(), bin = BIN, w = wrapper.display()
         );
         let o = std::process::Command::new(&t.bin)
@@ -7233,7 +7234,7 @@ fn ui_dashboard_board_is_there_with_no_worker_no_item_and_no_ended_worker() {
     let i = wait_info(&mut c, "the empty board", |i| !i["board"].is_null());
     assert_eq!((i["arrange"].clone(), i["cards"].clone()), (json!("dashboard"), json!([])), "{i}");
     let t = o.wait_for("Done");
-    for column in ["● Open items", "● Workers", "● Done", "no workers running"] {
+    for column in ["● Open items", "● Workers", "● Done", "No workers yet"] {
         assert!(t.contains(column), "{column:?} on the empty board:\n{t}");
     }
     tool_call(&mut c, "master_start", json!({"title": "empty board"}));
@@ -8493,4 +8494,178 @@ fn ui_codex_master_command_receives_a_worker_event_and_keeps_its_draft() {
     assert_eq!(s.iter().filter(|t| t.as_str() == "my draft text").count(), 1, "the draft alone, intact: {s:?}");
     let _ = o.child.kill();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The first window ever (nothing of master-agent in its config folder) starts on the dashboard, so the empty board is seen; the choice is not
+/// saved, so the next start is the grid again. Who already has a commands file keeps the grid.
+#[test]
+fn ui_first_run_starts_on_the_dashboard_once_and_who_was_here_before_keeps_the_grid() {
+    let cfg = PathBuf::from(format!("/tmp/ma-ui-{}-first-run-cfg", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cfg);
+    let commands = cfg.join("commands.toml");
+    let env = [("MASTER_AGENT_NO_ONBOARD", ""), ("MASTER_AGENT_CONFIG", commands.to_str().unwrap())];
+    let start = |name: &str| {
+        let o = Outer::launch(name, 160, 40, &env);
+        o.wait_for("○ master");
+        let mut c = o.ctl();
+        let arrange = info(&mut c)["arrange"].clone();
+        (o, arrange)
+    };
+    let (o, arrange) = start("first-run");
+    assert_eq!(arrange, json!("dashboard"), "{}", o.text());
+    o.wait_for("No workers yet");
+    let saved = std::fs::read_to_string(cfg.join("ui.toml")).unwrap();
+    assert!(saved.contains("seen") && !saved.contains("arrange"), "{saved}");
+    drop(o);
+    let (o, arrange) = start("second-run");
+    assert_eq!(arrange, json!("grid"), "{}", o.text());
+    drop(o);
+    let _ = std::fs::remove_dir_all(&cfg);
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(&commands, "").unwrap();
+    let (o, arrange) = start("old-user");
+    assert_eq!(arrange, json!("grid"), "{}", o.text());
+    assert!(!cfg.join("ui.toml").exists());
+}
+
+/// A first run too narrow for the master and the board side by side (under 120 columns) keeps the grid; a first run that started wide falls
+/// back to the grid while it is narrow.
+#[test]
+fn ui_first_run_under_120_columns_keeps_the_grid_and_shows_the_master() {
+    let cfg = PathBuf::from(format!("/tmp/ma-ui-{}-narrow-first-cfg", std::process::id()));
+    let commands = cfg.join("commands.toml");
+    let env = [("MASTER_AGENT_NO_ONBOARD", ""), ("MASTER_AGENT_CONFIG", commands.to_str().unwrap())];
+    let shows_master = |o: &Outer, c: &mut Ctl, cols: u64, arrange: &str| {
+        wait_info(c, arrange, |i| i["cols"] == json!(cols) && i["arrange"] == json!(arrange) && i["master_hidden"] == json!(false) && i["panes"][0]["pane"] == json!(1));
+        o.wait("claude on screen", |t| t.contains("Claude Code") && t.contains("No workers yet") == (arrange == "dashboard"));
+    };
+    for (name, cols, rows) in [("narrow-first", 80, 24), ("tabbed-first", 119, 40)] {
+        let _ = std::fs::remove_dir_all(&cfg);
+        let o = Outer::launch(name, cols, rows, &env);
+        o.wait_for("○ master");
+        let mut c = o.ctl();
+        shows_master(&o, &mut c, cols.into(), "grid");
+        o.resize(120, 40);
+        shows_master(&o, &mut c, 120, "grid");
+    }
+    let _ = std::fs::remove_dir_all(&cfg);
+    let o = Outer::launch("wide-first", 120, 40, &env);
+    o.wait_for("No workers yet");
+    let mut c = o.ctl();
+    o.resize(119, 40);
+    shows_master(&o, &mut c, 119, "grid");
+    o.resize(120, 40);
+    shows_master(&o, &mut c, 120, "dashboard");
+}
+
+/// "Try it" while claude asks whether to trust the folder (what a first run meets) says what to do, and never shows the confirm box.
+#[test]
+fn ui_try_it_at_the_trust_dialog_says_to_answer_it_first() {
+    let mut o = restorable("onboard-trust", 120, 40, &[("MASTER_AGENT_NO_ONBOARD", ""), ("FAKE_MODE", "trust")]);
+    o.wait("the empty board beside the dialog", |t| t.contains("No workers yet") && t.contains("! master"));
+    let mut c = o.ctl();
+    to_board(&mut o, &mut c);
+    o.send(b"t");
+    o.wait_for("first answer the question in the master's pane");
+    let i = wait_info(&mut c, "the master has the keyboard", |i| i["board_focus"] == json!(false));
+    assert_eq!(i["mode"], json!("normal"), "{}", o.text());
+    assert!(!o.text().contains("Run?"), "{}", o.text());
+}
+
+/// A window on the dashboard with no worker yet, the master idle at its box.
+fn empty_board(name: &str) -> (Outer, Ctl) {
+    // (restorable: the workers are the fake claude too, under a HOME of their own, never the real one)
+    let o = restorable(name, 120, 40, &[("MASTER_AGENT_NO_ONBOARD", "")]);
+    o.wait("the empty board", |t| t.contains("No workers yet") && t.contains("○ master  idle"));
+    let mut c = o.ctl();
+    wait_master_sid(&mut c);
+    (o, c)
+}
+
+fn submitted(o: &Outer) -> String {
+    std::fs::read_to_string(o.dir.join("master.log")).unwrap_or_default()
+}
+
+fn to_board(o: &mut Outer, c: &mut Ctl) {
+    o.send(PREFIX);
+    o.send(b"\t");
+    wait_info(c, "the board has the keyboard", |i| i["board_focus"] == json!(true));
+}
+
+/// 1-3 put a sample into the master's box and send nothing; the same keys typed in the master pane are its own, and a typed draft is never
+/// written over.
+#[test]
+fn ui_empty_board_samples_go_into_the_masters_box_unsent_and_never_over_a_draft() {
+    let (mut o, mut c) = empty_board("onboard-samples");
+    o.settle();
+    insta::assert_snapshot!("onboard_empty_120x40", snap(&o));
+    // in the master pane the keys are claude's
+    o.send(b"1t");
+    o.wait_for("❯ 1t");
+    assert_eq!(info(&mut c)["mode"], json!("normal"));
+    // over that draft: refused
+    to_board(&mut o, &mut c);
+    o.send(b"t");
+    o.wait_for("send or clear the text");
+    let i = wait_info(&mut c, "the master keeps its draft and the keyboard", |i| i["board_focus"] == json!(false));
+    assert_eq!(i["mode"], json!("normal"), "{}", o.text());
+    to_board(&mut o, &mut c);
+    o.send(b"2");
+    o.wait_for("not typed into the master");
+    assert!(!o.text().contains("Find and fix the build error❯") && o.text().contains("❯ 1t"), "{}", o.text());
+    o.send(b"\x1b");
+    wait_info(&mut c, "the master", |i| i["board_focus"] == json!(false));
+    o.send(b"\x7f\x7f");
+    o.wait("the box is empty", |t| !t.contains("❯ 1t"));
+    to_board(&mut o, &mut c);
+    o.send(b"2");
+    o.wait_for("❯ Find and fix the build error");
+    wait_info(&mut c, "the master has the keyboard", |i| i["board_focus"] == json!(false));
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(submitted(&o).is_empty(), "nothing is sent: {}", submitted(&o));
+}
+
+/// "Try it" asks first; only y sends the brief to the master. The two workers it asks for (started here as the master would) then show
+/// Working, Needs you and Done on the board.
+#[test]
+fn ui_try_it_asks_once_sends_the_brief_and_its_workers_go_working_needs_you_done() {
+    let (mut o, mut c) = empty_board("onboard-demo");
+    worker_cfg(&o, "demo-readme", "idle", 600);
+    worker_cfg(&o, "demo-todos", "permission", 1);
+    to_board(&mut o, &mut c);
+    o.send(b"t");
+    o.wait_for("Run?");
+    o.settle();
+    insta::assert_snapshot!("onboard_confirm_120x40", snap(&o));
+    o.send(b"n");
+    wait_info(&mut c, "cancelled", |i| i["mode"] == json!("normal"));
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(submitted(&o).is_empty(), "nothing without y: {}", submitted(&o));
+    o.send(b"t");
+    o.wait_for("Run?");
+    o.send(b"y");
+    wait_info(&mut c, "the keyboard stays on the board", |i| i["mode"] == json!("normal") && i["board_focus"] == json!(true));
+    until("the brief reached the master", 20, || submitted(&o).contains("demo-todos"));
+    assert!(submitted(&o).contains("READ ONLY"), "{}", submitted(&o));
+
+    tool_call(&mut c, "master_start", json!({"title": "demo"}));
+    start_worker(&mut c, &o, "demo-readme", "read the README");
+    start_worker(&mut c, &o, "demo-todos", "list the TODOs and ask");
+    wait_info(&mut c, "one working, one asking", |i| {
+        lane_counts(i).iter().any(|(n, k)| n == "Working" && *k == 1) && lane_counts(i).iter().any(|(n, k)| n == "Needs you" && *k == 1)
+    });
+    assert!(!o.text().contains("No workers yet"), "{}", o.text());
+    let asking = pane_order(&mut c).into_iter().find(|p| p.0 == "demo-todos").unwrap().1;
+    // Enter, with no other key first, opens the question (not the worker that started before it); Enter again answers it
+    wait_info(&mut c, "the cursor on the question", |i| i["cursor"] == json!({"kind": "worker", "id": asking}));
+    o.send(b"\r");
+    wait_info(&mut c, "the question is open", |i| i["popup"]["pane"] == json!(asking));
+    o.wait_for("Do you want to");
+    o.send(b"\r");
+    wait_info(&mut c, "answered", |i| lane_counts(i).iter().all(|(n, k)| n != "Needs you" || *k == 0));
+    for name in ["demo-readme", "demo-todos"] {
+        tool_call(&mut c, "worker_stop", json!({"name": name, "summary": "done"}));
+    }
+    wait_info(&mut c, "both done", |i| lane_counts(i).iter().any(|(n, k)| n == "Done" && *k == 2));
+    assert!(!o.text().contains("No workers yet"), "not a first run any more: {}", o.text());
 }
