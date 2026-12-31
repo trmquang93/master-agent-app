@@ -17,7 +17,7 @@ pub const SAMPLES: [&str; 3] = [
 pub const DEMO_BRIEF: &str = "Demo (I chose \"Try it\" in the window and confirmed it). Start 2 workers in this folder with worker_start, each with job set so it stops after its report. \
 READ ONLY, and say so in each brief: no worker writes, edits or deletes a file or runs a command that changes anything. \
 Worker demo-readme: read the README and report in 3 lines what this project is. \
-Worker demo-todos: list up to 5 TODO or FIXME comments in the code, then ask me one question with AskUserQuestion (which one to look at first), report my answer and stop. \
+Worker demo-todos: list up to 5 TODO or FIXME comments in the code, then ask me one question with AskUserQuestion (which one to look at first; if there are none, which part of the code to look at first), report my answer and stop. \
 When both have reported, sum up for me in a few lines. The whole demo should take about a minute.";
 
 pub const CONFIRM_TITLE: &str = "Try it";

@@ -2468,7 +2468,34 @@ impl App {
                 Err(e) => self.banner(format!("not typed into the master: {}", e.msg)),
             },
             onboard::Pick::Try if self.demo_rx.is_some() => self.banner("the demo is already on its way to the master"),
-            onboard::Pick::Try => self.mode = Mode::Demo,
+            onboard::Pick::Try => match self.demo_blocked() {
+                // (asked before the confirm box: a yes must not end in a refusal; the keyboard goes where the reason is)
+                Some(why) => {
+                    self.to_master();
+                    self.banner(why);
+                }
+                None => self.mode = Mode::Demo,
+            },
+        }
+    }
+
+    /// Why the master cannot take the demo's brief now, in words for somebody new.
+    fn demo_blocked(&self) -> Option<&'static str> {
+        let Ok(p) = self.m.pane(self.master) else { return Some("the master is not running") };
+        let s = p.state();
+        let ui = s["ui"].as_str().unwrap_or("");
+        if s["proc"] != "alive" {
+            Some("the master is not running")
+        } else if ["trust", "dialog", "permission", "held"].contains(&ui) {
+            Some("first answer the question in the master's pane, then try again")
+        } else if ui == "busy" {
+            Some("the master is working: try again when it is idle")
+        } else if s["draft"] == true {
+            Some("send or clear the text in the master's box, then try again")
+        } else if !p.input_box() {
+            Some("the master is not ready yet: try again in a moment")
+        } else {
+            None
         }
     }
 

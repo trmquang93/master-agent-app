@@ -8561,6 +8561,20 @@ fn ui_first_run_in_a_narrow_window_keeps_the_grid_and_shows_the_master() {
     o.wait("both side by side", |t| t.contains("Claude Code") && t.contains("No workers yet"));
 }
 
+/// "Try it" while claude asks whether to trust the folder (what a first run meets) says what to do, and never shows the confirm box.
+#[test]
+fn ui_try_it_at_the_trust_dialog_says_to_answer_it_first() {
+    let mut o = restorable("onboard-trust", 120, 40, &[("MASTER_AGENT_NO_ONBOARD", ""), ("FAKE_MODE", "trust")]);
+    o.wait("the empty board beside the dialog", |t| t.contains("No workers yet") && t.contains("! master"));
+    let mut c = o.ctl();
+    to_board(&mut o, &mut c);
+    o.send(b"t");
+    o.wait_for("first answer the question in the master's pane");
+    let i = wait_info(&mut c, "the master has the keyboard", |i| i["board_focus"] == json!(false));
+    assert_eq!(i["mode"], json!("normal"), "{}", o.text());
+    assert!(!o.text().contains("Run?"), "{}", o.text());
+}
+
 /// A window on the dashboard with no worker yet, the master idle at its box.
 fn empty_board(name: &str) -> (Outer, Ctl) {
     // (restorable: the workers are the fake claude too, under a HOME of their own, never the real one)
