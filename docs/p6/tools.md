@@ -23,6 +23,8 @@ The MCP server is `master`, so a tool is called `mcp__master__<name>`.
 | [`show_picture`](#show_picture) | master, worker |
 | [`ask_master`](#ask_master) | worker |
 | [`report`](#report) | worker |
+| [`run_with_secret`](#run_with_secret) | master, worker |
+| [`secret_request`](#secret_request) | master, worker |
 
 ## master_start
 
@@ -245,3 +247,36 @@ Callable by: worker.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `text` | string | yes | the report |
+
+## run_with_secret
+
+Use this whenever a task or command needs a secret from the user (a signing-key password, an API token): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: the value never reaches you, the MCP server or the conversation. Ask the USER for a secret and run ONE shell command that gets it as an environment variable. A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. The dialog and the phone show the whole command (at most 800 characters, 12 lines) and the folder; the user sends the secret only if they accept that exact command, and the hub on the Mac runs it, once, with only PATH, HOME, USER, LANG, TMPDIR and the variable. Its output is thrown away (it could hold the secret): you get the exit code. Write the command so that the exit code says what you need. The prompt shows your label, belongs_to and after first, marked as your words. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks.
+
+Callable by: master, worker.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `after` | string | yes | Why it is needed: what happens once they send it, e.g. "Signs release v0.14.0 and uploads it to GitHub". Not "continues the task". |
+| `belongs_to` | string | yes | The account, key, device or project it belongs to, named exactly, e.g. "Signing key of the master-agent Mac releases (~/.minisign/ma.key)" or "GitHub account octocat, repository octocat/site". Not "the project". |
+| `command` | string | yes | Shell command (/bin/sh -c). |
+| `cwd` | string | no | Folder to run in (default: home). |
+| `env_name` | string | yes | Variable the command reads, e.g. GITHUB_TOKEN. |
+| `kind` | one of `password`, `token`, `otp`, `text` | no | what is asked for (default: token) |
+| `label` | string | yes | WHICH secret, by the name the user knows it by, e.g. "Password of the minisign release key" or "GitHub personal access token (repo scope)". Not just "password" or a variable name. |
+| `timeoutSeconds` | integer | no | How long the command may run. |
+| `waitSeconds` | integer | no | How long to wait for the user. |
+
+## secret_request
+
+Use this whenever a task needs a secret from the user, at any step of any task (a password, token, one-time code, any value): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: nothing of the value reaches you, the MCP server or the conversation. Ask the USER to type a secret and have it put somewhere without it being returned to you: the result says only what happened, never the value or anything made from it (a page field it was filled into can be read by page script: do not read it back). A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. Both show your label, belongs_to and after first, marked as your words, then the destination and the next step (built by the Mac, not by you) and which pane asks. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks. Targets: page = fill a field of a Safari tab (window, tab and selector or text; https and same-site form only; the page's own document only: fields in iframes, shadow roots and split code boxes are not supported yet). Say what happens next with submit or click: it is done for you right after filling, and the result says what became of the page ({filled, action, page: {moved, errors_shown, asks_for: one_time_code | password | null}}), never its text: read the tab for more; keychain = store in the login keychain (server host + account); file = write to path with mode 600 (refused inside a git repo unless gitignored). To give a secret to a command use run_with_secret. Status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. Use this instead of asking the user to paste a secret into the chat.
+
+Callable by: master, worker.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `after` | string | yes | Why it is needed: what happens once they send it, e.g. "Signs release v0.14.0 and uploads it to GitHub". Not "continues the task". |
+| `belongs_to` | string | yes | The account, key, device or project it belongs to, named exactly, e.g. "Signing key of the master-agent Mac releases (~/.minisign/ma.key)" or "GitHub account octocat, repository octocat/site". Not "the project". |
+| `kind` | one of `password`, `token`, `otp`, `text` | no | what is asked for (default: password) |
+| `label` | string | yes | WHICH secret, by the name the user knows it by, e.g. "Password of the minisign release key" or "GitHub personal access token (repo scope)". Not just "password" or a variable name. |
+| `target` | object | yes | Where the secret goes: page (fill a field of a Safari tab: window, tab and selector or text, nth, then submit or click/click_selector) \| keychain (login keychain item: server, account) \| file (mode 600: path, overwrite; inside a git repo it must be gitignored). For a command use run_with_secret. |
+| `timeoutSeconds` | integer | no | How long to wait for the user. |

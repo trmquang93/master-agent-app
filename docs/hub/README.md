@@ -29,7 +29,7 @@ Only while a device is paired, or a pairing code is on offer.
 | A setting (`hub net`, `remote`, `unlock`) with nothing paired | saved; the hub does not stay |
 | `hub demo` | not covered: its own folder, sample data |
 
-With a paired device, any window starts it again if it is gone. A hub that was already running keeps its old version after an update: `hub install` restarts it. [Secrets](protocol.md) need the hub, so the Mac's dialog for them needs a paired device too.
+With a paired device, any window starts it again if it is gone. A hub that was already running keeps its old version after an update: `hub install` restarts it. [Secrets](protocol.md) (`secret_request`, `run_with_secret` in master-agent's MCP tools) start the hub themselves when none runs; the dialog on the Mac works with no paired device, and the hub leaves when the request is over.
 
 ## From any network
 

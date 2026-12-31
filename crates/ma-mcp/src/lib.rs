@@ -3,6 +3,7 @@
 pub mod client;
 pub mod doctor;
 pub mod inject;
+pub mod secret;
 pub mod stdio;
 pub mod stub;
 
