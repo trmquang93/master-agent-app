@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-31
+
 ### Fixed
 - A password or code asked for right after the hub started (or from a pane just opened) could be shown as asked by "a pane of" the window or by "a process in no known pane", and such a request was not counted or blocked for its pane: the hub now waits until the window has named the pane. Needs a hub restart.
 
@@ -425,6 +427,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.19.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.0
 [0.18.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.18.0
 [0.17.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.17.0
 [0.16.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.16.1
