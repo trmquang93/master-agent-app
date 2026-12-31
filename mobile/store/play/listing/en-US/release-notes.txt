@@ -1,5 +1,4 @@
-• Pictures: swipe through a turn's pictures full screen, with a strip of thumbnails.
-• Rate Master Agent from Settings.
-• The app now uses only the relay it was built with. For a relay of your own, build the app from source with its address.
-
-The relay change needs Master Agent 0.15.1 on your Mac to tell you about it there.
+• New layout: a master's chat opens first, with a strip of its workers under the header that opens the Workers screen.
+• On tablets the chat is in the middle and the workers sidebar on the right.
+• Dictate messages on your phone: tap the microphone and speak Vietnamese or English. Speech is recognized on the phone and never leaves it.
+• The speech models (about 75 MB) download once, on the first dictation or from Settings > Dictation; after that dictation works offline.
