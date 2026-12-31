@@ -188,7 +188,9 @@ Another question of the call: `keys` `Left`/`Right` with the `ask` id. They do n
 
 ## Secrets
 
-A process on the Mac (safari-mcp) needs a password or code it must not see. It asks on `hub.sock`; the hub asks in a dialog on the Mac and on every connected device with control at once, takes the first answer, and puts the value there itself.
+A process on the Mac (master-agent's MCP server, with `secret_request` and `run_with_secret`, or safari-mcp's frame filler) needs a password or code it must not see. It asks on `hub.sock`; the hub asks in a dialog on the Mac and on every connected device with control at once, takes the first answer, and puts the value there itself. The value never returns to the process that asked.
+
+`run_with_secret` and `secret_request` are offered by master-agent's own MCP server to the master, to workers, and to a claude or codex session that registered `master-agent mcp` by hand (outside a window only these two tools exist). With no hub running, the MCP server starts one (`hub run --wait 10`) and waits for its socket. The MCP process only builds the request below and reads the reply: `run_with_secret` and the `keychain`, `file` and `env` targets are put or run by the hub alone. A `page` target names the Safari `window` and `tab` numbers; the page's own document is filled (fields in iframes, shadow roots and split one-time-code boxes are refused by master-agent's MCP server for now, and a session outside a window is asked as "a process in no known pane").
 
 Request, one line on `hub.sock`, answered by one line when it is over:
 
@@ -199,7 +201,7 @@ Request, one line on `hub.sock`, answered by one line when it is over:
 
 | target | Fields | Extra in the answer |
 |---|---|---|
-| `page` | `window` (Safari window id), `tab` (1-based), `selector` or `text`, `nth`; then at most one of `submit`, `click` (button text) / `click_selector` | `host`, `filled`, `action`, `page: {moved, errors_shown, asks_for}` |
+| `page` | `window` (Safari window id), `tab` (1-based), `selector` or `text`, `nth`; then at most one of `submit`, `click` (button text) / `click_selector` (main document only from master-agent's tools) | `host`, `filled`, `action`, `page: {moved, errors_shown, asks_for}` |
 | `keychain` | `server`, `account` | the same two |
 | `file` | `path` (full), `overwrite` | `path` |
 | `env` | `name`, `command` (≤ 800 characters, 12 lines), `cwd`, `timeout` | `exit_code`, `timed_out`; the output is thrown away |

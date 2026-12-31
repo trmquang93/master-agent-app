@@ -201,6 +201,9 @@ fn obj(props: Vec<(&str, Value)>, required: &[&str]) -> Value {
     let props: serde_json::Map<String, Value> = props.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
     json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
 }
+fn opt_n(desc: &str, default: i64) -> Value {
+    json!({"type": "integer", "description": desc, "default": default})
+}
 
 /// Every tool, master tools first. Names are the contract between the lanes: do not rename.
 pub fn defs() -> &'static [ToolDef] {
@@ -436,6 +439,68 @@ pub fn defs() -> &'static [ToolDef] {
             description: "Report your result (or progress) to the master.",
             schema: || obj(vec![("text", s("the report"))], &["text"]),
         },
+        ToolDef {
+            name: "run_with_secret",
+            roles: BOTH,
+            description: "Use this whenever a task or command needs a secret from the user (a signing-key password, an API token): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: the value never reaches you, the MCP server or the conversation. Ask the USER for a secret and run ONE shell command that gets it as an environment variable. A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. The dialog and the phone show the whole command (at most 800 characters, 12 lines) and the folder; the user sends the secret only if they accept that exact command, and the hub on the Mac runs it, once, with only PATH, HOME, USER, LANG, TMPDIR and the variable. Its output is thrown away (it could hold the secret): you get the exit code. Write the command so that the exit code says what you need. The prompt shows your label, belongs_to and after first, marked as your words. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks.",
+            schema: || {
+                obj(
+                    vec![
+                        ("label", s("WHICH secret, by the name the user knows it by, e.g. \"Password of the minisign release key\" or \"GitHub personal access token (repo scope)\". Not just \"password\" or a variable name.")),
+                        ("belongs_to", s("The account, key, device or project it belongs to, named exactly, e.g. \"Signing key of the master-agent Mac releases (~/.minisign/ma.key)\" or \"GitHub account octocat, repository octocat/site\". Not \"the project\".")),
+                        ("after", s("Why it is needed: what happens once they send it, e.g. \"Signs release v0.14.0 and uploads it to GitHub\". Not \"continues the task\".")),
+                        ("env_name", s("Variable the command reads, e.g. GITHUB_TOKEN.")),
+                        ("command", s("Shell command (/bin/sh -c).")),
+                        ("cwd", s("Folder to run in (default: home).")),
+                        ("kind", e(&["password", "token", "otp", "text"], "what is asked for (default: token)")),
+                        ("timeoutSeconds", opt_n("How long the command may run.", 60)),
+                        ("waitSeconds", opt_n("How long to wait for the user.", 120)),
+                    ],
+                    &["label", "belongs_to", "after", "env_name", "command"],
+                )
+            },
+        },
+        ToolDef {
+            name: "secret_request",
+            roles: BOTH,
+            description: "Use this whenever a task needs a secret from the user, at any step of any task (a password, token, one-time code, any value): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: nothing of the value reaches you, the MCP server or the conversation. Ask the USER to type a secret and have it put somewhere without it being returned to you: the result says only what happened, never the value or anything made from it (a page field it was filled into can be read by page script: do not read it back). A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. Both show your label, belongs_to and after first, marked as your words, then the destination and the next step (built by the Mac, not by you) and which pane asks. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks. Targets: page = fill a field of a Safari tab (window, tab and selector or text; https and same-site form only; the page\'s own document only: fields in iframes, shadow roots and split code boxes are not supported yet). Say what happens next with submit or click: it is done for you right after filling, and the result says what became of the page ({filled, action, page: {moved, errors_shown, asks_for: one_time_code | password | null}}), never its text: read the tab for more; keychain = store in the login keychain (server host + account); file = write to path with mode 600 (refused inside a git repo unless gitignored). To give a secret to a command use run_with_secret. Status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. Use this instead of asking the user to paste a secret into the chat.",
+            schema: || {
+                obj(
+                    vec![
+                        ("label", s("WHICH secret, by the name the user knows it by, e.g. \"Password of the minisign release key\" or \"GitHub personal access token (repo scope)\". Not just \"password\" or a variable name.")),
+                        ("belongs_to", s("The account, key, device or project it belongs to, named exactly, e.g. \"Signing key of the master-agent Mac releases (~/.minisign/ma.key)\" or \"GitHub account octocat, repository octocat/site\". Not \"the project\".")),
+                        ("after", s("Why it is needed: what happens once they send it, e.g. \"Signs release v0.14.0 and uploads it to GitHub\". Not \"continues the task\".")),
+                        ("kind", e(&["password", "token", "otp", "text"], "what is asked for (default: password)")),
+                        (
+                            "target",
+                            json!({
+                                "type": "object",
+                                "description": "Where the secret goes: page (fill a field of a Safari tab: window, tab and selector or text, nth, then submit or click/click_selector) | keychain (login keychain item: server, account) | file (mode 600: path, overwrite; inside a git repo it must be gitignored). For a command use run_with_secret.",
+                                "properties": {
+                                    "type": e(&["page", "keychain", "file"], "Where the secret goes."),
+                                    "window": n("page: Safari window id (from safari_tabs)."),
+                                    "tab": n("page: tab number, 1-based."),
+                                    "selector": s("page: CSS selector of the field."),
+                                    "text": s("page: the field's label/placeholder text."),
+                                    "nth": opt_n("page: which matching field (default 1).", 1),
+                                    "submit": b("page: after filling, submit the field's own form. Declared up front: the user sees it before typing."),
+                                    "click": s("page: after filling, press the button with this text (e.g. \"Sign in\"). Not with submit."),
+                                    "click_selector": s("page: the same, the button named by a CSS selector."),
+                                    "server": s("keychain: host of the site, e.g. id1.cloud.huawei.com."),
+                                    "account": s("keychain: username."),
+                                    "path": s("file: destination path (~ ok). Inside a git repo it must be gitignored."),
+                                    "overwrite": b("file: replace an existing file."),
+                                },
+                                "required": ["type"],
+                                "additionalProperties": false
+                            }),
+                        ),
+                        ("timeoutSeconds", opt_n("How long to wait for the user.", 120)),
+                    ],
+                    &["label", "belongs_to", "after", "target"],
+                )
+            },
+        },
     ];
     DEFS
 }
@@ -468,34 +533,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn surface_is_15_master_and_3_worker_tools() {
+    fn surface_is_17_master_and_5_worker_tools() {
         assert_eq!(
             names_for(Role::Master),
-            ["master_start", "master_status", "worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "memory", "items", "focus", "events", "notify_user", "masters", "show_picture"]
+            ["master_start", "master_status", "worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "memory", "items", "focus", "events", "notify_user", "masters", "show_picture", "run_with_secret", "secret_request"]
         );
-        assert_eq!(names_for(Role::Worker), ["show_picture", "ask_master", "report"]);
+        assert_eq!(names_for(Role::Worker), ["show_picture", "ask_master", "report", "run_with_secret", "secret_request"]);
         let mut all: Vec<_> = defs().iter().map(|d| d.name).collect();
         all.sort();
         all.dedup();
-        assert_eq!(all.len(), 17, "names are unique");
+        assert_eq!(all.len(), 19, "names are unique");
+    }
+
+    fn check_schema(name: &str, sc: &Value) {
+        assert_eq!(sc["type"], "object", "{name}");
+        assert_eq!(sc["additionalProperties"], false, "{name}");
+        for (k, p) in sc["properties"].as_object().unwrap() {
+            let t = p["type"].as_str().unwrap_or_else(|| panic!("{name}.{k} has no type"));
+            assert!(["string", "boolean", "integer", "array", "object"].contains(&t), "{name}.{k}: {t}");
+            if t == "array" {
+                assert_eq!(p["items"]["type"], "string", "{name}.{k}");
+            }
+            if t == "object" {
+                check_schema(&format!("{name}.{k}"), p);
+            }
+        }
+        for r in sc["required"].as_array().unwrap() {
+            assert!(sc["properties"][r.as_str().unwrap()].is_object(), "{name}: required {r} is not a property");
+        }
     }
 
     #[test]
-    fn schemas_are_flat_objects() {
+    fn schemas_are_objects() {
         for d in defs() {
-            let sc = d.input_schema();
-            assert_eq!(sc["type"], "object", "{}", d.name);
-            assert_eq!(sc["additionalProperties"], false, "{}", d.name);
-            for (k, p) in sc["properties"].as_object().unwrap() {
-                let t = p["type"].as_str().unwrap_or_else(|| panic!("{}.{k} has no type", d.name));
-                assert!(["string", "boolean", "integer", "array"].contains(&t), "{}.{k}: {t}", d.name);
-                if t == "array" {
-                    assert_eq!(p["items"]["type"], "string", "{}.{k}", d.name);
-                }
-            }
-            for r in sc["required"].as_array().unwrap() {
-                assert!(sc["properties"][r.as_str().unwrap()].is_object(), "{}: required {r} is not a property", d.name);
-            }
+            check_schema(d.name, &d.input_schema());
         }
     }
 

@@ -188,8 +188,10 @@ fn master_pane_process_is_master_and_gets_the_15_master_tools() {
     assert_eq!(got, want, "MCP instructions differ from instructions.md");
     assert!(got.len() <= 3072 && got.contains("[master-agent events"), "{} bytes", got.len());
     let names = c.tools();
-    assert_eq!(names.len(), 15, "{names:?}");
+    assert_eq!(names.len(), 17, "{names:?}");
     assert!(names.contains(&"master_status".to_string()) && !names.contains(&"report".to_string()));
+    assert!(names.contains(&"run_with_secret".to_string()) && names.contains(&"secret_request".to_string()));
+    assert!(got.contains("do not stop") && got.contains("`run_with_secret`") && got.contains("`secret_request`"), "instructions lack the secret rule: {got}");
     let r = c.call("master_status", json!({}));
     assert_eq!(r["result"]["isError"], false, "{r}");
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
@@ -213,7 +215,7 @@ fn worker_cannot_call_master_tool() {
     assert_eq!(pane, 2);
     let mut c = McpClient::open(i, o);
     c.init();
-    assert_eq!(c.tools(), ["show_picture", "ask_master", "report"], "a worker sees three tools");
+    assert_eq!(c.tools(), ["show_picture", "ask_master", "report", "run_with_secret", "secret_request"], "a worker sees the window tools and the secret tools");
     // a worker that calls a master tool anyway (a hand-written tools/call) is refused by the window, not by the schema list
     for tool in ["master_status", "worker_start", "worker_send"] {
         let r = c.call(tool, json!({}));
@@ -380,7 +382,7 @@ fn doctor_in_a_pane_reports_the_window_the_shim_and_the_mcp_server() {
     assert!(t.contains("OK   claude: 2.1.348 at "), "{t}");
     assert!(t.contains("OK   window: pane 1, role master, socket "), "{t}");
     assert!(t.contains("WARN shim: claude resolves to ") && t.contains("not the window's shim") && t.contains("absolute path"), "{t}");
-    assert!(t.contains("OK   mcp: master-agent answered, 15 tools"), "{t}");
+    assert!(t.contains("OK   mcp: master-agent answered, 17 tools"), "{t}");
     // each layer of the tool surface
     assert!(t.contains("OK   layer notes: answering, /") && t.contains("OK   layer workers: answering"), "{t}");
     assert!(t.contains("OK   layer events: answering") && t.contains("OK   layer gates: answering"), "{t}");
@@ -1744,4 +1746,227 @@ fn real_claude_job_worker_reaches_the_master_once() {
     std::fs::write(io.join("EVIDENCE.txt"), &evidence).unwrap();
     eprintln!("{evidence}");
     assert_eq!(results, [(1, 0), (2, 0), (1, 0), (1, 1)], "(RESULT, STOPPED) per worker (job-bye, job-more, w-bye, w-more)");
+}
+
+
+fn hub_status(sock: &Path) -> Option<Value> {
+    let s = UnixStream::connect(sock).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    let mut w = s.try_clone().ok()?;
+    writeln!(w, "{}", json!({"t": "admin", "cmd": "status"})).ok()?;
+    let mut l = String::new();
+    BufReader::new(s).read_line(&mut l).ok()?;
+    serde_json::from_str(&l).ok()
+}
+
+/// The secret tools over the real MCP server, hub and fake dialog: the hub is started when none runs, checked before the dialog,
+/// the value goes only to its destination, the result and the logs hold no value, and the hub names the pane that asked.
+#[test]
+fn secret_tools_start_the_hub_put_values_and_never_return_them() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = PathBuf::from(format!("/tmp/ma-mcp-fx-secret-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("hub")).unwrap();
+    // the Mac's dialog, faked: it records the prompt and answers from dialog.answer
+    let osa = dir.join("osascript");
+    std::fs::write(
+        &osa,
+        format!(
+            r#"#!/usr/bin/env python3
+import os, sys, time
+d = "{}"
+sys.stdin.read()
+open(d + "/dialog.args", "a").write(sys.argv[2] + "\n")
+open(d + "/dialog.pid", "w").write(str(os.getpid()))
+for _ in range(1200):
+    if os.path.exists(d + "/dialog.answer"):
+        said = open(d + "/dialog.answer").read()
+        os.remove(d + "/dialog.answer")
+        sys.stdout.write(said)
+        sys.exit(0)
+    time.sleep(0.05)
+sys.exit(1)
+"#,
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&osa, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (script, i, o) = McpClient::script(&dir, "m");
+    let hubdir = dir.join("hub");
+    let d = Daemon::start(
+        "secret-tools",
+        &["sh", "-c", &script],
+        &[
+            ("MASTER_AGENT_HUB_DIR", hubdir.to_str().unwrap()),
+            ("MASTER_AGENT_OSASCRIPT", osa.to_str().unwrap()),
+            ("MASTER_AGENT_HUB_LISTEN", "127.0.0.1:0"),
+        ],
+    );
+    let hub_sock = d.dir.join("hub.sock");
+    assert!(UnixStream::connect(&hub_sock).is_err(), "no hub runs before the first secret call");
+    let mut c = McpClient::open(i, o);
+    let init = c.init();
+    let instr = init["result"]["instructions"].as_str().unwrap();
+    assert!(instr.contains("do not stop") && instr.contains("run_with_secret") && instr.contains("secret_request"), "{instr}");
+    let tools = c.tools();
+    assert!(tools.contains(&"run_with_secret".to_string()) && tools.contains(&"secret_request".to_string()), "{tools:?}");
+
+    // a file inside the git repository and not ignored: refused by the hub before anybody is asked, and the hub is started for it
+    let refused = c.call(
+        "secret_request",
+        json!({
+            "label": "Password of the minisign release key",
+            "belongs_to": "Master Agent release key (~/.minisign/ma.key)",
+            "after": "Signs release v0.17.0 and uploads it to GitHub",
+            "target": {"type": "file", "path": d.dir.join("not-ignored.txt").to_str().unwrap()},
+        }),
+    );
+    assert_eq!(refused["result"]["isError"], false, "{refused}");
+    let rt: Value = serde_json::from_str(refused["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rt["ok"], false, "{rt}");
+    assert_eq!(rt["status"], "refused", "{rt}");
+    assert!(rt["error"].as_str().unwrap_or("").contains("git"), "{rt}");
+    assert!(!dir.join("dialog.args").exists(), "nothing is asked when the target is refused");
+    assert!(UnixStream::connect(&hub_sock).is_ok(), "the MCP server started the hub");
+    // the window registers with the hub; then the hub can name the pane that asks
+    wait_for("the window at the hub", 15, || hub_status(&hub_sock).and_then(|v| v["masters"].as_u64()).is_some_and(|n| n > 0).then_some(()));
+
+    let answer = |value: &'static str, nth: usize| {
+        let d2 = dir.clone();
+        std::thread::spawn(move || {
+            let args = wait_for("the dialog", 20, || {
+                let t = std::fs::read_to_string(d2.join("dialog.args")).ok()?;
+                (t.lines().count() >= nth).then_some(t)
+            });
+            std::fs::write(d2.join("dialog.answer.tmp"), format!("OK\n{value}\n")).unwrap();
+            std::fs::rename(d2.join("dialog.answer.tmp"), d2.join("dialog.answer")).unwrap();
+            args
+        })
+    };
+
+    // a file: the hub writes it itself; the result says where, never the value
+    let dest = std::fs::canonicalize("/tmp").unwrap().join(format!("ma-mcp-fx-secret-dest-{}", std::process::id())).display().to_string();
+    let _ = std::fs::remove_file(&dest);
+    let value = "s3cret-file-value";
+    let dialog = answer(value, 1);
+    let r = c.call(
+        "secret_request",
+        json!({
+            "label": "Password of the minisign release key",
+            "belongs_to": "Master Agent release key (~/.minisign/ma.key)",
+            "after": "Signs release v0.17.0 and uploads it to GitHub",
+            "kind": "password",
+            "target": {"type": "file", "path": dest},
+        }),
+    );
+    let prompt = dialog.join().unwrap();
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), format!("{value}\n"));
+    assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600, "the file is private");
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(!text.contains(value), "the value never reaches the model: {text}");
+    let rv: Value = serde_json::from_str(text).unwrap();
+    assert_eq!((rv["ok"].clone(), rv["status"].clone(), rv["path"].clone()), (json!(true), json!("done"), json!(dest)), "{rv}");
+    assert!(prompt.contains("Asked by the master of"), "the hub keeps the pane name: {prompt}");
+    assert!(prompt.contains("Password of the minisign release key") && prompt.contains(&dest), "{prompt}");
+    assert!(!prompt.contains(value), "the prompt holds no value: {prompt}");
+
+    // a command gets the value in its variable and only its exit code comes back
+    let probe = format!("/tmp/ma-mcp-fx-secret-probe-{}", std::process::id());
+    let _ = std::fs::remove_file(&probe);
+    let token = "t0ken-for-the-command";
+    let dialog = answer(token, 2);
+    let r = c.call(
+        "run_with_secret",
+        json!({
+            "label": "Password of the minisign release key",
+            "belongs_to": "Master Agent release key (~/.minisign/ma.key)",
+            "after": "Signs release v0.17.0 and uploads it to GitHub",
+            "env_name": "MCP_TEST_TOKEN",
+            "command": format!("test -n \"$MCP_TEST_TOKEN\" && printf '%s' \"$MCP_TEST_TOKEN\" > '{probe}'"),
+            "timeoutSeconds": 30,
+        }),
+    );
+    let prompt2 = dialog.join().unwrap();
+    assert_eq!(std::fs::read_to_string(&probe).unwrap(), token);
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(!text.contains(token), "the value never reaches the model: {text}");
+    let rv: Value = serde_json::from_str(text).unwrap();
+    assert_eq!((rv["ok"].clone(), rv["status"].clone(), rv["exit_code"].clone()), (json!(true), json!("done"), json!(0)), "{rv}");
+    assert!(prompt2.contains("Asked by the master of"), "the hub keeps the pane name: {prompt2}");
+    assert!(!prompt2.contains(token));
+
+    // nothing of the value on disk where the hub and the MCP server write
+    let log = std::fs::read_to_string(d.dir.join("hub.log")).unwrap_or_default();
+    let mcp_out = std::fs::read_to_string(&c.out).unwrap();
+    for (where_, text) in [("hub.log", log.as_str()), ("MCP server output", mcp_out.as_str())] {
+        assert!(!text.contains(value) && !text.contains(token), "a value reached {where_}: {text}");
+    }
+    let _ = std::fs::remove_file(&dest);
+    let _ = std::fs::remove_file(&probe);
+    drop(d);
+}
+
+/// `master-agent mcp` registered by hand (no MASTER_AGENT_SOCK): only the secret tools are listed, and they reach the hub.
+#[test]
+fn mcp_outside_a_window_lists_and_runs_the_secret_tools() {
+    let dir = PathBuf::from(format!("/tmp/ma-mcp-fx-standalone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("hub.sock");
+    let seen = dir.join("seen.json");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let seen2 = seen.clone();
+    let hub = std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        std::fs::write(&seen2, line.trim()).unwrap();
+        writeln!(c, "{}", json!({"t": "secret", "ok": true, "status": "done", "server": "example.com", "account": "me"})).unwrap();
+    });
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", std::env::var("HOME").unwrap())
+        .env("MASTER_AGENT_DIR", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let ask = |stdin: &mut std::process::ChildStdin, out: &mut BufReader<std::process::ChildStdout>, m: Value| -> Value {
+        writeln!(stdin, "{m}").unwrap();
+        let mut l = String::new();
+        out.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap_or_else(|e| panic!("bad reply {l:?}: {e}"))
+    };
+    let init = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}));
+    let instr = init["result"]["instructions"].as_str().unwrap();
+    assert!(instr.contains("not inside a master-agent window") && instr.contains("do not stop") && instr.contains("never"), "{instr}");
+    let list = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["run_with_secret", "secret_request"]);
+    let r = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"secret_request","arguments":{
+        "label": "Password of the minisign release key",
+        "belongs_to": "Master Agent release key (~/.minisign/ma.key)",
+        "after": "Signs release v0.17.0 and uploads it",
+        "target": {"type": "keychain", "server": "example.com", "account": "me"}
+    }}}));
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let got: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(got, json!({"ok": true, "status": "done", "server": "example.com", "account": "me"}), "{r}");
+    hub.join().unwrap();
+    let req: Value = serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!(req["t"], "secret");
+    assert_eq!(req["target"], json!({"type": "keychain", "server": "example.com", "account": "me"}));
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -524,6 +524,178 @@
         "type": "object"
       },
       "name": "show_picture"
+    },
+    {
+      "description": "Use this whenever a task or command needs a secret from the user (a signing-key password, an API token): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: the value never reaches you, the MCP server or the conversation. Ask the USER for a secret and run ONE shell command that gets it as an environment variable. A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. The dialog and the phone show the whole command (at most 800 characters, 12 lines) and the folder; the user sends the secret only if they accept that exact command, and the hub on the Mac runs it, once, with only PATH, HOME, USER, LANG, TMPDIR and the variable. Its output is thrown away (it could hold the secret): you get the exit code. Write the command so that the exit code says what you need. The prompt shows your label, belongs_to and after first, marked as your words. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "Why it is needed: what happens once they send it, e.g. \"Signs release v0.14.0 and uploads it to GitHub\". Not \"continues the task\".",
+            "type": "string"
+          },
+          "belongs_to": {
+            "description": "The account, key, device or project it belongs to, named exactly, e.g. \"Signing key of the master-agent Mac releases (~/.minisign/ma.key)\" or \"GitHub account octocat, repository octocat/site\". Not \"the project\".",
+            "type": "string"
+          },
+          "command": {
+            "description": "Shell command (/bin/sh -c).",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "Folder to run in (default: home).",
+            "type": "string"
+          },
+          "env_name": {
+            "description": "Variable the command reads, e.g. GITHUB_TOKEN.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "what is asked for (default: token)",
+            "enum": [
+              "password",
+              "token",
+              "otp",
+              "text"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "description": "WHICH secret, by the name the user knows it by, e.g. \"Password of the minisign release key\" or \"GitHub personal access token (repo scope)\". Not just \"password\" or a variable name.",
+            "type": "string"
+          },
+          "timeoutSeconds": {
+            "default": 60,
+            "description": "How long the command may run.",
+            "type": "integer"
+          },
+          "waitSeconds": {
+            "default": 120,
+            "description": "How long to wait for the user.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "belongs_to",
+          "after",
+          "env_name",
+          "command"
+        ],
+        "type": "object"
+      },
+      "name": "run_with_secret"
+    },
+    {
+      "description": "Use this whenever a task needs a secret from the user, at any step of any task (a password, token, one-time code, any value): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: nothing of the value reaches you, the MCP server or the conversation. Ask the USER to type a secret and have it put somewhere without it being returned to you: the result says only what happened, never the value or anything made from it (a page field it was filled into can be read by page script: do not read it back). A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. Both show your label, belongs_to and after first, marked as your words, then the destination and the next step (built by the Mac, not by you) and which pane asks. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks. Targets: page = fill a field of a Safari tab (window, tab and selector or text; https and same-site form only; the page's own document only: fields in iframes, shadow roots and split code boxes are not supported yet). Say what happens next with submit or click: it is done for you right after filling, and the result says what became of the page ({filled, action, page: {moved, errors_shown, asks_for: one_time_code | password | null}}), never its text: read the tab for more; keychain = store in the login keychain (server host + account); file = write to path with mode 600 (refused inside a git repo unless gitignored). To give a secret to a command use run_with_secret. Status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. Use this instead of asking the user to paste a secret into the chat.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "Why it is needed: what happens once they send it, e.g. \"Signs release v0.14.0 and uploads it to GitHub\". Not \"continues the task\".",
+            "type": "string"
+          },
+          "belongs_to": {
+            "description": "The account, key, device or project it belongs to, named exactly, e.g. \"Signing key of the master-agent Mac releases (~/.minisign/ma.key)\" or \"GitHub account octocat, repository octocat/site\". Not \"the project\".",
+            "type": "string"
+          },
+          "kind": {
+            "description": "what is asked for (default: password)",
+            "enum": [
+              "password",
+              "token",
+              "otp",
+              "text"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "description": "WHICH secret, by the name the user knows it by, e.g. \"Password of the minisign release key\" or \"GitHub personal access token (repo scope)\". Not just \"password\" or a variable name.",
+            "type": "string"
+          },
+          "target": {
+            "additionalProperties": false,
+            "description": "Where the secret goes: page (fill a field of a Safari tab: window, tab and selector or text, nth, then submit or click/click_selector) | keychain (login keychain item: server, account) | file (mode 600: path, overwrite; inside a git repo it must be gitignored). For a command use run_with_secret.",
+            "properties": {
+              "account": {
+                "description": "keychain: username.",
+                "type": "string"
+              },
+              "click": {
+                "description": "page: after filling, press the button with this text (e.g. \"Sign in\"). Not with submit.",
+                "type": "string"
+              },
+              "click_selector": {
+                "description": "page: the same, the button named by a CSS selector.",
+                "type": "string"
+              },
+              "nth": {
+                "default": 1,
+                "description": "page: which matching field (default 1).",
+                "type": "integer"
+              },
+              "overwrite": {
+                "description": "file: replace an existing file.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "file: destination path (~ ok). Inside a git repo it must be gitignored.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "page: CSS selector of the field.",
+                "type": "string"
+              },
+              "server": {
+                "description": "keychain: host of the site, e.g. id1.cloud.huawei.com.",
+                "type": "string"
+              },
+              "submit": {
+                "description": "page: after filling, submit the field's own form. Declared up front: the user sees it before typing.",
+                "type": "boolean"
+              },
+              "tab": {
+                "description": "page: tab number, 1-based.",
+                "type": "integer"
+              },
+              "text": {
+                "description": "page: the field's label/placeholder text.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Where the secret goes.",
+                "enum": [
+                  "page",
+                  "keychain",
+                  "file"
+                ],
+                "type": "string"
+              },
+              "window": {
+                "description": "page: Safari window id (from safari_tabs).",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "timeoutSeconds": {
+            "default": 120,
+            "description": "How long to wait for the user.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "belongs_to",
+          "after",
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "secret_request"
     }
   ],
   "worker": [
@@ -584,6 +756,178 @@
         "type": "object"
       },
       "name": "report"
+    },
+    {
+      "description": "Use this whenever a task or command needs a secret from the user (a signing-key password, an API token): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: the value never reaches you, the MCP server or the conversation. Ask the USER for a secret and run ONE shell command that gets it as an environment variable. A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. The dialog and the phone show the whole command (at most 800 characters, 12 lines) and the folder; the user sends the secret only if they accept that exact command, and the hub on the Mac runs it, once, with only PATH, HOME, USER, LANG, TMPDIR and the variable. Its output is thrown away (it could hold the secret): you get the exit code. Write the command so that the exit code says what you need. The prompt shows your label, belongs_to and after first, marked as your words. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "Why it is needed: what happens once they send it, e.g. \"Signs release v0.14.0 and uploads it to GitHub\". Not \"continues the task\".",
+            "type": "string"
+          },
+          "belongs_to": {
+            "description": "The account, key, device or project it belongs to, named exactly, e.g. \"Signing key of the master-agent Mac releases (~/.minisign/ma.key)\" or \"GitHub account octocat, repository octocat/site\". Not \"the project\".",
+            "type": "string"
+          },
+          "command": {
+            "description": "Shell command (/bin/sh -c).",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "Folder to run in (default: home).",
+            "type": "string"
+          },
+          "env_name": {
+            "description": "Variable the command reads, e.g. GITHUB_TOKEN.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "what is asked for (default: token)",
+            "enum": [
+              "password",
+              "token",
+              "otp",
+              "text"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "description": "WHICH secret, by the name the user knows it by, e.g. \"Password of the minisign release key\" or \"GitHub personal access token (repo scope)\". Not just \"password\" or a variable name.",
+            "type": "string"
+          },
+          "timeoutSeconds": {
+            "default": 60,
+            "description": "How long the command may run.",
+            "type": "integer"
+          },
+          "waitSeconds": {
+            "default": 120,
+            "description": "How long to wait for the user.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "belongs_to",
+          "after",
+          "env_name",
+          "command"
+        ],
+        "type": "object"
+      },
+      "name": "run_with_secret"
+    },
+    {
+      "description": "Use this whenever a task needs a secret from the user, at any step of any task (a password, token, one-time code, any value): ask for it right then; do not stop, call it a blocker or ask in chat. It is safe: nothing of the value reaches you, the MCP server or the conversation. Ask the USER to type a secret and have it put somewhere without it being returned to you: the result says only what happened, never the value or anything made from it (a page field it was filled into can be read by page script: do not read it back). A dialog on the Mac and the paired iPhone (Master Agent app) ask at the same time; the first answer wins. No answer gives status timed_out. Both show your label, belongs_to and after first, marked as your words, then the destination and the next step (built by the Mac, not by you) and which pane asks. The user reads your explanation to decide WHICH secret to type, often on a phone, away from the screen and knowing nothing of your task: name the exact secret, what it belongs to and what happens after, with real names, versions and accounts, in the language the user speaks. Targets: page = fill a field of a Safari tab (window, tab and selector or text; https and same-site form only; the page's own document only: fields in iframes, shadow roots and split code boxes are not supported yet). Say what happens next with submit or click: it is done for you right after filling, and the result says what became of the page ({filled, action, page: {moved, errors_shown, asks_for: one_time_code | password | null}}), never its text: read the tab for more; keychain = store in the login keychain (server host + account); file = write to path with mode 600 (refused inside a git repo unless gitignored). To give a secret to a command use run_with_secret. Status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. Use this instead of asking the user to paste a secret into the chat.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "Why it is needed: what happens once they send it, e.g. \"Signs release v0.14.0 and uploads it to GitHub\". Not \"continues the task\".",
+            "type": "string"
+          },
+          "belongs_to": {
+            "description": "The account, key, device or project it belongs to, named exactly, e.g. \"Signing key of the master-agent Mac releases (~/.minisign/ma.key)\" or \"GitHub account octocat, repository octocat/site\". Not \"the project\".",
+            "type": "string"
+          },
+          "kind": {
+            "description": "what is asked for (default: password)",
+            "enum": [
+              "password",
+              "token",
+              "otp",
+              "text"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "description": "WHICH secret, by the name the user knows it by, e.g. \"Password of the minisign release key\" or \"GitHub personal access token (repo scope)\". Not just \"password\" or a variable name.",
+            "type": "string"
+          },
+          "target": {
+            "additionalProperties": false,
+            "description": "Where the secret goes: page (fill a field of a Safari tab: window, tab and selector or text, nth, then submit or click/click_selector) | keychain (login keychain item: server, account) | file (mode 600: path, overwrite; inside a git repo it must be gitignored). For a command use run_with_secret.",
+            "properties": {
+              "account": {
+                "description": "keychain: username.",
+                "type": "string"
+              },
+              "click": {
+                "description": "page: after filling, press the button with this text (e.g. \"Sign in\"). Not with submit.",
+                "type": "string"
+              },
+              "click_selector": {
+                "description": "page: the same, the button named by a CSS selector.",
+                "type": "string"
+              },
+              "nth": {
+                "default": 1,
+                "description": "page: which matching field (default 1).",
+                "type": "integer"
+              },
+              "overwrite": {
+                "description": "file: replace an existing file.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "file: destination path (~ ok). Inside a git repo it must be gitignored.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "page: CSS selector of the field.",
+                "type": "string"
+              },
+              "server": {
+                "description": "keychain: host of the site, e.g. id1.cloud.huawei.com.",
+                "type": "string"
+              },
+              "submit": {
+                "description": "page: after filling, submit the field's own form. Declared up front: the user sees it before typing.",
+                "type": "boolean"
+              },
+              "tab": {
+                "description": "page: tab number, 1-based.",
+                "type": "integer"
+              },
+              "text": {
+                "description": "page: the field's label/placeholder text.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Where the secret goes.",
+                "enum": [
+                  "page",
+                  "keychain",
+                  "file"
+                ],
+                "type": "string"
+              },
+              "window": {
+                "description": "page: Safari window id (from safari_tabs).",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "timeoutSeconds": {
+            "default": 120,
+            "description": "How long to wait for the user.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "belongs_to",
+          "after",
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "secret_request"
     }
   ]
 }

@@ -4,10 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Codex CLI as the master: `master-agent -- codex ...` is recognised automatically, gets the window's `master-agent` Codex profile and `--no-daemon`, wakes by typing pending worker events into the idle pane when its input box is empty (a draft holds them; busy waits for the next Stop), gets the master manual and rules through `SessionStart.additionalContext`, and accepts a `user_quote` only from a prompt Codex's rollout attributes to a user-typed turn (`turn_trigger: "user"`). No resume after a restart and no guard in v1; see [docs/codex-master.md](docs/codex-master.md). Needs a window restart.
+- master-agent's own MCP server now offers `secret_request` and `run_with_secret` to the master, to workers and to a claude or codex session that registered `master-agent mcp` by hand (outside a window only these two tools exist): ask the user for a password, token or code in a dialog on the Mac and the paired phone at the same time, right when a task needs it. Targets: a Safari page field of the page's own document (window, tab, selector or text, submit/click), the login Keychain (server, account), a file (mode 600, gitignored in a repository) or a shell command (`run_with_secret`, value in one environment variable, exit code only). The MCP server starts a hub when none runs; the value never reaches the MCP process, the model, a log or an event. The server instructions and tool descriptions tell the model to ask right then, not stop or ask in chat. Fields in iframes, shadow roots and split one-time-code boxes are refused for now (safari-mcp's frame filler still handles them until moved). Needs a window restart for the tools to appear.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added
-- Codex CLI as the master: `master-agent -- codex ...` is recognised automatically, gets the window's `master-agent` Codex profile and `--no-daemon`, wakes by typing pending worker events into the idle pane when its input box is empty (a draft holds them; busy waits for the next Stop), gets the master manual and rules through `SessionStart.additionalContext`, and accepts a `user_quote` only from a prompt Codex's rollout attributes to a user-typed turn (`turn_trigger: "user"`). No resume after a restart and no guard in v1; see [docs/codex-master.md](docs/codex-master.md). Needs a window restart.
 - A hub that needs Accessibility for unlocking from the phone now asks macOS for it itself (the system's Accessibility prompt): when unlocking is turned on, when the hub starts with unlocking on, and when the phone asks to unlock while it is still missing, at most once per hub run. `hub status` and the phone's message say which setting to allow. Tests, debug builds and `hub demo` never prompt. Needs a hub restart.
 
 ### Changed
