@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - A worker whose turn ended on an API error ("Server error mid-response" and the like) raised no event: claude runs its `StopFailure` hook then, not `Stop`, and the window did not listen for it. The master now gets a `STOPPED` that says so, the window shows a warning, and the pane is not busy. Nothing is typed into the worker. Needs a window restart.
 - Prefix `R` then `y` in a plain window now keeps the panes running when another window of this Mac already has a daemon (it said "panes not kept: another daemon already runs here" and restarted everything). The second daemon keeps its own `daemon-<n>.json` and socket; the window says how to reattach (`MASTER_AGENT_DAEMON_SLOT=<n> master-agent attach`). Needs a window restart.
 - After a restart, a cut turn of a worker that had background commands running is continued again: the "background command stopped" note claude adds on resume was taken for a new turn, so nothing was typed and nothing was reported. Needs a window restart.
+- Phone app: a long command on the permission card jumped back to its top every second while Claude Code counted down inside the dialog ("will automatically block this request in …", "auto-continue in …"). It now stays where it was scrolled. Needs a new app build; the Mac side is unchanged.
 
 ## [0.19.0] - 2026-12-31
 
@@ -17,9 +18,6 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - First run: with no worker yet, the dashboard's Workers column lists three sample prompts (`1`-`3` put one into the master's input box, unsent) and `t`, "Try it", which asks once and then has the master start two read-only-by-brief workers. The very first window (no `ui.toml`, commands file or saved work) of 120 columns or more starts on the dashboard without saving that as the layout (narrower ones keep the grid). Needs a window restart.
-
-### Fixed
-- Phone app: a long command on the permission card jumped back to its top every second while Claude Code counted down inside the dialog ("will automatically block this request in …", "auto-continue in …"). It now stays where it was scrolled. Needs a new app build; the Mac side is unchanged.
 
 ## [0.18.0] - 2026-12-31
 
