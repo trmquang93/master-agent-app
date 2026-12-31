@@ -32,6 +32,65 @@ fn start_runs_claude_in_a_pane_in_the_folder_and_types_the_brief_once() {
     assert_eq!(h.notes.workers_of(FOCUS), [format!("cli_{sid}")]);
 }
 
+/// Pass: `args` end claude's command line (nothing the window adds follows them, so none can be taken as their value), the resume of
+/// that worker has them too, and a worker started without any has none.
+#[test]
+fn args_end_the_claude_command_and_the_resume_keeps_them() {
+    let h = H::new();
+    let tail = |n: usize| {
+        let argv = h.env_dump()["argv"].as_array().unwrap().clone();
+        argv[argv.len() - n..].to_vec()
+    };
+    let args = json!(["--effort", "medium", "--add-dir", "/tmp"]);
+    h.ok("worker_start", json!({"name": "api", "cwd": h.repo, "brief": "b", "args": args}));
+    assert_eq!(json!(tail(4)), args);
+    h.settle("api");
+    h.ok("worker_stop", json!({"name": "api", "summary": "half done: parser left"}));
+    std::fs::remove_file(h.root().join("claude-env.json")).unwrap();
+    h.ok("worker_start", json!({"name": "api", "cwd": h.repo, "brief": "go on", "resume": true}));
+    h.until("resumed", || h.root().join("claude-env.json").exists() && h.state("api")["ui"] == "idle");
+    assert!(h.env_dump()["argv"].as_array().unwrap().contains(&json!("--resume")));
+    assert_eq!(json!(tail(4)), args);
+
+    h.start("web", "b");
+    assert!(!h.env_dump()["argv"].as_array().unwrap().contains(&json!("--effort")));
+    assert_eq!(tail(2)[0], "--settings");
+}
+
+/// Pass: a flag the window manages or one that gets around its gates, in any spelling, a value that would be claude's prompt, and
+/// args for a worker that is not a claude of this window start nothing.
+#[test]
+fn args_the_window_cannot_allow_are_refused() {
+    let h = H::new();
+    let refused = |extra: serde_json::Value, want: &str| {
+        let mut a = json!({"name": "api", "cwd": h.repo, "brief": "b"});
+        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let t = h.refused("worker_start", a);
+        assert!(t.contains(want), "{extra}: {t}");
+        assert!(!h.notes_dir().join("workers/api").exists(), "{extra}");
+    };
+    for flag in [
+        "--session-id", "--resume", "--continue", "--fork-session", "--settings", "--setting-sources", "--permission-mode",
+        "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--print", "--model", "--mcp-config", "--strict-mcp-config",
+        "--bare", "--safe-mode", "--bg", "--background", "--from-pr", "--teleport", "--cloud", "--worktree",
+    ] {
+        for arg in [flag.to_string(), format!("{flag}=x")] {
+            refused(json!({"args": ["--effort", "low", arg]}), &format!("args: `{arg}` is not allowed"));
+        }
+    }
+    // short flags, also with the value or other flags in the same word
+    for arg in ["-r", "-c", "-p", "-w", "-rabc", "-dp", "-p=x"] {
+        refused(json!({"args": [arg]}), &format!("args: `{arg}` is not allowed"));
+    }
+    refused(json!({"args": ["--model", "opus"]}), "use `model`");
+    refused(json!({"args": ["--verbose", "--"]}), "args: `--` is not allowed");
+    refused(json!({"args": ["mcp", "list"]}), "args must begin with a flag");
+    refused(json!({"args": "--effort medium"}), "args must be an array of strings");
+    refused(json!({"args": ["--effort", 3]}), "args must be an array of strings");
+    refused(json!({"args": ["--verbose"], "agent": "codex"}), "args is for a Claude worker in this window");
+    refused(json!({"args": ["--verbose"], "cloud": true}), "args is for a Claude worker in this window");
+}
+
 #[test]
 fn a_brief_that_starts_with_a_slash_gets_a_harmless_first_line_and_stays_out_of_every_file() {
     let h = H::new();
