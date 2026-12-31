@@ -150,6 +150,74 @@ pub fn typed_check(transcript: PathBuf, prompt: String) -> ma_guard::TypedCheck 
     })
 }
 
+/// Codex's rollout: the user typed `prompt` in turn `turn` only when that turn's `task_started` says so (`turn_trigger` "user", and no
+/// parent turn or agent path started it) and a `UserMessage` of that turn has those words. None: the rollout has not said yet.
+pub fn codex_typed_by_user(records: &[Value], turn: &str, prompt: &str) -> Option<bool> {
+    if turn.is_empty() {
+        return Some(false);
+    }
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = words(prompt);
+    let (mut attributed, mut said) = (None, false);
+    for r in records {
+        let p = &r["payload"];
+        if r["type"] != "event_msg" {
+            continue;
+        }
+        if p["type"] == "task_started" {
+            let a = &p["turn_attribution"];
+            if a["turn_id"].as_str().or_else(|| p["turn_id"].as_str()) == Some(turn) {
+                let user = a["turn_trigger"].as_str() == Some("user") && a["parent_turn_id"].is_null() && a["initiating_agent_path"].is_null();
+                attributed = Some(user);
+            }
+        } else if p["type"] == "item_completed" && p["turn_id"].as_str() == Some(turn) && p["item"]["type"] == "UserMessage" {
+            let text: String = p["item"]["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+            if words(&text) == want {
+                said = true;
+            }
+        }
+    }
+    match attributed {
+        Some(true) if said => Some(true),
+        Some(true) => None,
+        _ => attributed,
+    }
+}
+
+/// The complete JSON records of a rollout written from `offset` on; a half-written line waits.
+fn rollout_records(path: &Path, offset: u64) -> (Vec<Value>, u64) {
+    let Ok(mut f) = std::fs::File::open(path) else { return (vec![], offset) };
+    if f.seek(SeekFrom::Start(offset)).is_err() {
+        return (vec![], offset);
+    }
+    let mut data = vec![];
+    if f.read_to_end(&mut data).is_err() {
+        return (vec![], offset);
+    }
+    let (mut out, mut used) = (vec![], 0usize);
+    for raw in data.split_inclusive(|b| *b == b'\n') {
+        if !raw.ends_with(b"\n") {
+            break;
+        }
+        used += raw.len();
+        if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(raw) {
+            out.push(v);
+        }
+    }
+    (out, offset + used as u64)
+}
+
+/// [`codex_typed_by_user`] for a prompt just submitted: read the rollout on as Codex writes it.
+pub fn codex_typed_check(transcript: PathBuf, prompt: String, turn: String) -> ma_guard::TypedCheck {
+    let (mut offset, mut records) = (0u64, Vec::<Value>::new());
+    Box::new(move || {
+        let (new, end) = rollout_records(&transcript, offset);
+        offset = end;
+        records.extend(new);
+        codex_typed_by_user(&records, &turn, &prompt)
+    })
+}
+
 /// A user record that starts a turn: a typed prompt, not a tool result.
 fn starts_turn(r: &Value) -> bool {
     if r["type"] != "user" || r["isSidechain"].as_bool().unwrap_or(false) || interrupt_mark(r) {

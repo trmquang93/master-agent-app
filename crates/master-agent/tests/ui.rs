@@ -84,7 +84,9 @@ impl Outer {
         // MA_TEST_BIN=<path>: run another copy of the binary (the update tests replace the file they run from, never the cargo-built one)
         let bin = env.iter().find(|(k, _)| *k == "MA_TEST_BIN").map_or(BIN.to_string(), |(_, v)| v.to_string());
         let mut cmd = CommandBuilder::new("/bin/sh");
-        cmd.args(["-c", &format!("exec {bin} --state-file {d}/state.json {tail} 2>{d}/stderr.txt", d = dir.display(), tail = if master_cmd { format!("-- {}", wrapper.display()) } else { String::new() })]);
+        // MA_TEST_MASTER_CMD=<path>: the command after `--` (e.g. a stand-in named codex)
+        let master_cmdline = env.iter().find(|(k, _)| *k == "MA_TEST_MASTER_CMD").map_or_else(|| wrapper.display().to_string(), |(_, v)| v.to_string());
+        cmd.args(["-c", &format!("exec {bin} --state-file {d}/state.json {tail} 2>{d}/stderr.txt", d = dir.display(), tail = if master_cmd { format!("-- {master_cmdline}") } else { String::new() })]);
         // MA_TEST_CWD=<folder>: the folder master-agent starts in (one that outlives the window, so a second window finds what the first one saved)
         cmd.cwd(env.iter().find(|(k, _)| *k == "MA_TEST_CWD").map_or(dir.clone(), |(_, v)| PathBuf::from(v)));
         cmd.env_clear();
@@ -8428,4 +8430,67 @@ fn ui_item_box_send_to_master_types_nothing_into_a_master_that_waits_at_a_permis
     wait_info(&mut c, "closed", |i| i["mode"] == json!("normal"));
     o.wait_for("the master waits at a dialog");
     assert_eq!(std::fs::read(&raw_file).unwrap_or_default().len(), before, "not a byte reached the dialog (a digit of the id would answer it)");
+}
+
+/// Pass: `master-agent -- codex ...` is recognised on its own (the window writes the Codex profile, runs the pane as Codex), a worker
+/// Stop reaches the idle Codex master as a typed envelope, and a draft in its box holds the next event and is submitted untouched.
+#[test]
+fn ui_codex_master_command_receives_a_worker_event_and_keeps_its_draft() {
+    let name = "codx";
+    // outside Outer's own dir, which launch removes and recreates
+    let dir = PathBuf::from(format!("/tmp/ma-ui-{}-{name}-files", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let codex = dir.join("codex");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ma-master/tests/fake_codex.py").canonicalize().unwrap();
+    std::fs::write(&codex, format!("#!/bin/sh\nexec python3 -I {} \"$@\"\n", fake.display())).unwrap();
+    std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (cmdline, homedir, logpath) = (codex.display().to_string(), home.display().to_string(), dir.join("master.log").display().to_string());
+    let mut o = Outer::launch_with(name, 120, 40, &[("MA_TEST_MASTER_CMD", &cmdline), ("HOME", &homedir), ("FAKE_LOG", &logpath), ("FAKE_ANSWER", "master saw it"), ("FAKE_WORK_S", "1.5")], true);
+    let mut c = o.ctl();
+    let end = Instant::now() + WAIT;
+    let master = loop {
+        let l = c.call(json!({"op": "list"}));
+        let p = &l["panes"][0];
+        if p["name"] == "master" && p["ui"] == "idle" && p["agent"] == "codex" && p["pane"].as_u64().is_some() {
+            break p["pane"].as_u64().unwrap();
+        }
+        assert!(Instant::now() < end, "the Codex master never came up: {l}\nscreen:\n{}", o.text());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(home.join(".codex/master-agent.config.toml").is_file(), "the window's own Codex profile was written");
+    let said = || -> Vec<String> {
+        std::fs::read_to_string(dir.join("master.log")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["text"].as_str().map(String::from)).collect()
+    };
+    let envelopes = |s: &[String]| s.iter().filter(|t| t.starts_with("[master-agent events")).cloned().collect::<Vec<_>>();
+    let spawn_event = |c: &mut Ctl, worker: &str| {
+        let cmd = format!("sleep 1; printf '%s' '{{\"last_assistant_message\":\"all done\"}}' | {BIN} hook Stop; exec sleep 600");
+        let r = c.call(json!({"op": "spawn", "name": worker, "cwd": dir, "env": {"PATH": "/usr/bin:/bin"}, "argv": ["/bin/sh", "-c", cmd]}));
+        assert_eq!(r["ok"], true, "{r}");
+    };
+    spawn_event(&mut c, "api");
+    until("the envelope was typed into the idle Codex master", 60, || !envelopes(&said()).is_empty());
+    let got = envelopes(&said());
+    assert_eq!(got.len(), 1, "{:?}", said());
+    assert!(got[0].contains("STOPPED\tapi\t") && got[0].contains("all done"), "{}", got[0]);
+
+    c.focus(master);
+    o.send(b"my draft text");
+    until("the draft shows in the Codex master", 20, || c.call(json!({"op": "list"}))["panes"].as_array().unwrap().iter().any(|p| p["pane"] == json!(master) && p["draft"] == json!(true)));
+    spawn_event(&mut c, "web");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(said().len(), 1, "nothing typed over the draft: {:?}", said());
+    assert!(o.text().contains("my draft text"), "the draft is still in the box:\n{}", o.text());
+    c.focus(master);
+    o.send(b"\r");
+    until("the draft was submitted", 60, || said().iter().any(|t| t == "my draft text"));
+    until("the held envelope arrived after the draft's turn", 60, || envelopes(&said()).len() >= 2);
+    let s = said();
+    let env2 = envelopes(&s);
+    assert!(env2[1].contains("STOPPED\tweb\t"), "{}", env2[1]);
+    assert_eq!(s.iter().filter(|t| t.as_str() == "my draft text").count(), 1, "the draft alone, intact: {s:?}");
+    let _ = o.child.kill();
+    let _ = std::fs::remove_dir_all(&dir);
 }

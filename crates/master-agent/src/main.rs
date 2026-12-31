@@ -610,6 +610,22 @@ fn cloud_reader_dir() -> PathBuf {
     server::socket_dir().join("cloud-reader")
 }
 
+/// `codex` as the master: the window's profile (`-p master-agent`) and `--no-daemon`, unless the command already names them.
+fn codex_master_argv(argv: &[String]) -> Vec<String> {
+    let has = |flag: &str| argv.iter().skip(1).any(|a| a == flag || a.starts_with(&format!("{flag}=")));
+    let mut extra: Vec<String> = vec![];
+    if !has("-p") && !has("--profile") {
+        extra.extend(["-p".to_string(), ma_agent::codex::profile::PROFILE.to_string()]);
+    }
+    if !has("--no-daemon") {
+        extra.push("--no-daemon".into());
+    }
+    let mut out = vec![argv[0].clone()];
+    out.extend(extra);
+    out.extend(argv.iter().skip(1).cloned());
+    out
+}
+
 /// Spawn the master pane: `-- <cmd>` as given, or the prompt that asks for the claude command. Returns the pane id and the shim dir (to remove at the end).
 fn spawn_master(m: &std::sync::Arc<Manager>, claude: &[String], size: (u16, u16)) -> Result<(u32, Option<PathBuf>, bool)> {
     let ask = claude.is_empty();
@@ -623,27 +639,37 @@ fn spawn_master(m: &std::sync::Arc<Manager>, claude: &[String], size: (u16, u16)
     if let Err(e) = ma_mcp::inject::write_cloud_reader(&cloud_reader_dir()) {
         eprintln!("cloud reader mod not written: {e}");
     }
+    let prog = claude.first().and_then(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str())).unwrap_or("");
+    let is_claude = prog == "claude";
+    let is_codex = prog == "codex";
+    let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     // hooks tell the window exactly when the master works / waits (and give the transcript overlay its file)
-    let is_claude = std::path::Path::new(&argv[0]).file_name().map_or(false, |n| n == "claude");
     if is_claude {
         // the window's hooks, the master MCP server and its allow rule, merged into the user's own --settings / --mcp-config
         let rest = ma_guard::finish_args(ma_mcp::inject::inject_args(&argv[1..], Some(&m.master_hook_settings()), &m.cfg.exe));
         let rest = ma_mcp::inject::add_cloud_reader(rest, &cloud_reader_dir());
         argv.truncate(1);
         argv.extend(rest);
-    }
-    let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    if is_claude {
         env.insert(ENV_CLAUDE.into(), argv[0].clone());
     }
+    let session = if is_codex {
+        // Codex reads its hooks and the master MCP server from the window's own profile file; the user's config.toml is not written
+        let codex = vec![argv[0].clone()];
+        ma_agent::codex::profile::ensure(&codex, &m.cfg.exe, &env).map_err(|e| anyhow::anyhow!("cannot set up Codex as the master: {e}"))?;
+        argv = codex_master_argv(&argv);
+        Some(random_token()?)
+    } else {
+        None
+    };
     if ask {
         make_shim(&shim, &m.cfg.exe)?;
         env.insert("PATH".into(), format!("{}:{}", shim.display(), env.get("PATH").cloned().unwrap_or_else(|| "/usr/bin:/bin".into())));
         env.insert("MASTER_AGENT_SETTINGS".into(), m.master_hook_settings());
     }
     let cwd = std::env::current_dir()?.display().to_string();
+    let agent = if is_codex { ma_proto::AgentKind::Codex } else { ma_proto::AgentKind::Claude };
     let pane = m
-        .spawn(ma_proto::SpawnReq { name: "master".into(), argv, cwd, env, rows: Some(size.0), cols: Some(size.1), on_exit: None, ..Default::default() })
+        .spawn(ma_proto::SpawnReq { name: "master".into(), argv, cwd, env, rows: Some(size.0), cols: Some(size.1), on_exit: None, agent, session, ..Default::default() })
         .map_err(|e| anyhow::anyhow!("cannot start the master: {}", e.msg))?;
     Ok((pane.id, ask.then_some(shim), ask))
 }
@@ -1036,6 +1062,16 @@ mod tests {
         // the window knows the home screen by its title: set before the home screen (not for a restart's saved line), and something else before the command
         let (home, run) = (s.find(&format!("2;{}", ma_core::HOME_TITLE)).expect("the home title is set"), s.find("\\033]2;master-agent\\007'\n  \"$1\" -ic").expect("and replaced right before the command runs"));
         assert!(s[..home].ends_with("[ -n \"$MASTER_AGENT_RESUME_LINE\" ] || printf '\\033]") && home < s.find("home --out").unwrap() && s.find("home --out").unwrap() < run, "{s}");
+    }
+
+    /// A master command whose program is `codex` gets the window's profile and `--no-daemon`, once, whatever flags the user gave.
+    #[test]
+    fn a_codex_master_command_gets_the_profile_and_no_daemon() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::codex_master_argv(&v(&["/opt/codex"])), v(&["/opt/codex", "-p", "master-agent", "--no-daemon"]));
+        assert_eq!(super::codex_master_argv(&v(&["codex", "-p", "master-agent", "--no-daemon", "-s", "read-only"])), v(&["codex", "-p", "master-agent", "--no-daemon", "-s", "read-only"]));
+        assert_eq!(super::codex_master_argv(&v(&["codex", "-m", "m"])), v(&["codex", "-p", "master-agent", "--no-daemon", "-m", "m"]));
+        assert_eq!(super::codex_master_argv(&v(&["codex", "--profile=x", "resume", "t1"])), v(&["codex", "--no-daemon", "--profile=x", "resume", "t1"]));
     }
 
     /// The shutdown flag is up (the worker watchers stay quiet) and the restart manifest is on disk BEFORE the first pane has ended:
