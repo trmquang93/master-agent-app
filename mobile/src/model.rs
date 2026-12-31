@@ -196,15 +196,37 @@ impl Pane {
 }
 
 impl Ask {
-    /// Names what the question says, not its id. A Mac up to 0.12.0 gives one question a new id each time claude's dot blinks.
+    /// Names what the question says, not its id. A Mac up to 0.12.0 gives one question a new id each time claude's dot blinks, and
+    /// claude counts down inside a dialog of a session nobody sits at: neither makes it another question.
     pub fn content(&self) -> u64 {
         let mut h = DefaultHasher::new();
         (&self.kind, &self.title).hash(&mut h);
-        for l in &self.body {
+        for l in still(&self.body) {
             l.trim_start_matches(['⏺', '●', ' ']).hash(&mut h);
         }
         h.finish()
     }
+}
+
+/// The words the seconds of a countdown follow ("… block this request in 1:59, …", "auto-continue in 19s · …").
+const COUNTDOWNS: [&[&str]; 2] = [&["automatically", "block", "this", "request", "in"], &["auto-continue", "in"]];
+
+/// The lines with the time of a countdown left out. Its sentence may be wrapped, so the words before it are read across the lines.
+fn still(lines: &[String]) -> Vec<String> {
+    let mut said: Vec<&str> = Vec::new();
+    lines
+        .iter()
+        .map(|line| {
+            let words = line.split(' ').map(|word| {
+                let time = word.starts_with(|c: char| c.is_ascii_digit()) && COUNTDOWNS.iter().any(|before| said.ends_with(before));
+                if !word.is_empty() {
+                    said.push(word);
+                }
+                if time { "" } else { word }
+            });
+            words.collect::<Vec<_>>().join(" ")
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

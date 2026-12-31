@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 - First run: with no worker yet, the dashboard's Workers column lists three sample prompts (`1`-`3` put one into the master's input box, unsent) and `t`, "Try it", which asks once and then has the master start two read-only-by-brief workers. The very first window (no `ui.toml`, commands file or saved work) of 120 columns or more starts on the dashboard without saving that as the layout (narrower ones keep the grid). Needs a window restart.
 
+### Fixed
+- Phone app: a long command on the permission card jumped back to its top every second while Claude Code counted down inside the dialog ("will automatically block this request in …", "auto-continue in …"). It now stays where it was scrolled. Needs a new app build; the Mac side is unchanged.
+
 ## [0.18.0] - 2026-12-31
 
 ### Added
