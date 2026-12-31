@@ -8528,37 +8528,34 @@ fn ui_first_run_starts_on_the_dashboard_once_and_who_was_here_before_keeps_the_g
     assert!(!cfg.join("ui.toml").exists());
 }
 
-/// A first run too narrow for the master and the board side by side keeps the grid, so claude is never hidden behind the board; a first run
-/// that started wide falls back to the grid while it is narrow.
+/// A first run too narrow for the master and the board side by side (under 120 columns) keeps the grid; a first run that started wide falls
+/// back to the grid while it is narrow.
 #[test]
-fn ui_first_run_in_a_narrow_window_keeps_the_grid_and_shows_the_master() {
+fn ui_first_run_under_120_columns_keeps_the_grid_and_shows_the_master() {
     let cfg = PathBuf::from(format!("/tmp/ma-ui-{}-narrow-first-cfg", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cfg);
     let commands = cfg.join("commands.toml");
     let env = [("MASTER_AGENT_NO_ONBOARD", ""), ("MASTER_AGENT_CONFIG", commands.to_str().unwrap())];
     let shows_master = |o: &Outer, c: &mut Ctl, cols: u64, arrange: &str| {
         wait_info(c, arrange, |i| i["cols"] == json!(cols) && i["arrange"] == json!(arrange) && i["master_hidden"] == json!(false) && i["panes"][0]["pane"] == json!(1));
-        o.wait("claude on screen", |t| t.contains("Claude Code") && !t.contains("No workers yet"));
+        o.wait("claude on screen", |t| t.contains("Claude Code") && t.contains("No workers yet") == (arrange == "dashboard"));
     };
-    let o = Outer::launch("narrow-first", 80, 24, &env);
-    o.wait_for("○ master");
-    let mut c = o.ctl();
-    shows_master(&o, &mut c, 80, "grid");
-    o.resize(120, 40);
-    shows_master(&o, &mut c, 120, "grid");
-    drop(o);
+    for (name, cols, rows) in [("narrow-first", 80, 24), ("tabbed-first", 119, 40)] {
+        let _ = std::fs::remove_dir_all(&cfg);
+        let o = Outer::launch(name, cols, rows, &env);
+        o.wait_for("○ master");
+        let mut c = o.ctl();
+        shows_master(&o, &mut c, cols.into(), "grid");
+        o.resize(120, 40);
+        shows_master(&o, &mut c, 120, "grid");
+    }
     let _ = std::fs::remove_dir_all(&cfg);
     let o = Outer::launch("wide-first", 120, 40, &env);
     o.wait_for("No workers yet");
     let mut c = o.ctl();
-    o.resize(80, 24);
-    shows_master(&o, &mut c, 80, "grid");
-    o.resize(100, 30);
-    // 100-119 columns: the two do not fit side by side, the master is in front and the board is on a tab
-    o.wait_for("▦ board");
-    shows_master(&o, &mut c, 100, "dashboard");
+    o.resize(119, 40);
+    shows_master(&o, &mut c, 119, "grid");
     o.resize(120, 40);
-    o.wait("both side by side", |t| t.contains("Claude Code") && t.contains("No workers yet"));
+    shows_master(&o, &mut c, 120, "dashboard");
 }
 
 /// "Try it" while claude asks whether to trust the folder (what a first run meets) says what to do, and never shows the confirm box.
@@ -8608,6 +8605,11 @@ fn ui_empty_board_samples_go_into_the_masters_box_unsent_and_never_over_a_draft(
     assert_eq!(info(&mut c)["mode"], json!("normal"));
     // over that draft: refused
     to_board(&mut o, &mut c);
+    o.send(b"t");
+    o.wait_for("send or clear the text");
+    let i = wait_info(&mut c, "the master keeps its draft and the keyboard", |i| i["board_focus"] == json!(false));
+    assert_eq!(i["mode"], json!("normal"), "{}", o.text());
+    to_board(&mut o, &mut c);
     o.send(b"2");
     o.wait_for("not typed into the master");
     assert!(!o.text().contains("Find and fix the build error❯") && o.text().contains("❯ 1t"), "{}", o.text());
@@ -8642,6 +8644,7 @@ fn ui_try_it_asks_once_sends_the_brief_and_its_workers_go_working_needs_you_done
     o.send(b"t");
     o.wait_for("Run?");
     o.send(b"y");
+    wait_info(&mut c, "the keyboard stays on the board", |i| i["mode"] == json!("normal") && i["board_focus"] == json!(true));
     until("the brief reached the master", 20, || submitted(&o).contains("demo-todos"));
     assert!(submitted(&o).contains("READ ONLY"), "{}", submitted(&o));
 
@@ -8653,7 +8656,12 @@ fn ui_try_it_asks_once_sends_the_brief_and_its_workers_go_working_needs_you_done
     });
     assert!(!o.text().contains("No workers yet"), "{}", o.text());
     let asking = pane_order(&mut c).into_iter().find(|p| p.0 == "demo-todos").unwrap().1;
-    assert_eq!(c.call(json!({"op": "input", "pane": asking, "data": "DQ=="}))["ok"], true);
+    // Enter, with no other key first, opens the question (not the worker that started before it); Enter again answers it
+    wait_info(&mut c, "the cursor on the question", |i| i["cursor"] == json!({"kind": "worker", "id": asking}));
+    o.send(b"\r");
+    wait_info(&mut c, "the question is open", |i| i["popup"]["pane"] == json!(asking));
+    o.wait_for("Do you want to");
+    o.send(b"\r");
     wait_info(&mut c, "answered", |i| lane_counts(i).iter().all(|(n, k)| n != "Needs you" || *k == 0));
     for name in ["demo-readme", "demo-todos"] {
         tool_call(&mut c, "worker_stop", json!({"name": name, "summary": "done"}));

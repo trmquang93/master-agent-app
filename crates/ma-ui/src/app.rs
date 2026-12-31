@@ -333,6 +333,8 @@ struct App {
     model: dashboard::Model,
     /// the first run's dashboard is on: it is there only while the window is wide enough to keep the master beside it, until the user picks a layout
     first_board: bool,
+    /// the demo was confirmed and the keyboard stayed on the board: the cursor goes to the first worker that needs the user, unless a key or click came first
+    follow_ask: bool,
     arranged: Option<dashboard::Arranged>,
     /// the rows of the empty board's samples and demo (empty: there are workers, or no room, or no board)
     onboard: Vec<onboard::Row>,
@@ -574,6 +576,7 @@ impl App {
 
     /// The keyboard back to the master pane (the cursor stays, drawn dim).
     fn to_master(&mut self) {
+        self.follow_ask = false;
         self.board_focus = false;
         let m = self.master;
         self.focus_pane(m);
@@ -1307,7 +1310,7 @@ impl App {
             self.focus = self.master;
         }
         if self.first_board {
-            self.lopts.arrange = if area.width >= layout::MASTER_HIDDEN_BELOW { Arrange::Dashboard } else { Arrange::Grid };
+            self.lopts.arrange = if area.width >= dashboard::DASH_SPLIT_MIN { Arrange::Dashboard } else { Arrange::Grid };
         }
         let ws = self.workers();
         self.refresh_items();
@@ -1475,6 +1478,13 @@ impl App {
         };
         if gone {
             self.cursor = None;
+        }
+        if self.follow_ask && self.board_focus && self.popup.is_none() {
+            let asking = self.model.cards(board::Lane::NeedsYou).iter().find(|c| matches!(c.key, Cursor::Worker(_))).map(|c| c.key.clone());
+            if let Some(c) = asking {
+                self.follow_ask = false;
+                self.set_cursor(c);
+            }
         }
         if self.cursor.is_none() && self.board_focus && self.layout.dashboard {
             self.cursor = self.start_card();
@@ -2367,7 +2377,14 @@ impl App {
             Mode::Demo => {
                 self.mode = Mode::Normal;
                 if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
-                    self.run_demo();
+                    // (asked again: text can have reached the master's box from a phone while the box was up)
+                    match self.demo_blocked() {
+                        Some(why) => {
+                            self.to_master();
+                            self.banner(why);
+                        }
+                        None => self.run_demo(),
+                    }
                 }
                 return;
             }
@@ -2429,6 +2446,7 @@ impl App {
 
     /// A key while the board has the keyboard: it moves the cursor or opens a card; nothing else does anything, and nothing reaches a worker.
     fn board_key(&mut self, k: KeyEvent) {
+        self.follow_ask = false; // the user is choosing: the cursor is theirs
         let mv = match k.code {
             KeyCode::Left => Some(Move::Left),
             KeyCode::Right => Some(Move::Right),
@@ -2504,7 +2522,8 @@ impl App {
         let (m, master) = (self.m.clone(), self.master);
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.demo_rx = Some(rx);
-        self.to_master();
+        // the keyboard stays on the board, so Enter opens the question
+        self.follow_ask = true;
         std::thread::spawn(move || {
             let sent = match m.remote() {
                 // attach mode: the pane is the daemon's, so the brief goes in as typed and Enter follows it
@@ -2524,6 +2543,7 @@ impl App {
         let Some(sent) = self.demo_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
         self.demo_rx = None;
         if let Err(e) = sent {
+            self.to_master();
             self.banner_long(format!("the demo did not start: {e}"));
         }
         true
@@ -2968,6 +2988,7 @@ impl App {
             match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.board_focus = true;
+                    self.follow_ask = false;
                     if let Some(pick) = onboard::hit(&self.onboard, m.column, m.row) {
                         self.drag = Some(Drag::Swallow);
                         self.pick(pick);
@@ -3586,7 +3607,8 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
         model: dashboard::Model::default(),
         arranged: None,
         // (a first run in a narrow window stays the grid, also when it grows)
-        first_board: opts.first_run && opts.restore_ui.is_none() && cterm::size().is_ok_and(|(w, _)| w >= layout::MASTER_HIDDEN_BELOW),
+        first_board: opts.first_run && opts.restore_ui.is_none() && cterm::size().is_ok_and(|(w, _)| w >= dashboard::DASH_SPLIT_MIN),
+        follow_ask: false,
         onboard: vec![],
         demo_rx: None,
         last_lines: HashMap::new(),
