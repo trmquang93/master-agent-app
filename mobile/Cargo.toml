@@ -36,8 +36,10 @@ rustcanvas-plugin-secure = { path = "vendor/rustcanvas/plugins/secure" }
 rustcanvas-plugin-biometric = { path = "vendor/rustcanvas/plugins/biometric" }
 rustcanvas-plugin-push = { path = "vendor/rustcanvas/plugins/push" }
 base64 = "0.22"
-# decompresses the bundled speech models on first use (src/stt.rs)
+# decompresses the downloaded speech models on first use (src/stt.rs)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# checks a downloaded speech model's sha256 (src/stt.rs)
+sha2 = "0.10"
 # the clock that counts the time asleep too (src/idle.rs)
 libc = "0.2"
 # on-device speech recognition (dictation), Apache-2.0: third_party/tinyasr
@@ -53,7 +55,6 @@ png = "0.18"
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
-sha2 = "0.10"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [profile.release]

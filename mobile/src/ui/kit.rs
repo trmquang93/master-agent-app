@@ -478,6 +478,14 @@ impl P<'_> {
     }
 
     // ---- shared parts ----
+    /// A rounded progress track with its filled part; `t` in 0..=1.
+    pub fn progress(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, track: u32, fill: u32) {
+        self.fill(x, y, w, h, h / 2.0, track);
+        let t = t.clamp(0.0, 1.0);
+        if t > 0.0 {
+            self.fill(x, y, (w * t).max(h), h, h / 2.0, fill);
+        }
+    }
     pub fn dot(&mut self, x: f32, y: f32, d: f32, c: u32) {
         self.fill(x, y, d, d, d / 2.0, c);
     }

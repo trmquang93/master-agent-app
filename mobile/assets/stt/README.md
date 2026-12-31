@@ -11,5 +11,7 @@ On-device speech recognition uses [tinyasr](https://github.com/dkaraush/tinyasr)
 | `tinylid.bin.gz` | spoken language identification (vi or en) |
 | `silero_vad.onnx.gz` | voice activity detection |
 
-Run `../../fetch-stt-models.sh` to download them here (checked by sha256). The app build bundles them; delete
-them from this folder and the dev build still works, without dictation.
+The app does not bundle them: it downloads the same files from the pinned upstream release
+(`REVISION` in `src/stt.rs`) when the person asks, in Settings or on the first dictation, and checks each one's
+size and sha256. This folder is only for development and the tests: run `../../fetch-stt-models.sh` to download
+them here (checked by sha256), and point the recognizer tests at the folder (`MA_STT_DIR`).

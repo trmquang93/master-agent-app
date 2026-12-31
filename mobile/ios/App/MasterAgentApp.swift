@@ -10,6 +10,9 @@ struct MasterAgentApp: App {
         #if DEBUG
         // Debug aid: `-relayOnly` leaves the Mac's own addresses alone, to see the way through the relay.
         if ProcessInfo.processInfo.arguments.contains("-relayOnly") { setenv("MA_RELAY_ONLY", "1", 1) }
+        // Debug aid: `-sttBase <url>` fetches the dictation models from another host (a failing or resuming test server).
+        let args = ProcessInfo.processInfo.arguments
+        if let k = args.firstIndex(of: "-sttBase"), k + 1 < args.count { setenv("MA_STT_BASE", args[k + 1], 1) }
         #endif
         // before the first view makes the Rust app, which asks it things at once
         setNative(native: PhoneNative())

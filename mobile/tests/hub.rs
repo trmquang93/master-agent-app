@@ -148,10 +148,12 @@ fn pair_read_answer_and_send_over_a_real_hub() {
     while app.rt.app.nav.can_pop() {
         app.act(Action::Back);
     }
-    app.act(Action::OpenMaster(mac, publish.master.clone()));
+    app.act(Action::OpenMaster(mac.clone(), publish.master.clone()));
     drop(hub);
     app.until("the Mac is said to be away", |a| a.see().contains("is not answering"));
-    assert!(app.see().contains("publish-build") && app.see().contains("Try now"), "{}", app.see());
+    app.act(Action::Workers(mac, publish.master.clone()));
+    app.until("the Workers list keeps what it last said", |a| a.see().contains("publish-build"));
+    assert!(app.see().contains("Try now"), "{}", app.see());
 }
 
 /// Somebody else at one of the Mac's addresses: a WebSocket that answers every hello with an unsealed "denied".

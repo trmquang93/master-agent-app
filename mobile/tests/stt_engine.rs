@@ -38,36 +38,41 @@ fn vietnamese_english_and_mixed_speech_become_text_without_a_network() {
         eprintln!("skipped: set MA_STT_DIR and MA_STT_AUDIO to run the real recognizer");
         return;
     };
-    let resources = PathBuf::from(models);
-    let cache = std::env::temp_dir().join(format!("ma-stt-engine-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache);
+    // the packs are unpacked next to the copies, so the given folder (assets/stt) is left as it is
+    let dir = std::env::temp_dir().join(format!("ma-stt-engine-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for m in stt::MODELS {
+        let src = PathBuf::from(&models).join(m.gz);
+        std::os::unix::fs::symlink(&src, dir.join(m.gz)).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+    }
 
     // Vietnamese, spoken by the Vietnamese voice (say -v Linh)
     let pcm = read_wav(&PathBuf::from(&audio).join("vi.wav"));
-    let (lang, text) = stt::run_dir(&resources, &cache, &pcm).expect("Vietnamese recognized");
+    let (lang, text) = stt::run_dir(&dir, &pcm).expect("Vietnamese recognized");
     assert_eq!(lang, "vi");
     assert!(text.contains("Hà Nội"), "Vietnamese text: {text}");
 
     // English (say -v Samantha): tinylid picks en and the English pack reads it
     let pcm = read_wav(&PathBuf::from(&audio).join("en.wav"));
-    let (lang, text) = stt::run_dir(&resources, &cache, &pcm).expect("English recognized");
+    let (lang, text) = stt::run_dir(&dir, &pcm).expect("English recognized");
     assert_eq!(lang, "en");
     let lower = text.to_lowercase();
     assert!(lower.contains("master agent") && lower.contains("build status"), "English text: {text}");
 
     // Vietnamese and English in one recording (the Vietnamese pack reads both)
     let pcm = read_wav(&PathBuf::from(&audio).join("mixed.wav"));
-    let (lang, text) = stt::run_dir(&resources, &cache, &pcm).expect("mixed speech recognized");
+    let (lang, text) = stt::run_dir(&dir, &pcm).expect("mixed speech recognized");
     assert_eq!(lang, "vi");
     let lower = text.to_lowercase();
     assert!(lower.contains("please run") && lower.contains("hà nội"), "mixed text: {text}");
 
     // silence: nothing said
     let silence = vec![0.0f32; 16000 * 2];
-    let err = stt::run_dir(&resources, &cache, &silence).expect_err("silence is not speech");
+    let err = stt::run_dir(&dir, &silence).expect_err("silence is not speech");
     assert!(err.starts_with("nospeech:"), "{err}");
 
-    let _ = std::fs::remove_dir_all(&cache);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn norm(s: &str) -> Vec<String> {
@@ -117,11 +122,15 @@ fn the_app_pipeline_recovers_a_private_recording() {
         eprintln!("skipped: set MA_STT_DIR, MA_STT_AUDIO_FILE and MA_STT_REF to measure a recording");
         return;
     };
-    let resources = PathBuf::from(models);
-    let cache = std::env::temp_dir().join(format!("ma-stt-private-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache);
+    let dir = std::env::temp_dir().join(format!("ma-stt-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for m in stt::MODELS {
+        let src = PathBuf::from(&models).join(m.gz);
+        std::os::unix::fs::symlink(&src, dir.join(m.gz)).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+    }
     let pcm = read_wav(std::path::Path::new(&audio));
-    let (lang, text) = stt::run_dir(&resources, &cache, &pcm).expect("recognized");
+    let (lang, text) = stt::run_dir(&dir, &pcm).expect("recognized");
     let reference = std::fs::read_to_string(&reference).expect("reference text");
     let score = wer(&norm(&reference), &norm(&text));
     eprintln!("private recording: lang={lang} WER={score:.1}%\n{text}");
@@ -141,5 +150,5 @@ fn the_app_pipeline_recovers_a_private_recording() {
         })
         .count();
     assert!(ok >= 23, "developer terms recovered: {ok}/{}", terms.len());
-    let _ = std::fs::remove_dir_all(&cache);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -161,6 +161,8 @@ pub enum Action {
     Sample,
     LeaveSample,
     OpenMaster(String, String),
+    /// The workers of a master's window: its own screen on a phone, the sidebar toggled beside the chat on a tablet.
+    Workers(String, String),
     OpenChat(Key),
     /// (mac, master, item id)
     OpenItem(String, String, String),
@@ -203,6 +205,12 @@ pub enum Action {
     Attach,
     /// The microphone button: start, stop or cancel a dictation into the message box.
     Mic,
+    /// Dictation models: start (or resume) their download.
+    DictationDownload,
+    /// Stop the download under way; what arrived stays to resume.
+    DictationCancel,
+    /// Settings: delete the downloaded models (asks first).
+    DictationDelete,
     Pick(usize),
     /// Settings: the minutes of doing nothing before the check is asked again.
     IdleMinutes(u32),
@@ -489,6 +497,8 @@ pub enum Sheet {
     Model(ModelSheet),
     Account(AccountSheet),
     Usage { mac: String, master: String },
+    /// the dictation models: offer the download, its progress, or a failure to retry
+    Dictation,
 }
 
 /// The account switch of one master.
@@ -595,6 +605,8 @@ pub struct Phone {
     /// how many columns the last frame's width has (`ui::class`)
     layout: u8,
     pub sidebar: bool,
+    /// On a tablet: the workers sidebar beside the chat is open.
+    pub workers_open: bool,
     /// the pane last shown in a chat: what the chat column shows again
     sel: Option<Key>,
     /// the column used last, which narrowing keeps: 0 the masters, 1 one master's workers, 2 the chat
@@ -694,6 +706,7 @@ impl App for Phone {
         let fresh = store.fresh();
         let files_dir = std::path::Path::new(&env.data_dir).join("files");
         let _ = std::fs::remove_dir_all(&files_dir);
+        let stt_models = if stt::installed(&stt::models_dir(&env.data_dir)) { stt::Models::Ready } else { stt::Models::Missing };
         let state = store.load();
         let macs = state.macs.into_iter().map(|saved| Mac { saved, ..Mac::default() }).collect();
         Phone {
@@ -722,7 +735,7 @@ impl App for Phone {
             usage_seen: Default::default(),
             photos: Vec::new(),
             attached: Vec::new(),
-            stt: Default::default(),
+            stt: stt::Ui { models: stt_models, ..Default::default() },
             data_dir: env.data_dir.clone(),
             download: None,
             download_gen: 0,
@@ -734,6 +747,7 @@ impl App for Phone {
             screen_size: Default::default(),
             layout: 1,
             sidebar: false,
+            workers_open: true,
             sel: None,
             focus: 0,
             place: Default::default(),
@@ -860,6 +874,12 @@ impl App for Phone {
             let gone = self.stt.key.as_ref().is_none_or(|k| self.composer_key().as_ref() != Some(k));
             if gone || self.locked() || self.away {
                 self.stt_cancel(cx);
+            }
+        }
+        if self.stt.queued.is_some() {
+            let gone = self.stt.queued.as_ref().is_none_or(|k| self.composer_key().as_ref() != Some(k));
+            if gone || self.locked() || self.away {
+                self.stt.queued = None;
             }
         }
         // a touch or a scroll the host saw and no action says
@@ -1019,7 +1039,7 @@ impl App for Phone {
     fn screen(&self) -> String {
         match self.nav.top() {
             Screen::Home => format!("{:?}", self.tab),
-            Screen::Master(..) => "Master".into(),
+            Screen::Master(..) => "Workers".into(),
             Screen::Chat(_) => "Chat".into(),
             Screen::Pairing => "Pairing".into(),
             Screen::Paired(_) => "Paired".into(),
@@ -1055,6 +1075,7 @@ impl App for Phone {
             A::Sample => "sample".into(),
             A::LeaveSample => "leave-sample".into(),
             A::OpenMaster(m, w) => format!("master:{m}/{w}"),
+            A::Workers(m, w) => format!("workers:{m}/{w}"),
             A::OpenChat(k) => format!("chat:{}", k.id()),
             A::OpenItem(m, w, i) => format!("item:{m}/{w}/{i}"),
             A::OpenDone(m, w, n) => format!("done:{m}/{w}/{n}"),
@@ -1077,6 +1098,9 @@ impl App for Phone {
             A::Commands => "commands".into(),
             A::Attach => "add".into(),
             A::Mic => "dictate".into(),
+            A::DictationDownload => "dictation-download".into(),
+            A::DictationCancel => "dictation-cancel".into(),
+            A::DictationDelete => "dictation-delete".into(),
             A::Unlock(k) => format!("unlock:{}", k.id()),
             A::IdleMinutes(n) => format!("idle:{n}"),
             A::Pick(n) => format!("pick:{n}"),
@@ -1153,6 +1177,7 @@ impl App for Phone {
             "sample" => A::Sample,
             "leave-sample" => A::LeaveSample,
             "master" => arg.split_once('/').map(|(m, w)| A::OpenMaster(m.into(), w.into()))?,
+            "workers" => arg.split_once('/').map(|(m, w)| A::Workers(m.into(), w.into()))?,
             "chat" => A::OpenChat(Key::parse(arg)?),
             "view" => A::ViewPic(arg.into()),
             "zoom-pic" => A::ZoomPic,
@@ -1185,6 +1210,9 @@ impl App for Phone {
             "commands" => A::Commands,
             "add" => A::Attach,
             "dictate" => A::Mic,
+            "dictation-download" => A::DictationDownload,
+            "dictation-cancel" => A::DictationCancel,
+            "dictation-delete" => A::DictationDelete,
             "unlock" => A::Unlock(Key::parse(arg)?),
             "idle" => A::IdleMinutes(arg.parse().ok()?),
             "pick" => A::Pick(arg.parse().ok()?),
@@ -1653,7 +1681,7 @@ impl Phone {
         Some(Key::new(mac, master, pane))
     }
 
-    /// In columns the chat beside the list is a real chat on the stack, so that writing and answering work as on the phone.
+    /// In columns the chat beside the lists is a real chat on the stack, so that writing and answering work as on the phone.
     /// Nothing is prompted for here: a session nobody tapped shows its lock.
     fn fill_columns(&mut self, cx: &mut Cx) {
         if !self.columns() || self.shown_tab() != Tab::Masters {
@@ -1664,7 +1692,7 @@ impl Phone {
             Screen::Master(m, w) => Some((m.clone(), w.clone())),
             _ => return,
         };
-        // a master's screen or a tap on a master is about its own pane; else what was shown last, or who waits
+        // a master's chat or a tap on a master is about its own pane; else what was shown last, or who waits
         let key = match &window {
             Some((m, w)) => self.master_key(m, w),
             None => {
@@ -1675,14 +1703,28 @@ impl Phone {
         let Some(key) = key.filter(|k| self.pane(k).is_some()) else { return };
         // a tap on a master asks for Face ID, as its screen does on the phone
         let tapped = window.is_some() && self.session != self.composer_key();
-        if window.is_none() {
-            self.nav.push(Screen::Master(key.mac.clone(), key.master.clone()), cx);
+        if window.is_some() {
+            self.nav.pop(cx);
         }
         self.nav.push(Screen::Chat(key.clone()), cx);
         if !tapped {
             self.session = Some(key.clone());
         }
         self.fetch_chat(key, cx);
+    }
+
+    /// A Done worker on its own: the stack the phone knows, Back going to the workers it came from.
+    fn done_stack(&mut self, done: Screen, cx: &mut Cx) {
+        let Screen::Done(mac, w, name) = done else { return };
+        let chat = self.master_key(&mac, &w).map(Screen::Chat);
+        while self.nav.can_pop() {
+            self.nav.pop(cx);
+        }
+        if let Some(ch) = chat {
+            self.nav.push(ch, cx);
+        }
+        self.nav.push(Screen::Master(mac.clone(), w.clone()), cx);
+        self.nav.push(Screen::Done(mac, w, name), cx);
     }
 
     /// The window was resized across a breakpoint.
@@ -1693,23 +1735,60 @@ impl Phone {
             // a Done worker stood in the chat's place: on one screen it follows the workers, as on the phone
             if let Screen::Done(..) = self.nav.top() {
                 let done = self.nav.top().clone();
-                self.nav.pop(cx);
-                if self.open_chat().is_some() {
-                    self.nav.pop(cx);
+                self.done_stack(done, cx);
+            } else {
+                // the workers screen is the middle column's, not a screen of the stack on the phone
+                if self.open_chat().is_some() && self.focus < 2 {
+                    while self.open_chat().is_some() {
+                        self.nav.pop(cx);
+                    }
                 }
-                self.nav.push(done, cx);
-            }
-            if self.open_chat().is_some() && self.focus < 2 {
-                self.nav.pop(cx);
-            }
-            if matches!(self.nav.top(), Screen::Master(..)) && self.focus < 1 {
-                self.nav.pop(cx);
+                while let Screen::Master(m, w) = self.nav.top().clone() {
+                    self.nav.pop(cx);
+                    if self.open_chat().is_none() && self.focus >= 1 {
+                        if let Some(k) = self.master_key(&m, &w) {
+                            self.nav.push(Screen::Chat(k), cx);
+                        }
+                        break;
+                    }
+                }
             }
             // a resize asks for nothing
             self.session = self.composer_key();
         } else if from == 1 {
+            // in columns the workers are the middle column's, never a screen of their own: drop them from the stack
+            let stack = self.nav.stack().to_vec();
+            if stack.iter().any(|s| matches!(s, Screen::Master(..))) {
+                let top = stack.last().cloned().unwrap_or(Screen::Home);
+                let mut kept = vec![stack[0].clone()];
+                match &top {
+                    Screen::Master(m, w) => {
+                        let chat = stack.iter().rev().skip(1).find(|s| matches!(s, Screen::Chat(_))).cloned();
+                        if let Some(c) = chat {
+                            kept.push(c);
+                        } else if let Some(k) = self.master_key(m, w) {
+                            kept.push(Screen::Chat(k));
+                        }
+                    }
+                    Screen::Done(..) => {
+                        if let Some(c) = stack.iter().rev().skip(1).find(|s| matches!(s, Screen::Chat(_))).cloned() {
+                            kept.push(c);
+                        }
+                        kept.push(top.clone());
+                    }
+                    Screen::Chat(_) => kept.push(top.clone()),
+                    Screen::Home => {}
+                    _ => kept.push(top.clone()),
+                }
+                while self.nav.can_pop() {
+                    self.nav.pop(cx);
+                }
+                for s in kept.into_iter().skip(1) {
+                    self.nav.push(s, cx);
+                }
+            }
             self.focus = match self.nav.top() {
-                Screen::Chat(_) => 2,
+                Screen::Chat(_) | Screen::Done(..) => 2,
                 Screen::Master(..) => 1,
                 _ => 0,
             };
@@ -1723,8 +1802,7 @@ impl Phone {
         use Action as A;
         self.focus = match action {
             A::Tab(_) => 0,
-            A::OpenMaster(..) | A::OpenDone(..) => 1,
-            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Other(_) | A::Reply(..) | A::Turn(..) | A::Send | A::Attach | A::Mic | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
+            A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Other(_) | A::Reply(..) | A::Turn(..) | A::Send | A::Attach | A::Mic | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
             _ => self.focus,
         };
         if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::OpenMac(_) | A::Pair | A::Sample | A::LeaveSample) {
@@ -1816,16 +1894,24 @@ impl Phone {
             Action::LeaveSample => self.leave_sample(cx),
             Action::OpenMaster(mac, master) => {
                 if self.columns() {
-                    if self.shown_tab() == Tab::Masters && self.shown_window() == Some((mac.clone(), master.clone())) {
-                        return;
-                    }
                     self.tab = Tab::Masters;
-                    while self.nav.can_pop() {
-                        self.nav.pop(cx);
+                    if let Some(key) = self.master_key(&mac, &master) {
+                        self.show_chat(key, cx);
+                        return;
                     }
                 }
                 if self.mac(&mac).is_some_and(|m| m.upgrade.as_deref() == Some("mac")) && self.nav.top() == &Screen::Home {
                     self.nav.push(Screen::Update(mac), cx);
+                } else if let Some(key) = self.master_key(&mac, &master) {
+                    self.show_chat(key, cx);
+                } else if self.nav.top() != &Screen::Master(mac.clone(), master.clone()) {
+                    self.nav.push(Screen::Master(mac, master), cx);
+                }
+            }
+            Action::Workers(mac, master) => {
+                if self.columns() {
+                    self.workers_open = !self.workers_open;
+                    self.focus = if self.workers_open { 1 } else { 2 };
                 } else if self.nav.top() != &Screen::Master(mac.clone(), master.clone()) {
                     self.nav.push(Screen::Master(mac, master), cx);
                 }
@@ -1833,7 +1919,9 @@ impl Phone {
             Action::ReadOnly(mac) => {
                 self.nav.pop(cx);
                 if let Some(master) = self.mac(&mac).and_then(|m| m.saved.masters.first()).map(|w| w.id.clone()) {
-                    self.nav.push(Screen::Master(mac, master), cx);
+                    if let Some(key) = self.master_key(&mac, &master) {
+                        self.show_chat(key, cx);
+                    }
                 }
             }
             Action::OpenChat(key) => self.show_chat(key, cx),
@@ -1958,7 +2046,25 @@ impl Phone {
                 }
             }
             Action::IdleMinutes(n) => self.set_idle(n, cx),
-            Action::CloseSheet => self.sheet = None,
+            Action::CloseSheet => {
+                // dismissing the offer gives up the dictation that asked for the download
+                if matches!(self.sheet, Some(Sheet::Dictation)) && !matches!(self.stt.models, stt::Models::Downloading { .. }) {
+                    self.stt.queued = None;
+                }
+                self.sheet = None;
+            }
+            Action::DictationDownload => self.stt_download(cx),
+            Action::DictationCancel => self.stt_download_cancel(cx),
+            Action::DictationDelete => {
+                if self.stt.models == stt::Models::Ready {
+                    self.sheet = Some(Sheet::Confirm {
+                        title: "Delete the dictation models?".into(),
+                        body: "Dictation won't work until you download them again.".into(),
+                        button: "Delete".into(),
+                        action: Action::DictationDelete,
+                    });
+                }
+            }
             Action::Usage(mac, master) => {
                 cx.dismiss_keyboard();
                 self.sheet = Some(Sheet::Usage { mac: mac.clone(), master: master.clone() });
@@ -2095,6 +2201,7 @@ impl Phone {
                     match action {
                         Action::Forget(mac) => self.forget(&mac, cx),
                         a @ Action::DiscardAndSend(..) => self.act(a, cx),
+                        Action::DictationDelete => self.stt_delete(cx),
                         Action::ViewOnly(mac) => {
                             self.request(&mac, json!({"op": "view_only"}), Pending::Other, cx);
                             if let Some(m) = self.mac_mut(&mac) {
@@ -2190,11 +2297,15 @@ impl Phone {
         }
         match self.stt.phase {
             stt::Phase::Idle => {
-                self.stt.phase = stt::Phase::Starting;
-                self.stt.key = Some(key);
-                cx.dismiss_keyboard();
-                self.acted(cx);
-                stt::start(cx);
+                if self.stt.models != stt::Models::Ready {
+                    // the models are not on the phone yet: offer their download (or show where it is)
+                    self.stt.queued = Some(key);
+                    self.sheet = Some(Sheet::Dictation);
+                    self.acted(cx);
+                    cx.animate(120.0);
+                    return;
+                }
+                self.stt_begin(&key, cx);
             }
             // the microphone is still being started (or its permission asked): drop it
             stt::Phase::Starting => self.stt_cancel(cx),
@@ -2207,6 +2318,14 @@ impl Phone {
         }
     }
 
+    fn stt_begin(&mut self, key: &Key, cx: &mut Cx) {
+        self.stt.phase = stt::Phase::Starting;
+        self.stt.key = Some(key.clone());
+        cx.dismiss_keyboard();
+        self.acted(cx);
+        stt::start(cx);
+    }
+
     /// Stops a dictation that is under way, if any; what was said is dropped.
     fn stt_cancel(&mut self, cx: &mut Cx) {
         if self.stt.phase != stt::Phase::Idle {
@@ -2216,13 +2335,95 @@ impl Phone {
         }
     }
 
+    fn stt_dir(&self) -> std::path::PathBuf {
+        stt::models_dir(&self.data_dir)
+    }
+
+    /// Starts or resumes the download of the model packs, from the first one not on disk yet.
+    fn stt_download(&mut self, cx: &mut Cx) {
+        if matches!(self.stt.models, stt::Models::Downloading { .. } | stt::Models::Ready) {
+            return;
+        }
+        let dir = self.stt_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.stt.models = stt::Models::Failed { error: format!("The models folder could not be made: {e}") };
+            return;
+        }
+        // a finished pack of the wrong size, or a partial past the pack's end, is fetched again from the start
+        for m in &stt::MODELS {
+            let whole = std::fs::metadata(stt::model_path(&dir, m)).map_or(0, |meta| meta.len());
+            if whole > 0 && whole != m.bytes {
+                let _ = std::fs::remove_file(stt::model_path(&dir, m));
+            }
+            let part = std::fs::metadata(stt::part_path(&dir, m)).map_or(0, |meta| meta.len());
+            if part > m.bytes {
+                let _ = std::fs::remove_file(stt::part_path(&dir, m));
+            }
+        }
+        let Some((index, have)) = stt::next_missing(&dir) else {
+            self.stt.models = stt::Models::Ready;
+            self.stt_installed(cx);
+            return;
+        };
+        self.stt.gen = self.stt.gen.wrapping_add(1).max(1);
+        self.stt.models = stt::Models::Downloading { file: index, got: stt::bytes_before(index) + have };
+        self.acted(cx);
+        stt::fetch(cx, &dir.to_string_lossy(), self.stt.gen, index);
+        cx.animate(120.0);
+    }
+
+    /// Stops the download under way (the part that arrived stays, to resume) or clears a failure and closes the sheet.
+    fn stt_download_cancel(&mut self, cx: &mut Cx) {
+        let was = matches!(self.stt.models, stt::Models::Downloading { .. });
+        if was {
+            stt::fetch_cancel(cx);
+        }
+        if matches!(self.stt.models, stt::Models::Downloading { .. } | stt::Models::Failed { .. }) {
+            self.stt.models = stt::Models::Missing;
+        }
+        if matches!(self.sheet, Some(Sheet::Dictation)) {
+            self.sheet = None;
+        }
+        self.stt.queued = None;
+        self.stt.gen = self.stt.gen.wrapping_add(1).max(1);
+        if was {
+            self.say("Download cancelled.", cx);
+        }
+        self.acted(cx);
+    }
+
+    fn stt_delete(&mut self, cx: &mut Cx) {
+        if matches!(self.stt.models, stt::Models::Downloading { .. }) {
+            stt::fetch_cancel(cx);
+        }
+        self.stt.gen = self.stt.gen.wrapping_add(1).max(1);
+        stt::reset();
+        match stt::delete_models(&self.stt_dir()) {
+            Ok(()) => {
+                self.stt.models = stt::Models::Missing;
+                self.stt.queued = None;
+                self.say("Dictation models deleted.", cx);
+                self.acted(cx);
+            }
+            Err(e) => self.say(&format!("Could not delete the dictation models: {e}"), cx),
+        }
+    }
+
+    /// Every pack is on disk and checked: close the sheet, say so, and start the dictation that waited for it.
+    fn stt_installed(&mut self, cx: &mut Cx) {
+        if matches!(self.sheet, Some(Sheet::Dictation)) {
+            self.sheet = None;
+        }
+        self.say("Dictation is ready.", cx);
+        if let Some(key) = self.stt.queued.take() {
+            if self.composer_key().as_ref() == Some(&key) && !self.locked() && !self.away && self.stt.phase == stt::Phase::Idle {
+                self.stt_begin(&key, cx);
+            }
+        }
+    }
+
     fn stt_event(&mut self, what: stt::Event, cx: &mut Cx) {
         match what {
-            stt::Event::Ready { resources } => {
-                if !resources.is_empty() {
-                    self.stt.resources = Some(resources);
-                }
-            }
             stt::Event::Started => {
                 if self.stt.phase == stt::Phase::Starting {
                     self.stt.phase = stt::Phase::Listening;
@@ -2265,13 +2466,7 @@ impl Phone {
                     self.say("Didn't catch any speech. Tap the mic and try again.", cx);
                     return;
                 }
-                let Some(resources) = self.stt.resources.clone().filter(|r| !r.is_empty()) else {
-                    self.stt.phase = stt::Phase::Idle;
-                    self.stt.key = None;
-                    self.say("Dictation isn't available in this build.", cx);
-                    return;
-                };
-                stt::spawn(self.mailbox.clone(), pcm, resources, self.data_dir.clone());
+                stt::spawn(self.mailbox.clone(), pcm, self.data_dir.clone());
             }
             stt::Event::Result { ok, text, lang, why } => {
                 if self.stt.phase != stt::Phase::Transcribing {
@@ -2296,9 +2491,71 @@ impl Phone {
                     cx.animate(60.0);
                 } else if why == "nospeech" {
                     self.say("Didn't catch any speech. Tap the mic and try again.", cx);
+                } else if why == "models" && !stt::installed(&self.stt_dir()) {
+                    self.stt.models = stt::Models::Missing;
+                    self.say("Tap the microphone to download the dictation models.", cx);
                 } else {
                     self.say("Dictation isn't available. Try again.", cx);
                 }
+            }
+            stt::Event::Download { gen, file, done } => {
+                if gen != self.stt.gen {
+                    return;
+                }
+                let stt::Models::Downloading { file: index, .. } = self.stt.models else { return };
+                let Some(spec) = stt::MODELS.get(index).filter(|m| m.gz == file) else { return };
+                let got = (stt::bytes_before(index) + done.min(spec.bytes)).min(stt::total_bytes());
+                self.stt.models = stt::Models::Downloading { file: index, got };
+            }
+            stt::Event::DownloadDone { gen, file } => {
+                if gen != self.stt.gen {
+                    return;
+                }
+                let stt::Models::Downloading { file: index, .. } = self.stt.models else { return };
+                let Some(spec) = stt::MODELS.get(index).filter(|m| m.gz == file) else { return };
+                // the size and sha256 are checked on the worker thread; `install` comes back
+                self.stt.models = stt::Models::Downloading { file: index, got: (stt::bytes_before(index) + spec.bytes).min(stt::total_bytes()) };
+                stt::install(self.mailbox.clone(), self.data_dir.clone(), index, gen);
+            }
+            stt::Event::Install { gen, file, ok, .. } => {
+                if gen != self.stt.gen {
+                    return;
+                }
+                let stt::Models::Downloading { file: index, .. } = self.stt.models else { return };
+                if stt::MODELS.get(index).is_none_or(|m| m.gz != file) {
+                    return;
+                }
+                if ok {
+                    let dir = self.stt_dir();
+                    if let Some((next, have)) = stt::next_missing(&dir) {
+                        self.stt.models = stt::Models::Downloading { file: next, got: stt::bytes_before(next) + have };
+                        stt::fetch(cx, &dir.to_string_lossy(), self.stt.gen, next);
+                    } else {
+                        self.stt.models = stt::Models::Ready;
+                        self.stt_installed(cx);
+                    }
+                    cx.animate(120.0);
+                } else {
+                    // not the pinned pack: drop it so a retry starts it over instead of resuming bad bytes
+                    let dir = self.stt_dir();
+                    let _ = std::fs::remove_file(stt::part_path(&dir, &stt::MODELS[index]));
+                    self.stt.models = stt::Models::Failed { error: "The downloaded file didn't match. Tap Try again.".into() };
+                    cx.animate(120.0);
+                }
+            }
+            stt::Event::DownloadFailed { gen, error, .. } => {
+                if gen != self.stt.gen {
+                    return;
+                }
+                if !matches!(self.stt.models, stt::Models::Downloading { .. }) {
+                    return;
+                }
+                let reason = match error.trim().strip_prefix("HTTP ") {
+                    Some(code) => format!("The model server answered {code}. Try again later."),
+                    None => "Check your connection and try again.".into(),
+                };
+                self.stt.models = stt::Models::Failed { error: reason };
+                cx.animate(120.0);
             }
         }
     }
@@ -2334,17 +2591,29 @@ impl Phone {
         if let Some(c) = self.chats.get_mut(&key) {
             (c.stale, c.loading, c.error) = (false, false, None);
         }
-        // one chat on the stack: "next question" replaces it. Beside the list the window under it follows.
+        // one chat on the stack: "next question" replaces it, or goes back to a chat already under it.
         if self.columns() {
             self.tab = Tab::Masters;
             while self.nav.can_pop() {
                 self.nav.pop(cx);
             }
-            self.nav.push(Screen::Master(key.mac.clone(), key.master.clone()), cx);
-        } else if matches!(self.nav.top(), Screen::Chat(_)) {
-            self.nav.pop(cx);
+            self.nav.push(Screen::Chat(key.clone()), cx);
+        } else {
+            let same = Screen::Chat(key.clone());
+            if let Some(at) = self.nav.stack().iter().position(|s| *s == same) {
+                while self.nav.depth() > at + 1 {
+                    self.nav.pop(cx);
+                }
+                if self.nav.top() != &same {
+                    self.nav.push(same, cx);
+                }
+            } else {
+                if matches!(self.nav.top(), Screen::Chat(_)) {
+                    self.nav.pop(cx);
+                }
+                self.nav.push(Screen::Chat(key.clone()), cx);
+            }
         }
-        self.nav.push(Screen::Chat(key.clone()), cx);
         self.fetch_chat(key, cx);
     }
 

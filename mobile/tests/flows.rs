@@ -375,7 +375,7 @@ fn a_long_press_on_what_is_shown_selects_it_and_presses_nothing() {
     use rustcanvas::Phase;
     let mut app = sample("select-text");
     app.rt.set_native_text(true);
-    app.act(Action::OpenMaster("sample-mbp".into(), "shop".into()));
+    app.act(Action::Workers("sample-mbp".into(), "shop".into()));
     app.rt.scene();
     // a worker's card: a tap opens it, a long press selects its words
     let nodes = app.rt.frame().nodes;

@@ -36,11 +36,13 @@ fn an_open_chat_is_said_to_be_read_until_it_is_left() {
 }
 
 #[test]
-fn a_masters_screen_reads_its_question_and_not_its_chat() {
+fn a_masters_chat_reads_both_and_the_workers_screen_only_its_question() {
     let mut app = sample(start("front-master"));
     app.act(Action::OpenMaster("sample-mbp".into(), "shop".into()));
     let master = app.rt.app.composer_key().expect("the master's pane");
-    assert_eq!(front(&mut app), (id(&master), Value::Null));
+    assert_eq!(front(&mut app), (id(&master), id(&master)), "the master's chat is read, both as a question and a chat");
+    app.act(Action::Workers("sample-mbp".into(), "shop".into()));
+    assert_eq!(front(&mut app), (id(&master), Value::Null), "the Workers screen reads only which pane asks");
 }
 
 #[test]

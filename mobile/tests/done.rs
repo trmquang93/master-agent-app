@@ -35,8 +35,12 @@ fn open(app: &mut App) {
         app.tap("sidebar");
     }
     app.tap("master:sample-mbp/shop");
-    // the demo asks Face ID for the master's screen on a phone; the check passes by itself
+    // the demo asks Face ID for the master's chat on a phone; the check passes by itself
     app.settle();
+    // on a phone the Done lane is on the Workers screen under the chat's Workers strip; a tablet keeps it beside the chat
+    if !app.see().contains("done:sample-mbp/shop/icon-export") {
+        app.tap("workers:sample-mbp/shop");
+    }
     app.tap("done:sample-mbp/shop/icon-export");
 }
 

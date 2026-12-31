@@ -58,7 +58,7 @@ THE SOFTWARE.
 
 ---
 
-The phone app's dictation (mobile/) uses tinyasr, an on-device speech recognition library and its quantized INT4 models (https://github.com/dkaraush/tinyasr, https://huggingface.co/TelegramMessenger/TinyASR, Telegram Messenger; Dmitro Karaush). The library source (mobile/third_party/tinyasr), the model packs shipped with the app (vi.tzf.gz, en-es-it-pt.tzf.gz, tinylid.bin.gz) and the voice activity model (silero_vad.onnx.gz) are distributed under the Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0. The full license is in mobile/third_party/tinyasr/LICENSE.
+The phone app's dictation (mobile/) uses tinyasr, an on-device speech recognition library and its quantized INT4 models (https://github.com/dkaraush/tinyasr, https://huggingface.co/TelegramMessenger/TinyASR, Telegram Messenger; Dmitro Karaush). The library source (mobile/third_party/tinyasr), the model packs the app downloads (vi.tzf.gz, en-es-it-pt.tzf.gz, tinylid.bin.gz) and the voice activity model (silero_vad.onnx.gz) are distributed under the Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0. The full license is in mobile/third_party/tinyasr/LICENSE and in the app itself.
 
 The models were trained primarily on YODAS v3 (ESPnet, https://huggingface.co/datasets/espnet/yodas3), a corpus of Creative Commons-licensed YouTube audio, distributed under the Creative Commons Attribution 3.0 license, https://creativecommons.org/licenses/by/3.0/; see the dataset card for per-source attribution. The Uzbek model was trained in collaboration with kotib.ai, which contributed dataset collection and benchmarking.
 

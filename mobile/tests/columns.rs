@@ -51,6 +51,9 @@ fn texts(app: &mut App) -> Vec<(String, f32, f32)> {
     app.rt.frame().cmds.into_iter().filter_map(|c| match c { DrawCmd::Text { text, x, y, .. } => Some((text, x, y)), _ => None }).collect()
 }
 
+/// The workers sidebar: the worker rows it holds, right of the chat column.
+const SIDEBAR_W: f32 = 320.0;
+
 /// How many columns are on screen, by what only they have.
 fn columns(app: &mut App, w: f32) -> u8 {
     if !hits(app, "tab:items").is_empty() && !hits(app, "sidebar").is_empty() {
@@ -58,18 +61,22 @@ fn columns(app: &mut App, w: f32) -> u8 {
     }
     let masters = hits(app, "master:");
     let workers = hits(app, "chat:");
+    let right_side: Vec<_> = workers.iter().filter(|c| c[0] >= w - SIDEBAR_W - 0.5).copied().collect();
     // the chat column: its message box, or the lock that stands for it
     let composer = field(app).or_else(|| hits(app, "unlock:").first().map(|r| (String::new(), *r)));
     match (masters.first(), composer) {
-        // three: the masters, their workers, the chat
+        // three: the masters, the chat, the workers of its window on the right
         (Some(m), Some((_, f))) if hits(app, "sidebar").is_empty() => {
             assert!(m[0] < 300.0, "{w}: masters first, at {m:?}");
-            assert!(workers.iter().any(|c| c[0] >= m[0] + m[2] && c[0] < f[0]), "{w}: workers between, {workers:?} composer {f:?}");
+            assert!(f[0] < w - SIDEBAR_W, "{w}: the chat left of the workers: composer {f:?}");
+            assert!(right_side.iter().any(|c| c[0] + c[2] > w - SIDEBAR_W), "{w}: workers right of the chat, {workers:?}");
             3
         }
         (None, Some((_, f))) => {
             assert!(!hits(app, "sidebar").is_empty(), "{w}: no way to the masters");
-            assert!(workers.iter().all(|c| c[0] + c[2] <= f[0]), "{w}: workers left of the chat, {workers:?} composer {f:?}");
+            assert!(f[0] < w - SIDEBAR_W, "{w}: the chat left of the workers: composer {f:?}");
+            assert!(workers.iter().all(|c| c[0] < w - SIDEBAR_W || c[0] + c[2] <= w + 0.5), "{w}: {workers:?}");
+            assert!(right_side.iter().any(|c| c[0] + c[2] > w - SIDEBAR_W), "{w}: workers beside the chat, {workers:?}");
             2
         }
         (Some(_), None) => {
@@ -153,13 +160,13 @@ fn narrowing_keeps_the_column_used_last() {
     resize(&mut app, 500.0, 820.0);
     assert!(!hits(&mut app, "tab:items").is_empty(), "{}", app.see());
 
-    // a master tapped: its workers, and widening again shows its chat
+    // a master tapped: its chat, with the strip to the workers, and widening again shows its chat
     let mut app = sample("narrow-master", 1180.0, 820.0);
     app.tap("master:sample-mbp/shop");
     // from here a second question would not be answered
     app.cmd("plugin biometric set {\"fail\":\"cancelled\"}");
     resize(&mut app, 500.0, 820.0);
-    assert!(!hits(&mut app, "back").is_empty() && !hits(&mut app, "chat:sample-mbp/shop/4").is_empty(), "{}", app.see());
+    assert!(!hits(&mut app, "back").is_empty() && !hits(&mut app, "workers:sample-mbp/shop").is_empty(), "{}", app.see());
     resize(&mut app, 1180.0, 820.0);
     assert_eq!(app.rt.app.composer_key().map(|k| (k.mac, k.master)), Some(("sample-mbp".into(), "shop".into())));
 
@@ -294,7 +301,7 @@ fn a_done_worker_stands_in_the_chats_column_and_back_returns_to_it() {
     // the two lists stay; the summary is where the chat was
     assert!(hits(&mut app, "master:").iter().all(|r| r[0] < 300.0) && !hits(&mut app, "chat:").is_empty(), "{}", app.see());
     assert_eq!(field(&mut app), None);
-    assert!(texts(&mut app).iter().any(|t| t.0.starts_with("Stopped by") && t.1 > 620.0), "{:?}", texts(&mut app));
+    assert!(texts(&mut app).iter().any(|t| t.0.starts_with("Stopped by") && t.1 > 300.0), "{:?}", texts(&mut app));
     app.tap("back");
     assert_eq!(app.rt.app.composer_key(), Some(shop(4)));
     // by the row of the same pane too

@@ -11,7 +11,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.3.0"
-    CURRENT_PROJECT_VERSION: "22"
+    CURRENT_PROJECT_VERSION: "24"
 packages:
   RustCanvasPluginKit:
     path: ../vendor/rustcanvas/hosts/ios/RustCanvasPluginKit
@@ -49,10 +49,10 @@ targets:
       # the same font files Rust measures with (src/lib.rs `fonts`)
       - path: ../assets/fonts
         buildPhase: resources
-      # the dictation models (assets/stt, fetched by fetch-stt-models.sh; not in git)
+      # the dictation models are downloaded by the app (src/stt.rs); only their licence and notice ship in the bundle
       - path: ../assets/stt
         buildPhase: resources
-        excludes: ["README.md"]
+        excludes: ["README.md", "*.gz"]
     dependencies:
       - target: RustCore
       - target: NotificationService

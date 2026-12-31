@@ -11,6 +11,7 @@ final class SttPlugin: NSObject, RustCanvasPlugin {
     let ns = "stt"
     let api: UInt32 = 1
     private var ctx: RustCanvasContext?
+    private var download: SttDownload?
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var converter: AVAudioConverter?
@@ -27,7 +28,6 @@ final class SttPlugin: NSObject, RustCanvasPlugin {
 
     func start(_ ctx: RustCanvasContext) {
         self.ctx = ctx
-        ctx.emit("ready", ["resources": Bundle.main.resourceURL?.path ?? ""])
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let k = args.firstIndex(of: "-sttAudio"), k + 1 < args.count { debugFile = args[k + 1] }
@@ -35,7 +35,11 @@ final class SttPlugin: NSObject, RustCanvasPlugin {
     }
 
     /// The plugin's own stop (the runtime is going away): drop the recording, no event.
-    func stop() { cancel() }
+    func stop() {
+        cancel()
+        download?.cancel()
+        download = nil
+    }
 
     private func finishRecording() {
         wanted = false
@@ -66,6 +70,24 @@ final class SttPlugin: NSObject, RustCanvasPlugin {
         case "start": startRecording()
         case "stop": finishRecording()
         case "cancel": cancel()
+        case "download":
+            let args = call.args
+            let dir = args["dir"] as? String ?? ""
+            let name = args["name"] as? String ?? ""
+            let url = args["url"] as? String ?? ""
+            let bytes = (args["bytes"] as? NSNumber)?.int64Value ?? 0
+            let gen = (args["gen"] as? NSNumber)?.uint64Value ?? 0
+            download?.cancel()
+            guard !dir.isEmpty, !name.isEmpty, !name.contains("/"), bytes > 0,
+                  let task = SttDownload(dir: dir, name: name, url: url, bytes: bytes, gen: gen, emit: { [weak self] event, data in self?.ctx?.emit(event, data) }) else {
+                ctx?.emit("download-failed", ["gen": NSNumber(value: gen), "file": name, "error": "bad download request"])
+                return
+            }
+            download = task
+            task.start()
+        case "download-cancel":
+            download?.cancel()
+            download = nil
         default: ctx?.fail(call.token, "unknown op '\(call.op)'")
         }
     }

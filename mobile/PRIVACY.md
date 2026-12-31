@@ -11,7 +11,7 @@ Master Agent Remote, the phone app for [master-agent](../README.md), on iPhone, 
 | Each Mac's name and addresses, and what it last said (masters, workers, their status, questions and open items) | the app's storage | the app's storage |
 | For the Home Screen widget: each Mac's name, addresses and relay pass, and whether its screen was last locked | Keychain, this device only | encrypted with a key in the Android Keystore |
 | Settings | the app's storage | the app's storage |
-| The dictation models, unpacked on the first dictation | the app's storage (their download in the app) | not shipped |
+| The dictation models, when you download them (Settings > Dictation, or the first dictation), and their unpacked copies | the app's storage, left out of backups | the app's storage, left out of backups |
 
 Remove the password on that Mac's screen. Removing a Mac in the app removes what was kept for it. Deleting the app removes the app's storage, which is left out of cloud and computer backups. On Android this removes everything. iOS keeps Keychain items of a deleted app: the next install of this app removes them at its first start.
 
@@ -24,6 +24,7 @@ Remove the password on that Mac's screen. Removing a Mac in the app removes what
 | The relay, when the phone reaches your Mac through it (iPhone and iPad with the Remote Access subscription, or, in an app you built with its address, a relay of your own) | it passes the encrypted messages on and cannot read them. It sees the IP addresses of the phone and the Mac, a random-looking id of the Mac, and the time and size of messages; none of it is stored or logged |
 | The relay, if you subscribe to remote access (iPhone and iPad only) | the App Store's signed record of the subscription, to check it. It is not stored |
 | The notification relay, only if you turn notifications on | the device token Apple or Google gives the app, and the phone's IP address when it registers (held in memory to limit abuse). For each notification, and each silent message that removes one that is over: a note only your phone can open (when a master finishes, it holds the first lines of its reply and what it needs from you, with secrets redacted; your lock screen shows them as your notification settings allow), and the Mac's IP address (held in memory to limit abuse). The relay stores and logs nothing; see [relay](../relay/README.md) |
+| Hugging Face, only when you download the dictation models | an ordinary file download from the public repository of the model (tinyasr); the recording stays on the phone and is never sent |
 | Apple (iPhone, iPad) | the device token, the time and length of a notification and of the silent message that removes one, and the words "A master needs you" |
 | Google (Android), only if you turn notifications on | Firebase Cloud Messaging makes an installation id and a registration token for this install, and carries the sealed notes: Google sees the id, the token, the time and length of each note, and no words. See [Firebase privacy](https://firebase.google.com/support/privacy) |
 
@@ -36,7 +37,7 @@ Nothing is sold, and nothing is used for advertising or tracking. Everything sen
 | Camera | to scan the pairing code |
 | Face ID, or the Android screen lock and biometrics | to confirm it is you before a session is shown, once you have done nothing in the app for 5 minutes (10 or 15 if you choose in Settings); time away from the app counts, and a new pairing or a changed clock asks again. Within that time, sessions open and answers and messages are sent without asking again. Unlocking a Mac asks every time. The titles of waiting questions and open items show on the lists without it |
 | Local network | to reach your Mac |
-| Microphone (iPhone, iPad) | to dictate a message. The recording is turned into text on the phone; it is not kept and is never sent anywhere |
+| Microphone (iPhone, iPad, Android) | to dictate a message. The recording is turned into text on the phone; it is not kept and is never sent anywhere |
 | Notifications | to tell you a question is waiting, or a master has finished |
 
 The Home Screen widget, if you add it, shows a Mac's name and whether it is locked to anyone who can see your Home Screen.

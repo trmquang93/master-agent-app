@@ -362,6 +362,11 @@ pub fn settings(app: &Phone, p: &mut P, r: Rect, bottom: f32, head: Head, select
         }
         y += 18.0;
 
+        p.lane("Dictation", "", x, y, w, false);
+        y += 23.0;
+        y += super::dictation::settings(app, p, x, y, w);
+        y += 18.0;
+
         p.lane("App", "", x, y, w, false);
         y += 23.0;
         let look = match s.look {
