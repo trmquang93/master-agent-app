@@ -13,7 +13,7 @@ expression: snap(&o)
                                                        │
       ╭─ restart? ──────────────────────────────────────────────────────────────────────────╮
       │ The new binary runs here; the panes go on in a daemon: turns, text, tool processes. │
-      │ Closing this terminal then leaves them running (master-agent attach).               │
+      │ Closing this terminal then leaves them running (how to attach: said after).         │
       │ If they cannot be handed over: as with e, and you are told why.                     │
       │                                                                                     │
       │ e  restart everything: ends every pane; the master + 1 worker(s) resume.            │

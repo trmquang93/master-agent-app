@@ -7563,6 +7563,82 @@ fn standalone_r_y_hands_the_panes_to_a_daemon_and_they_keep_running() {
     assert!(sleeper.iter().all(|p| pid_alive(*p)));
 }
 
+/// Ends what the test below started beside the window: the daemon in the slot, and the stand-in's daemon.json (its pid is not a process).
+struct Slot(PathBuf, u32);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("daemon.json"));
+        let f = self.0.join(format!("daemon-{}.json", self.1));
+        if let Some(pid) = std::fs::read_to_string(f).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["pid"].as_i64()) {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Pass: with another window's daemon on daemon.json, R then y still keeps every pane (their daemon takes files of its own), the other
+/// daemon.json is not touched, and a window restart, a restart of everything and a detach stay with their own daemon.
+#[test]
+fn a_handoff_beside_another_daemon_keeps_the_panes() {
+    use std::io::{BufRead, BufReader};
+    let d = format!("/tmp/ma-ui-{}-handtwo", std::process::id());
+    let bridge = format!("{d}/claude");
+    let mut o = restartable("handtwo", 160, 40, &[("BRIDGE_CLAUDE", &bridge)]);
+    o.wait_for("○ master");
+    assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).arg(&o.dir).status().unwrap().success());
+    let mut c = o.ctl();
+    wait_master_sid(&mut c);
+    tool_call(&mut c, "master_start", json!({"title": "two daemons"}));
+    tool_call(&mut c, "worker_start", json!({"name": "ana", "cwd": o.dir, "brief": "hello ana"}));
+    o.wait("ana idle", |t| t.contains("○ ana"));
+
+    // the other window's daemon: all the handoff asks of it is an answer to hello
+    let ma = o.dir.join("ma");
+    let other = std::os::unix::net::UnixListener::bind(ma.join("other.sock")).unwrap();
+    std::thread::spawn(move || {
+        for s in other.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&s).read_line(&mut line);
+            let _ = writeln!(&s, "{}", json!({"id": 0, "ok": true}));
+        }
+    });
+    let theirs = json!({"sock": ma.join("other.sock"), "token": "t", "pid": 999_999}).to_string();
+    std::fs::write(ma.join("daemon.json"), &theirs).unwrap();
+    let win = o.child.process_id().unwrap();
+    let _slot = Slot(ma.clone(), win);
+    let mine = ma.join(format!("daemon-{win}.json"));
+    let daemon = || std::fs::read_to_string(&mine).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["pid"].as_i64());
+
+    let before = pane_pids(&mut c);
+    o.send(PREFIX);
+    o.send(b"R");
+    o.wait_for("restart?");
+    o.send(b"y");
+    o.wait_for("reattach: MASTER_AGENT_DAEMON_SLOT=");
+    let pid = daemon().expect("the daemon wrote its own state file");
+    let mut c2 = o.ctl();
+    assert_eq!(pane_pids(&mut c2), before, "every pane keeps its process");
+    assert_eq!(std::fs::read_to_string(ma.join("daemon.json")).unwrap(), theirs, "the other daemon's file is not touched");
+
+    o.send(PREFIX);
+    o.send(b"R");
+    o.wait_for("restart?");
+    o.send(b"y");
+    o.wait_for("window restarted");
+    assert_eq!(daemon(), Some(pid), "the window came back to its own daemon");
+
+    o.send(PREFIX);
+    o.send(b"R");
+    o.wait_for("restart?");
+    o.send(b"e");
+    o.wait_for("restored 2/2");
+    assert!(daemon().is_some_and(|p| p != pid), "a new daemon, in the same slot");
+    assert_eq!(std::fs::read_to_string(ma.join("daemon.json")).unwrap(), theirs);
+
+    o.send(PREFIX);
+    o.send(b"d");
+    o.wait_for(&format!("MASTER_AGENT_DAEMON_SLOT={win} master-agent attach"));
+}
+
 fn pane_id_of(c: &mut Ctl, name: &str) -> u64 {
     pane_state(c, name)["pane"].as_u64().unwrap()
 }

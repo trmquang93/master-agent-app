@@ -454,6 +454,7 @@ fn main() -> Result<()> {
     if cli.remote_web.is_some() {
         eprintln!("{REMOTE_WEB_GONE}");
     }
+    take_daemon_slot(); // before anything that asks a daemon
     reap::start_from_env();
     if cli.guard_master {
         // the shim and spawn_master read the variable, and the daemon and the master pane inherit it
@@ -766,7 +767,7 @@ fn ui(cli: Cli) -> Result<()> {
                 }
                 continue;
             }
-            Ok((daemon_pid, children)) => {
+            Ok((daemon_pid, children, slot)) => {
                 let mut args: Vec<std::ffi::OsString> = vec!["attach".into(), "--prefix".into(), cli.prefix.clone().into(), "--master-pct".into(), cli.master_pct.to_string().into()];
                 if cli.no_auto_update {
                     args.push("--no-auto-update".into());
@@ -779,8 +780,10 @@ fn ui(cli: Cli) -> Result<()> {
                     return Ok(()); // the daemon has the panes; there is no terminal left to start its window in
                 }
                 let note = format!("restarted: panes handed to a daemon (pid {daemon_pid}), still running; closing this terminal keeps them");
+                // another daemon holds daemon.json: say how these panes are reached again
+                let note = slot.as_ref().map_or(note, |s| format!("restarted: panes keep running (daemon pid {daemon_pid}); reattach: {ENV_DAEMON_SLOT}={s} master-agent attach"));
                 let reap = children.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
-                return Err(restart::exec_attach(ui_file.as_deref(), args, &note, &reap));
+                return Err(restart::exec_attach(ui_file.as_deref(), args, &note, &reap, slot.as_deref()));
             }
             Err(why) => {
                 eprintln!("handoff: {why}");
@@ -845,9 +848,32 @@ fn wind_down(m: &std::sync::Arc<Manager>, restart: bool, shim: Option<&std::path
 
 // ---- the daemon: panes live here, the window is a client ---------------------------------------------------------
 
-pub(crate) fn daemon_files() -> (PathBuf, PathBuf) {
+/// Which daemon this process belongs to: unset for the first one of this user. A window that hands its panes over while that one runs gives
+/// its daemon files of its own (daemon-<slot>.json and .sock), and everything started for those panes is told the slot.
+pub(crate) const ENV_DAEMON_SLOT: &str = "MASTER_AGENT_DAEMON_SLOT";
+static DAEMON_SLOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Read once and removed: a pane must not inherit it.
+fn take_daemon_slot() {
+    if let Some(s) = std::env::var(ENV_DAEMON_SLOT).ok().filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+        let _ = DAEMON_SLOT.set(s);
+    }
+    std::env::remove_var(ENV_DAEMON_SLOT);
+}
+
+pub(crate) fn daemon_slot() -> Option<&'static str> {
+    DAEMON_SLOT.get().map(String::as_str)
+}
+
+/// (socket, state file) of a daemon slot.
+pub(crate) fn slot_files(slot: Option<&str>) -> (PathBuf, PathBuf) {
     let d = server::socket_dir();
-    (d.join("daemon.sock"), d.join("daemon.json"))
+    let name = slot.map_or_else(|| "daemon".to_string(), |s| format!("daemon-{s}"));
+    (d.join(format!("{name}.sock")), d.join(format!("{name}.json")))
+}
+
+pub(crate) fn daemon_files() -> (PathBuf, PathBuf) {
+    slot_files(daemon_slot())
 }
 
 fn daemon(claude: Vec<String>, no_update: bool) -> Result<()> {
@@ -947,6 +973,9 @@ fn ensure_daemon(claude: &[String], truecolor: bool, colors: &ma_core::palette::
     let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("daemon.log"))?;
     let mut c = std::process::Command::new(std::env::current_exe()?);
     c.arg("serve");
+    if let Some(s) = daemon_slot() {
+        c.env(ENV_DAEMON_SLOT, s);
+    }
     if !claude.is_empty() {
         c.arg("--").args(claude);
     }
@@ -1002,6 +1031,9 @@ fn attach_cmd(prefix: String, master_pct: u16, claude: Vec<String>, no_update: b
     let exit = ma_ui::run(a.manager, opts)?;
     if ma_ui::outertty::gone() {
         return Ok(()); // the window only detaches: the daemon and its panes run on
+    }
+    if let (Some(s), ma_ui::Exit::Detach) = (daemon_slot(), exit) {
+        println!("the panes keep running: {ENV_DAEMON_SLOT}={s} master-agent attach");
     }
     if exit == ma_ui::Exit::RestartWindow {
         // prefix R: the daemon keeps every pane; this process becomes the new binary (same pid, same terminal) and attaches to it again

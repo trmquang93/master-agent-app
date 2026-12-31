@@ -243,13 +243,29 @@ pub fn user_text(r: &Value) -> Option<String> {
     Some(py_strip(&text).to_string()).filter(|t| !t.is_empty())
 }
 
+/// claude's own record that a background command ended.
+fn task_notification(r: &Value) -> bool {
+    r["origin"]["kind"] == "task-notification"
+}
+
 /// The turn the transcript stops in the middle of: a key for its prompt (the record's uuid, else its line number). None: the last turn
 /// ended (end_turn, or Esc) or nothing was asked yet. A restart that cuts a turn leaves exactly this behind.
 pub fn cut_turn(path: Option<&Path>) -> Option<String> {
     let (records, _) = new_records(path, 0);
-    let i = records.iter().rposition(|(_, r)| starts_turn(r))?;
-    if scan_turn(records[i..].iter().map(|(_, r)| r), 0).is_some() {
+    let ended = |from: usize, to: usize| scan_turn(records[from..to].iter().map(|(_, r)| r), 0).is_some();
+    let mut i = records.iter().rposition(|(_, r)| starts_turn(r))?;
+    if ended(i, records.len()) {
         return None;
+    }
+    // A resumed claude notes the background commands the restart ended: a task notification nothing answers. It is not a new turn: the
+    // one it follows, if that never ended, is still the cut one (and has the key the snapshot took).
+    let mut end = records.len();
+    while task_notification(&records[i].1) && !records[i + 1..end].iter().any(|(_, r)| r["type"] == "assistant") {
+        let Some(before) = records[..i].iter().rposition(|(_, r)| starts_turn(r)) else { break };
+        if ended(before, i) {
+            break;
+        }
+        (i, end) = (before, i);
     }
     Some(records[i].1["uuid"].as_str().map(String::from).unwrap_or_else(|| format!("line{i}")))
 }
@@ -349,6 +365,20 @@ mod tests {
 
     fn say(text: &str, stop: &str) -> Value {
         json!({"type": "assistant", "message": {"role": "assistant", "stop_reason": stop, "content": [{"type": "text", "text": text}]}})
+    }
+
+    /// Pass: the notification a resume appends for a killed background command does not hide the cut turn.
+    #[test]
+    fn an_unanswered_task_notification_leaves_the_cut_turn_cut() {
+        let ask = |uuid: &str| json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": "do it"}});
+        let note = json!({"type": "user", "uuid": "n", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": "<task-notification>stopped</task-notification>"}});
+        let none = say("No response requested.", "stop_sequence");
+        let cut = |records: &[Value]| cut_turn(Some(&file(records).1));
+        assert_eq!(cut(&[ask("a"), say("working", "tool_use"), none.clone(), note.clone()]).as_deref(), Some("a"));
+        // after a finished turn the notification is a turn of its own, and an answered one that was cut is too
+        assert_eq!(cut(&[ask("a"), say("done", "end_turn"), note.clone()]).as_deref(), Some("n"));
+        assert_eq!(cut(&[ask("a"), say("working", "tool_use"), note.clone(), say("on it", "tool_use")]).as_deref(), Some("n"));
+        assert_eq!(cut(&[ask("a"), say("working", "tool_use"), note, say("done", "end_turn")]), None);
     }
 
     fn file(records: &[Value]) -> (tempfile::TempDir, std::path::PathBuf) {
