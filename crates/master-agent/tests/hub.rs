@@ -1581,7 +1581,8 @@ if "currentTab" in code:
     print(json.dumps({{"url": p["url"], "out": ""}}))
     sys.exit(0)
 if "__smcpRoles" in code:
-    print(json.dumps({{"url": p["url"], "out": "0"}}))
+    # as Safari's doJavaScript returns them: a number from SHOW_FRAMES_JS (count removed), a boolean from HIDE_FRAMES_JS
+    print(json.dumps({{"url": p["url"], "out": 1 if "removeAttribute" in code else True}}))
     sys.exit(0)
 if "iframes:" in code:
     print(json.dumps({{"url": p["url"], "out": json.dumps({{"href": p.get("frame_href", p["url"]), "iframes": p.get("iframes", 1)}})}}))
@@ -1610,7 +1611,10 @@ print(json.dumps({{"url": url or p["url"], "out": json.dumps(out)}}))
 import json, os, sys
 d = "{dir}"
 open(d + "/ax.args", "a").write(" ".join(sys.argv[1:]) + "\n")
-print(json.dumps({{"ok": True, "elements": json.load(open(d + "/ax.rows.json"))}}), flush=True)
+n = int(open(d + "/ax.count").read()) + 1 if os.path.exists(d + "/ax.count") else 1
+open(d + "/ax.count", "w").write(str(n))
+rows = d + "/ax.after.json" if n > 1 and os.path.exists(d + "/ax.after.json") else d + "/ax.rows.json"
+print(json.dumps({{"ok": True, "elements": json.load(open(rows))}}), flush=True)
 for line in sys.stdin:
     open(d + "/ax.in", "a").write(line)
     if os.path.exists(d + "/ax.error"):
@@ -1922,6 +1926,43 @@ fn split_code_boxes_get_one_character_each_and_press_the_button() {
     assert_eq!(r["ok"], false);
     assert!(r["error"].as_str().unwrap().contains("does not have 6 characters"), "{r}");
     assert_eq!(w.log("ax.in").len(), before, "nothing was typed");
+}
+
+/// Pass: a frame WebKit hides behind a role (the shape of account.apple.com's sign-in widget) is waited for after the role is
+/// taken off: the first accessibility read still reports its boxes as an unknown document, a later one names the frame and fills.
+#[test]
+fn a_role_hidden_frame_is_filled_once_webkit_rebuilds_its_tree() {
+    let w = World::new("secrole");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    let top = "https://appstore.example/login";
+    let frame = "https://idmsa.apple.example/appleauth/auth/signin";
+    frame_page(&w, top, top, 1);
+    let boxes = |f: &str| -> Value {
+        Value::Array((0..6).map(|i| frame_of("AXTextField", "", &format!("Digit {}", i + 1), &[top, f], i)).collect())
+    };
+    // WebKit left the frame's web area out of the tree: its boxes hang under the page as an unknown document
+    frame_rows(&w, boxes(""));
+    std::fs::write(w.dir.join("ax.after.json"), boxes(frame).to_string()).unwrap();
+    let mut phone = pair(&w.pairing_url("control"));
+    let target = json!({"type": "page", "window": 7, "tab": 1, "frame": "idmsa.apple.example", "boxes": 6});
+    let asker = Asker::ask_kind(&w, "otp", target, 30);
+    let asked = phone.event("secret");
+    assert_eq!(asked["title"], "Type a one-time code to fill in on idmsa.apple.example", "{asked}");
+    assert_eq!(asked["rows"][1], json!(["Frame", "https://idmsa.apple.example"]), "{asked}");
+    until("the dialog", || (!w.log("dialog.pid").is_empty()).then_some(()));
+    assert_eq!(phone.type_secret(&asked, "123456")["ok"], true);
+    assert_eq!(phone.event("secret_done")["status"], "done");
+    let said = asker.answer();
+    assert_eq!(said, json!({"t": "secret", "ok": true, "status": "done", "host": "idmsa.apple.example", "page": "appstore.example", "filled": true}));
+    let stdin = w.log("ax.in");
+    let lines: Vec<Value> = stdin.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let fills: Vec<&Value> = lines.iter().filter(|v| v["op"] == "fill").collect();
+    assert_eq!(fills.len(), 6, "{stdin}");
+    for (i, f) in fills.iter().enumerate() {
+        assert_eq!(f["value"], (i + 1).to_string(), "{stdin}");
+    }
+    assert!(w.log("ax.args").lines().count() >= 2, "the role-hidden tree was looked at again: {}", w.log("ax.args"));
 }
 
 /// Pass: what cannot be verified is refused before anyone is asked; a frame that changes while the user types gets nothing.
