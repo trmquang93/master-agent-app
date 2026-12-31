@@ -72,7 +72,7 @@ window (owns the PTY master fds)                    daemon: master-agent adopt -
 ```
 
 Nothing is closed until step 6: the window's fds close only by the exec, after the daemon says it serves. Any failure before (a timeout, a refusal, the adopt process dying, a live
-`daemon.json` already answering in this `MASTER_AGENT_DIR`) sends `abort`, kills and waits for the adopt process, thaws the window and **falls back to `e`**: SIGTERM, manifest, `--resume`.
+error) sends `abort`, kills and waits for the adopt process, thaws the window and **falls back to `e`**: SIGTERM, manifest, `--resume`.
 The banner says why: `panes not kept: <reason>` (then the usual `restored N/N` report). Nothing is lost silently. If the window dies before `go`, the daemon notices (EOF) and carries on with the panes.
 
 What stays the same (the daemon takes them over): pane ids and names, the control socket path and token (`<window pid>.sock`; panes' `MASTER_AGENT_SOCK` and hook commands keep working), the shim dir, worker
@@ -103,7 +103,7 @@ Tests: `::standalone_r_y_...` (exit 0 and exit 3 after the handoff), `::a_kill_9
 Honest limits: bytes a child writes while its reader is parked wait in the kernel's pty buffer (a child that fills it blocks for the ~90 ms: not lost); a half-written escape sequence is carried in the
 snapshot (`partial`); terminal queries a claude sends in the gap (cursor position, colours) go unanswered, so claude may wait for its own timeout; the **busy flag and held text** travel in the snapshot, but a `Stop` hook
 that fires between freeze and `go` is served late; the in-memory state of the tool layer does not travel: the events already told to the master (`told`), the pending SESSION ask and the **user-quote ledger** (a
-`worker_start` that quotes an earlier user prompt may be refused until the user types again). One handed-over daemon per `MASTER_AGENT_DIR`. Tool calls still running through the whole patience (about 40 s) make the restart refused (the window goes on).
+`worker_start` that quotes an earlier user prompt may be refused until the user types again). A handoff while another daemon answers on `daemon.json` takes its own `daemon-<slot>.json` / `.sock` (the slot is the window's pid); `MASTER_AGENT_DAEMON_SLOT=<slot> master-agent attach` reaches it. Tool calls still running through the whole patience (about 40 s) make the restart refused (the window goes on).
 Not verified: real claude (fake claude only), Linux.
 
 Code: `ma-core/src/handoff.rs` (snapshot types, SCM_RIGHTS), `pty.rs` (`adopt`, `Gate`, `proc_state`), `pane.rs` (`freeze`, `snapshot`, `Pane::adopt`), `manager.rs` (`handoff_freeze`, `adopt`, `try_enter`),

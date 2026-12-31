@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Prefix `R` then `y` in a plain window now keeps the panes running when another window of this Mac already has a daemon (it said "panes not kept: another daemon already runs here" and restarted everything). The second daemon keeps its own `daemon-<n>.json` and socket; the window says how to reattach (`MASTER_AGENT_DAEMON_SLOT=<n> master-agent attach`). Needs a window restart.
+- After a restart, a cut turn of a worker that had background commands running is continued again: the "background command stopped" note claude adds on resume was taken for a new turn, so nothing was typed and nothing was reported. Needs a window restart.
+
 ## [0.19.0] - 2026-12-31
 
 ### Fixed

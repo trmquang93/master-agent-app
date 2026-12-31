@@ -14,7 +14,7 @@
 //!   any failure, or no word in time: "abort", SIGKILL adopt, thaw the manager; the caller restarts everything as before (and says why)
 //! ```
 //! `abort` (or a window that is gone before "go") never ends a pane: the adopt process holds copies of the fds only, and exits.
-use crate::{daemon_files, shared_colors, tool_layer};
+use crate::{daemon_files, daemon_slot, shared_colors, slot_files, tool_layer, ENV_DAEMON_SLOT};
 use anyhow::{bail, Context, Result};
 use ma_core::handoff::{recv_fds, send_fds, ManagerSnap};
 use ma_core::{server, Config, Manager};
@@ -75,9 +75,9 @@ pub struct Window {
     pub no_update: bool,
 }
 
-/// A daemon that answers on daemon.json: (pid). A handoff does not take its place.
+/// A daemon that answers on daemon.json: (pid). A handoff does not take its place: it takes a slot of its own.
 fn live_daemon() -> Option<u32> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(daemon_files().1).ok()?).ok()?;
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(slot_files(None).1).ok()?).ok()?;
     let mut s = UnixStream::connect(v["sock"].as_str()?).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
     writeln!(s, "{}", json!({"id": 0, "op": "hello", "proto": ma_proto::PROTO, "token": v["token"]})).ok()?;
@@ -88,11 +88,10 @@ fn live_daemon() -> Option<u32> {
 
 /// Hand the panes of `m` to a new daemon. Ok: the daemon runs, owns the panes and answers on the same control socket (and daemon.json); the
 /// caller must not touch the panes any more and runs the window again. Err: nothing was handed over, everything runs as before (the manager is thawed).
-/// Returns the daemon's pid and the pids of the children the window stays the parent of.
-pub fn hand_over(m: &Arc<Manager>, w: &Window) -> Result<(u32, Vec<u32>), Refused> {
-    if let Some(pid) = live_daemon() {
-        return Err(Refused::Failed(format!("another daemon already runs here (pid {pid}, daemon.json)")));
-    }
+/// Returns the daemon's pid, the pids of the children the window stays the parent of, and the slot the daemon took (another one runs).
+pub fn hand_over(m: &Arc<Manager>, w: &Window) -> Result<(u32, Vec<u32>, Option<String>), Refused> {
+    // the window's pid names the slot: no other window can pick it
+    let slot = live_daemon().map(|_| std::process::id().to_string()).or_else(|| daemon_slot().map(String::from));
     let listener = m.listener_fd.load(std::sync::atomic::Ordering::SeqCst);
     if listener < 0 {
         return Err(Refused::Failed("the control socket is not served from this process".into()));
@@ -117,6 +116,9 @@ pub fn hand_over(m: &Arc<Manager>, w: &Window) -> Result<(u32, Vec<u32>), Refuse
         let mut c = std::process::Command::new(exe);
         let their_fd = theirs.as_raw_fd();
         c.arg("adopt").arg("--fd").arg(their_fd.to_string());
+        if let Some(s) = &slot {
+            c.env(ENV_DAEMON_SLOT, s);
+        }
         c.stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         unsafe {
             // its own session (a closed terminal must not end it), and the one descriptor it is given stays open across the exec
@@ -143,7 +145,7 @@ pub fn hand_over(m: &Arc<Manager>, w: &Window) -> Result<(u32, Vec<u32>), Refuse
         Ok(pid) => {
             // the gap in which nothing on the control socket was answered (connections wait in its queue): hooks retry for 1.2 s, tools for 3
             eprintln!("handoff: froze in {} ms, daemon pid {pid} serving after {} ms in all ({} panes)", t_frozen.as_millis(), t0.elapsed().as_millis(), pids.len());
-            Ok((pid, pids))
+            Ok((pid, pids, slot))
         }
         Err(e) => {
             m.handoff_thaw(frozen);

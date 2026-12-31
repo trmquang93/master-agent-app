@@ -282,13 +282,16 @@ pub fn exec_window(ui: Option<&Path>) -> anyhow::Error {
 
 /// Standalone, prefix R, y: the panes live in a daemon now; this process becomes its window (`attach`, same pid and terminal). `note` is the
 /// banner, `reap` the pids of the children it keeps waiting for.
-pub fn exec_attach(ui: Option<&Path>, args: Vec<std::ffi::OsString>, note: &str, reap: &str) -> anyhow::Error {
+pub fn exec_attach(ui: Option<&Path>, args: Vec<std::ffi::OsString>, note: &str, reap: &str, slot: Option<&str>) -> anyhow::Error {
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => return anyhow::anyhow!("the panes are in a daemon now, but this window cannot start again: cannot find the executable: {e}"),
     };
     let mut c = std::process::Command::new(&exe);
     c.args(args).env(ENV_NOTE, note).env(ENV_REAP, reap);
+    if let Some(s) = slot {
+        c.env(crate::ENV_DAEMON_SLOT, s);
+    }
     if let Some(u) = ui {
         c.env(ENV_UI, u);
     }
@@ -315,6 +318,9 @@ fn exec_with(manifest: Option<&Path>, ui: Option<&Path>, window: bool) -> anyhow
     };
     let mut c = std::process::Command::new(&exe);
     c.args(std::env::args_os().skip(1));
+    if let Some(s) = crate::daemon_slot() {
+        c.env(crate::ENV_DAEMON_SLOT, s);
+    }
     if let Some(m) = manifest {
         c.env(ENV_MANIFEST, m);
     }

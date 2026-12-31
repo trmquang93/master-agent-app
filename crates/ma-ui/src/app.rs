@@ -58,6 +58,8 @@ pub struct UiOpts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     Quit,
+    /// attach mode: the window leaves, the daemon and its panes run on
+    Detach,
     Restart,
     /// attach mode, prefix R then y: only the window is run again (the daemon, its panes and what runs in them are not touched); the caller
     /// saves the layout and execs itself, then attaches to the same daemon
@@ -1649,7 +1651,7 @@ impl App {
                 let n = self.workers().len();
                 let mut l = vec![
                     "The new binary runs here; the panes go on in a daemon: turns, text, tool processes.".to_string(),
-                    "Closing this terminal then leaves them running (master-agent attach).".to_string(),
+                    "Closing this terminal then leaves them running (how to attach: said after).".to_string(),
                     "If they cannot be handed over: as with e, and you are told why.".to_string(),
                     String::new(),
                     format!("e  restart everything: ends every pane; the master + {n} worker(s) resume."),
@@ -3783,7 +3785,7 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
         return match (app.lost.take(), failed) {
             (Some(why), _) => Err(anyhow::anyhow!("{why}")),
             (None, Some(e)) if !outertty::gone() => Err(e.into()),
-            _ => Ok(Exit::Quit),
+            _ => Ok(if app.quit_all { Exit::Quit } else { Exit::Detach }),
         };
     }
     // quit: no pane-ended events for what we end now; every pane gets SIGTERM at once (claude exits cleanly), then the process ends
