@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>frame fixture</title>
+<h1>Outer page</h1>
+<div id="slot"></div>
+<script>
+  var f = document.createElement('iframe');
+  f.id = 'login';
+  f.style.cssText = 'width:640px;height:460px';
+  f.src = 'http://127.0.0.1:' + location.port + '/signin.html';
+  f.setAttribute('role', 'none');
+  f.title = 'Sign In to your account';
+  document.getElementById('slot').appendChild(f);
+  addEventListener('message', function (e) { window.__frame = e.data; });
+</script>

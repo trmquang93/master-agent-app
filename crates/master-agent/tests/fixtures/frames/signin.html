@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>two-factor</title>
+<p>Enter the code</p>
+<div id="boxes">
+  <input class="box" maxlength="1" size="1" inputmode="numeric" aria-label="Digit 1">
+  <input class="box" maxlength="1" size="1" inputmode="numeric" aria-label="Digit 2">
+  <input class="box" maxlength="1" size="1" inputmode="numeric" aria-label="Digit 3">
+  <input class="box" maxlength="1" size="1" inputmode="numeric" aria-label="Digit 4">
+  <input class="box" maxlength="1" size="1" inputmode="numeric" aria-label="Digit 5">
+  <input class="box" maxlength="1" size="1" inputmode="numeric" aria-label="Digit 6">
+</div>
+<button type="button" id="verify">Verify</button>
+<script>
+  function hash(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }
+  function tell() {
+    var c = [].map.call(document.querySelectorAll('.box'), function (b) { return b.value; }).join('');
+    parent.postMessage({ len: c.length, hash: hash(c) }, '*');
+  }
+  document.getElementById('boxes').addEventListener('input', tell);
+  tell();
+</script>

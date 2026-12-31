@@ -15,8 +15,10 @@ use zeroize::Zeroizing;
 /// WebKit leaves the web area of an <iframe role=…> (role=none on account.apple.com) out of the accessibility tree, so the frame's
 /// address cannot be read. These take the role off the page's own frames (open shadow roots included) while the tree is read and used,
 /// and put it back. A hidden frame further down, inside another origin, stays out of reach: its fields come with UNKNOWN_DOCUMENT.
-const SHOW_FRAMES_JS: &str = "var l=window.__smcpRoles=window.__smcpRoles||[],n=0;(function walk(root){[].forEach.call(root.querySelectorAll('*'),function(e){if(e.shadowRoot)walk(e.shadowRoot);if(/^I?FRAME$/.test(e.tagName)&&e.hasAttribute('role')){l.push([e,e.getAttribute('role')]);e.removeAttribute('role');n++}})})(document);return n";
-const HIDE_FRAMES_JS: &str = "(window.__smcpRoles||[]).forEach(function(p){p[0].setAttribute('role',p[1])});delete window.__smcpRoles;return true";
+/// Each is one expression: Safari's doJavaScript ignores a top-level `return` (it returns null without running anything), so the
+/// script runs as a function body like the other scripts in secret.rs and returns its value.
+const SHOW_FRAMES_JS: &str = "(function(){var l=window.__smcpRoles=window.__smcpRoles||[],n=0;(function walk(root){[].forEach.call(root.querySelectorAll('*'),function(e){if(e.shadowRoot)walk(e.shadowRoot);if(/^I?FRAME$/.test(e.tagName)&&e.hasAttribute('role')){l.push([e,e.getAttribute('role')]);e.removeAttribute('role');n++}})})(document);return n})()";
+const HIDE_FRAMES_JS: &str = "(function(){(window.__smcpRoles||[]).forEach(function(p){p[0].setAttribute('role',p[1])});delete window.__smcpRoles;return true})()";
 /// The last of a row's frames when the document that holds the element cannot be established (axfill.m): never filled.
 const UNKNOWN_DOCUMENT: &str = "";
 const AX_SOURCE: &str = include_str!("axfill.m");
@@ -612,6 +614,14 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_scripts_are_one_expression_safari_runs_to_the_end() {
+        // Safari's doJavaScript returns null and runs nothing for a top-level return
+        for s in [SHOW_FRAMES_JS, HIDE_FRAMES_JS] {
+            assert!(s.starts_with("(function(){") && s.ends_with("})()"), "{s}");
+        }
+    }
+
+    #[test]
     fn a_frame_must_be_https_and_its_origin_is_part_of_the_decision() {
         // shadow root: one document, the page itself
         let d = frame_decision(&["https://example.com/login".into()], "any").unwrap();
@@ -688,6 +698,32 @@ mod tests {
         ];
         let p = pick_boxes_in(&exact, "any", None, 2).unwrap();
         assert_eq!((p.rows.len(), p.d.host.as_str()), (2, "login.other.test"));
+    }
+
+    /// A real Safari check against the local cross-origin fixture in tests/fixtures/frames (top.html on localhost frames
+    /// signin.html on 127.0.0.1; serve the folder on both loopback addresses, e.g. `python3 -m http.server 18765 --bind ::
+    /// --directory crates/master-agent/tests/fixtures/frames`, and open http://localhost:18765/top.html in Safari):
+    /// MASTER_AGENT_SECRET_LOCAL=1 MA_FRAME_FIXTURE_WINDOW=<window id> MA_FRAME_FIXTURE_TAB=<1-based tab>
+    /// [MA_FRAME_FIXTURE_ASKER_PID=<a pid of the asking session, when run from a job runner>]
+    /// cargo test -p master-agent --bin master-agent real_frame_fixture -- --ignored --nocapture
+    /// The code is the fake 123456; the fixture reports only its length and hash.
+    #[test]
+    #[ignore]
+    fn real_frame_fixture() {
+        let Some(window) = std::env::var("MA_FRAME_FIXTURE_WINDOW").ok().and_then(|s| s.trim().parse::<u64>().ok()) else { return };
+        let tab: u64 = std::env::var("MA_FRAME_FIXTURE_TAB").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1);
+        let expected = std::env::var("MA_FRAME_FIXTURE_EXPECT").unwrap_or_else(|_| "127.0.0.1".into());
+        let asker = std::env::var("MA_FRAME_FIXTURE_ASKER_PID").ok().and_then(|s| s.trim().parse().ok());
+        let session = Session::of(Some(asker.unwrap_or_else(std::process::id)));
+        let ready = frame_ready(&session, "otp", window, tab, &expected, None, 1, Some(6), None).unwrap_or_else(|e| panic!("frame_ready refused: {e}"));
+        eprintln!("title: {}\nrows: {:?}\nwarnings: {:?}", ready.title, ready.rows, ready.warnings);
+        let out = ready.put("123456").unwrap_or_else(|e| panic!("fill failed: {e}"));
+        eprintln!("fill: {out}");
+        assert_eq!(out["filled"], true);
+        assert_eq!(out["host"], expected);
+        let (_, state) = safari(window, tab, "JSON.stringify(window.__frame||null)").unwrap();
+        eprintln!("page state: {state}");
+        assert_eq!(state, r#"{"len":6,"hash":1450575459}"#);
     }
 
     #[test]

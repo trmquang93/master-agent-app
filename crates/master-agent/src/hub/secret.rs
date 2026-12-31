@@ -492,7 +492,13 @@ pub(super) fn safari(window: u64, tab: u64, code: &str) -> Say<(String, String)>
         });
     }
     let v: Value = serde_json::from_str(out.trim()).map_err(|_| "Safari's answer is not readable")?;
-    Ok((v["url"].as_str().unwrap_or("").to_string(), v["out"].as_str().unwrap_or("").to_string()))
+    // Safari passes back the script's value with its own type: a number for a count, a boolean for true, not only text.
+    let said = match v.get("out") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    Ok((v["url"].as_str().unwrap_or("").to_string(), said))
 }
 
 /// Makes the tab the current one of its window (Safari's accessibility tree shows only that one), without activating Safari.
