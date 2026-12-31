@@ -196,22 +196,44 @@ fn build_request(args: &Value) -> Result<(Value, u64), String> {
     if !t.is_object() {
         return Err("target must be an object".into());
     }
-    if t.get("frame").is_some_and(|v| !v.is_null()) || t.get("boxes").is_some_and(|v| !v.is_null()) {
-        return Err("a field in a frame or shadow root, and split code boxes, are not supported by master-agent yet: only fields in the page's own document can be filled; ask the user to type it there themselves".into());
-    }
+    let frame = match t.get("frame") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("frame must be a string (a host or URL of the holding document, or \"any\")".into()),
+    };
+    let boxes = match t.get("boxes") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_i64() {
+            Some(n) if (2..=12).contains(&n) => Some(n as u64),
+            _ => return Err("boxes must be an integer from 2 to 12".into()),
+        },
+    };
     let target = match t.get("type").and_then(Value::as_str).ok_or("target.type is required: page, keychain or file")? {
         "page" => {
             let window = pos_int(t, "window")?;
             let tab = pos_int(t, "tab")?;
             let selector = text_of(t, "selector")?;
             let text = text_of(t, "text")?;
-            if selector.is_none() && text.is_none() {
-                return Err("a page target needs selector or text (the field to fill)".into());
-            }
             let nth = int_of(t, "nth", 1, 1, i64::MAX)?;
             let submit = bool_of(t, "submit")?;
             let click = text_of(t, "click")?;
             let click_selector = text_of(t, "click_selector")?;
+            let framed = frame.is_some() || boxes.is_some();
+            if framed {
+                // a field inside an iframe or shadow root: named by its label or as split boxes, then at most click (its text)
+                if selector.is_some() || submit || click_selector.is_some() {
+                    return Err("a field in a frame or shadow root is named by text (its label) only; to sign in after filling, name the button with click (no selector, submit or click_selector)".into());
+                }
+                if text.is_none() && boxes.is_none() {
+                    return Err("a field in a frame or shadow root needs text (its label), or boxes for split code boxes".into());
+                }
+                if kind == "password" && boxes.is_some() {
+                    return Err("boxes is for one-time codes (kind otp or text)".into());
+                }
+            } else if selector.is_none() && text.is_none() {
+                return Err("a page target needs selector or text (the field to fill)".into());
+            }
             let mut target = json!({"type": "page", "window": window, "tab": tab, "nth": nth, "submit": submit});
             if let Some(v) = selector {
                 target["selector"] = json!(v);
@@ -225,9 +247,18 @@ fn build_request(args: &Value) -> Result<(Value, u64), String> {
             if let Some(v) = click_selector {
                 target["click_selector"] = json!(v);
             }
+            if let Some(v) = frame {
+                target["frame"] = json!(v);
+            }
+            if let Some(v) = boxes {
+                target["boxes"] = json!(v);
+            }
             target
         }
         "keychain" => {
+            if frame.is_some() || boxes.is_some() {
+                return Err("frame and boxes are for a page target".into());
+            }
             let raw = t.get("server").and_then(Value::as_str).unwrap_or("");
             let host = hub_host(raw);
             if host.is_empty() {
@@ -237,6 +268,9 @@ fn build_request(args: &Value) -> Result<(Value, u64), String> {
             json!({"type": "keychain", "server": host, "account": account})
         }
         "file" => {
+            if frame.is_some() || boxes.is_some() {
+                return Err("frame and boxes are for a page target".into());
+            }
             let raw = t.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("a file target needs path")?;
             let path = resolve_path(raw)?.to_string_lossy().into_owned();
             let overwrite = bool_of(t, "overwrite")?;
@@ -448,6 +482,40 @@ mod tests {
     }
 
     #[test]
+    fn frame_and_boxes_targets_carry_the_holder_site_and_the_box_count() {
+        let args = json!({
+            "label": "Password for the shop account",
+            "belongs_to": "Shop account me@example.com on login.other.test",
+            "after": "Signs in to the shop",
+            "kind": "password",
+            "target": {"type": "page", "window": 7, "tab": 2, "text": "Password", "nth": 1, "frame": "login.other.test", "click": "Sign in"},
+        });
+        let (req, _) = build("secret_request", &args).unwrap();
+        assert_eq!(
+            req["target"],
+            json!({"type": "page", "window": 7, "tab": 2, "nth": 1, "submit": false, "text": "Password", "click": "Sign in", "frame": "login.other.test"})
+        );
+        let otp = json!({
+            "label": "One-time code for the shop account",
+            "belongs_to": "Shop account me@example.com",
+            "after": "Signs in to the shop",
+            "kind": "otp",
+            "target": {"type": "page", "window": 7, "tab": 2, "boxes": 6, "frame": "any"},
+        });
+        let (req, _) = build("secret_request", &otp).unwrap();
+        assert_eq!(req["target"], json!({"type": "page", "window": 7, "tab": 2, "nth": 1, "submit": false, "boxes": 6, "frame": "any"}));
+        let text_otp = json!({
+            "label": "One-time code for the shop account",
+            "belongs_to": "Shop account me@example.com",
+            "after": "Signs in to the shop",
+            "kind": "otp",
+            "target": {"type": "page", "window": 7, "tab": 2, "boxes": 6, "text": "Digit 1"},
+        });
+        let (req, _) = build("secret_request", &text_otp).unwrap();
+        assert_eq!(req["target"], json!({"type": "page", "window": 7, "tab": 2, "nth": 1, "submit": false, "text": "Digit 1", "boxes": 6}));
+    }
+
+    #[test]
     fn run_with_secret_builds_the_env_target_and_its_own_defaults() {
         let args = json!({
             "label": "Password of the minisign release key",
@@ -554,8 +622,15 @@ mod tests {
         bad("secret_request", json!({"target": null}), "target");
         bad("secret_request", json!({"target": {"type": "page"}}), "window");
         bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1}}), "selector or text");
-        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "text": "Pass", "frame": "any"}}), "not supported");
-        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "text": "Pass", "boxes": 6}}), "not supported");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "selector": "#p", "text": "Pass", "frame": "any"}}), "named by text");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "text": "Pass", "submit": true, "frame": "any"}}), "named by text");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "text": "Pass", "click_selector": "#go", "frame": "any"}}), "named by text");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "frame": "any"}}), "needs text");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "boxes": 6}}), "boxes is for one-time codes");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "boxes": 1, "text": "Digit"}}), "boxes must be an integer from 2 to 12");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "boxes": 13, "text": "Digit"}}), "boxes must be an integer from 2 to 12");
+        bad("secret_request", json!({"target": {"type": "page", "window": 1, "tab": 1, "text": "Pass", "frame": 7}}), "frame must be a string");
+        bad("secret_request", json!({"target": {"type": "keychain", "server": "example.com", "account": "me", "frame": "any"}}), "for a page target");
         bad("secret_request", json!({"target": {"type": "keychain", "server": "https://x/y", "account": "me"}}), "bare host");
         bad("secret_request", json!({"target": {"type": "keychain", "server": "example.com"}}), "account");
         bad("secret_request", json!({"target": {"type": "file"}}), "path");

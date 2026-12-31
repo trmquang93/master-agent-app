@@ -1,6 +1,7 @@
 //! The hub of the phone app: one per Mac, one port, one pairing, every master-agent window and daemon behind it. Protocol:
 //! docs/hub/protocol.md; how it runs: docs/hub/README.md. The browser page of one window (../remote) is a separate thing.
 mod demo;
+mod frames;
 mod install;
 pub mod link;
 mod models;

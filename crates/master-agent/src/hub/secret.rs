@@ -45,7 +45,9 @@ pub enum Then {
 
 /// Where a secret goes.
 pub enum Target {
-    Page { window: u64, tab: u64, selector: Option<String>, text: Option<String>, nth: u64, then: Then },
+    /// a field of a page: its own document (selector or text), or one inside a frame or a shadow root (frame/boxes: read through
+    /// accessibility, named by text only, and optionally split one-time-code boxes)
+    Page { window: u64, tab: u64, selector: Option<String>, text: Option<String>, nth: u64, then: Then, frame: Option<String>, boxes: Option<u64> },
     Keychain { server: String, account: String },
     File { path: String, overwrite: bool },
     Env { name: String, command: String, cwd: String, timeout: Duration },
@@ -68,11 +70,12 @@ pub struct Ready {
     /// what gets the value, in this Mac's words
     pub rows: Vec<(&'static str, String)>,
     pub warnings: Vec<String>,
-    put: Put,
+    pub(super) put: Put,
 }
 
-enum Put {
+pub(super) enum Put {
     Page(Page),
+    Frame(super::frames::Frame),
     Keychain { server: String, account: String },
     File { path: PathBuf, overwrite: bool },
     Env { name: String, command: String, cwd: String, timeout: Duration },
@@ -119,22 +122,50 @@ impl Request {
             "page" => {
                 let n = |k: &str| t[k].as_u64().filter(|n| *n > 0).ok_or(format!("the target needs {k}"));
                 let (selector, label) = (text("selector"), text("text"));
-                if selector.is_none() && label.is_none() {
-                    return Err("the target needs selector or text".into());
-                }
                 let (button, button_text) = (text("click_selector"), text("click"));
-                // a selector can ask about what a field holds (`[value^="a"]`), and whether it matched is told with nobody asked
-                let asks_of_values = |s: &String| s.contains('\\') || (s.contains('[') && s.to_ascii_lowercase().contains("value"));
-                if selector.iter().chain(&button).any(asks_of_values) {
-                    return Err("a selector may not look at values, or spell with escapes".into());
-                }
-                let then = match (t["submit"] == true, button.is_some() || button_text.is_some()) {
-                    (true, true) => return Err("the target takes submit or click, not both".into()),
-                    (true, false) => Then::Submit,
-                    (false, true) => Then::Click { selector: button, text: button_text },
-                    (false, false) => Then::Nothing,
+                let frame = text("frame");
+                let boxes = match t.get("boxes") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64() {
+                        Some(b) if (2..=12).contains(&b) => Some(b),
+                        _ => return Err("boxes must be an integer from 2 to 12".into()),
+                    },
                 };
-                Target::Page { window: n("window")?, tab: n("tab")?, selector, text: label, nth: t["nth"].as_u64().unwrap_or(1).max(1), then }
+                let (window, tab) = (n("window")?, n("tab")?);
+                let nth = t["nth"].as_u64().unwrap_or(1).max(1);
+                if frame.is_some() || boxes.is_some() {
+                    // a field page script cannot reach: named by its label or as split code boxes, then at most click (by its text)
+                    if selector.is_some() || t["submit"] == true || button.is_some() {
+                        return Err("a field in a frame or shadow root is named by text (its label) only; to sign in after filling, name the button with click (no selector, submit or click_selector)".into());
+                    }
+                    if label.is_none() && boxes.is_none() {
+                        return Err("a field in a frame or shadow root needs text (its label), or boxes for split code boxes".into());
+                    }
+                    if kind == "password" && boxes.is_some() {
+                        return Err("boxes is for one-time codes (kind otp or text)".into());
+                    }
+                    let then = match button_text {
+                        Some(ct) => Then::Click { selector: None, text: Some(ct) },
+                        None => Then::Nothing,
+                    };
+                    Target::Page { window, tab, selector: None, text: label, nth, then, frame, boxes }
+                } else {
+                    if selector.is_none() && label.is_none() {
+                        return Err("the target needs selector or text".into());
+                    }
+                    // a selector can ask about what a field holds (`[value^="a"]`), and whether it matched is told with nobody asked
+                    let asks_of_values = |s: &String| s.contains('\\') || (s.contains('[') && s.to_ascii_lowercase().contains("value"));
+                    if selector.iter().chain(&button).any(asks_of_values) {
+                        return Err("a selector may not look at values, or spell with escapes".into());
+                    }
+                    let then = match (t["submit"] == true, button.is_some() || button_text.is_some()) {
+                        (true, true) => return Err("the target takes submit or click, not both".into()),
+                        (true, false) => Then::Submit,
+                        (false, true) => Then::Click { selector: button, text: button_text },
+                        (false, false) => Then::Nothing,
+                    };
+                    Target::Page { window, tab, selector, text: label, nth, then, frame: None, boxes: None }
+                }
             }
             "keychain" => Target::Keychain { server: need("server")?, account: need("account")? },
             "file" => Target::File { path: need("path")?, overwrite: t["overwrite"] == true },
@@ -156,7 +187,14 @@ impl Request {
         };
         let title = |to: &str| format!("Type {what} {to}");
         match &self.target {
-            Target::Page { window, tab, selector, text, nth, then } => {
+            Target::Page { window, tab, selector, text, nth, then, frame, boxes } => {
+                if frame.is_some() || boxes.is_some() {
+                    let click = match then {
+                        Then::Click { text: Some(ct), .. } => Some(ct.as_str()),
+                        _ => None,
+                    };
+                    return super::frames::frame_ready(self.kind, *window, *tab, frame.as_deref().unwrap_or("any"), text.as_deref(), *nth, *boxes, click);
+                }
                 let mut ready = page_ready(self.kind, *window, *tab, &json!({"selector": selector, "text": text, "nth": nth}), then)?;
                 // the first row of a page is its host, as the tab's own address has it
                 ready.title = title(&format!("to fill in on {}", ready.rows[0].1));
@@ -246,6 +284,7 @@ impl Ready {
     pub fn put(&self, value: &str) -> Say<Value> {
         match &self.put {
             Put::Page(page) => page.fill(value),
+            Put::Frame(frame) => frame.fill(value),
             Put::Keychain { server, account } => keychain_add(server, account, value),
             Put::File { path, overwrite } => write_file(path, *overwrite, value),
             Put::Env { name, command, cwd, timeout } => run_command(name, command, cwd, *timeout, value),
@@ -331,7 +370,7 @@ pub fn open(one_time: &[u8; 32], device_key: &[u8; 32], id: &str, epk: &str, sea
 // ---- helpers ------------------------------------------------------------------------------------------------------
 
 /// A test's stand-in for a system program; a release build only ever runs the system's own.
-fn program(var: &str, real: &str) -> String {
+pub(super) fn program(var: &str, real: &str) -> String {
     std::env::var(var).ok().filter(|v| cfg!(debug_assertions) && !v.is_empty()).unwrap_or_else(|| real.into())
 }
 
@@ -387,7 +426,7 @@ fn page_words(code: &str) -> &'static str {
 }
 
 /// Run `code` in one tab; the tab's own address (which the page cannot fake) and what the code returned.
-fn safari(window: u64, tab: u64, code: &str) -> Say<(String, String)> {
+pub(super) fn safari(window: u64, tab: u64, code: &str) -> Say<(String, String)> {
     let script = Zeroizing::new(format!(
         "var S=Application('Safari');var t=S.windows.byId({window}).tabs[{}];var u=t.url();var o=S.doJavaScript({},{{in:t}});JSON.stringify({{url:u,out:o}})",
         tab - 1,
@@ -412,8 +451,29 @@ fn safari(window: u64, tab: u64, code: &str) -> Say<(String, String)> {
     Ok((v["url"].as_str().unwrap_or("").to_string(), v["out"].as_str().unwrap_or("").to_string()))
 }
 
+/// Makes the tab the current one of its window (Safari's accessibility tree shows only that one), without activating Safari.
+pub(super) fn safari_select(window: u64, tab: u64) -> Say<()> {
+    let script = Zeroizing::new(format!(
+        "var S=Application('Safari');var w=S.windows.byId({window});var tabs=w.tabs;if(!tabs.length||tabs.length<{tab})throw new Error('no such tab');w.currentTab=tabs[{}];'ok'",
+        tab - 1
+    ));
+    let mut c = Command::new(program("MASTER_AGENT_OSASCRIPT", "/usr/bin/osascript"));
+    c.args(["-l", "JavaScript", "-"]);
+    let (ok, _, err) = run(c, &script, Duration::from_secs(30), true)
+        .map_err(|e| format!("cannot run osascript: {e}"))?
+        .ok_or("Safari did not answer (a dialog open in the page blocks it)")?;
+    if !ok {
+        return Err(if err.contains("-1743") {
+            "macOS does not let the master-agent hub control Safari (System Settings > Privacy & Security > Automation)".into()
+        } else {
+            "Safari could not switch to that tab (closed, or not loaded)".into()
+        });
+    }
+    Ok(())
+}
+
 /// Scheme and host of an address. None: not one this can be sure of.
-fn origin(url: &str) -> Option<(String, String)> {
+pub(super) fn origin(url: &str) -> Option<(String, String)> {
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#', '\\']).next()?;
     let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
@@ -427,14 +487,14 @@ fn origin(url: &str) -> Option<(String, String)> {
 }
 
 /// https; a debug build also takes a page of this Mac when a test asks for it.
-fn page_allowed(scheme: &str, host: &str) -> bool {
+pub(super) fn page_allowed(scheme: &str, host: &str) -> bool {
     let local = matches!(host, "localhost" | "127.0.0.1");
     let test = cfg!(debug_assertions) && std::env::var_os("MASTER_AGENT_SECRET_LOCAL").is_some();
     (scheme == "https" && !local) || (test && local && (scheme == "http" || scheme == "https"))
 }
 
 /// The same site: one registrable domain (`a.github.io` and `b.github.io` are two).
-fn same_site(a: &str, b: &str) -> bool {
+pub(super) fn same_site(a: &str, b: &str) -> bool {
     a == b || matches!((psl::domain_str(a), psl::domain_str(b)), (Some(x), Some(y)) if x == y && !a.ends_with(|c: char| c.is_ascii_digit()))
 }
 
@@ -472,7 +532,7 @@ fn script(body: &str) -> String {
 }
 
 /// What was found when the person was asked, to be found the same when the value is there.
-struct Page {
+pub(super) struct Page {
     window: u64,
     tab: u64,
     /// Q and B of the scripts, as JSON
@@ -568,7 +628,7 @@ fn page_ready(kind: &str, window: u64, tab: u64, q: &Value, then: &Then) -> Say<
 }
 
 /// Which page of the site: the path, and the route after `#` when the page keeps one there. A query is only marked: it can hold tokens.
-fn shown_path(href: &str) -> String {
+pub(super) fn shown_path(href: &str) -> String {
     let rest = href.split_once("://").map_or("", |(_, r)| r);
     let rest = &rest[rest.find('/').unwrap_or(rest.len())..];
     let (address, hash) = rest.split_once('#').unwrap_or((rest, ""));
