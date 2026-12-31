@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
 ### Added
 - A hub that needs Accessibility for unlocking from the phone now asks macOS for it itself (the system's Accessibility prompt): when unlocking is turned on, when the hub starts with unlocking on, and when the phone asks to unlock while it is still missing, at most once per hub run. `hub status` and the phone's message say which setting to allow. Tests, debug builds and `hub demo` never prompt. Needs a hub restart.
 
@@ -410,6 +412,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.17.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.17.0
 [0.16.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.16.1
 [0.16.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.16.0
 [0.15.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.15.1
