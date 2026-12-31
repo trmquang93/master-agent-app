@@ -8528,6 +8528,39 @@ fn ui_first_run_starts_on_the_dashboard_once_and_who_was_here_before_keeps_the_g
     assert!(!cfg.join("ui.toml").exists());
 }
 
+/// A first run too narrow for the master and the board side by side keeps the grid, so claude is never hidden behind the board; a first run
+/// that started wide falls back to the grid while it is narrow.
+#[test]
+fn ui_first_run_in_a_narrow_window_keeps_the_grid_and_shows_the_master() {
+    let cfg = PathBuf::from(format!("/tmp/ma-ui-{}-narrow-first-cfg", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cfg);
+    let commands = cfg.join("commands.toml");
+    let env = [("MASTER_AGENT_NO_ONBOARD", ""), ("MASTER_AGENT_CONFIG", commands.to_str().unwrap())];
+    let shows_master = |o: &Outer, c: &mut Ctl, cols: u64, arrange: &str| {
+        wait_info(c, arrange, |i| i["cols"] == json!(cols) && i["arrange"] == json!(arrange) && i["master_hidden"] == json!(false) && i["panes"][0]["pane"] == json!(1));
+        o.wait("claude on screen", |t| t.contains("Claude Code") && !t.contains("No workers yet"));
+    };
+    let o = Outer::launch("narrow-first", 80, 24, &env);
+    o.wait_for("○ master");
+    let mut c = o.ctl();
+    shows_master(&o, &mut c, 80, "grid");
+    o.resize(120, 40);
+    shows_master(&o, &mut c, 120, "grid");
+    drop(o);
+    let _ = std::fs::remove_dir_all(&cfg);
+    let o = Outer::launch("wide-first", 120, 40, &env);
+    o.wait_for("No workers yet");
+    let mut c = o.ctl();
+    o.resize(80, 24);
+    shows_master(&o, &mut c, 80, "grid");
+    o.resize(100, 30);
+    // 100-119 columns: the two do not fit side by side, the master is in front and the board is on a tab
+    o.wait_for("▦ board");
+    shows_master(&o, &mut c, 100, "dashboard");
+    o.resize(120, 40);
+    o.wait("both side by side", |t| t.contains("Claude Code") && t.contains("No workers yet"));
+}
+
 /// A window on the dashboard with no worker yet, the master idle at its box.
 fn empty_board(name: &str) -> (Outer, Ctl) {
     // (restorable: the workers are the fake claude too, under a HOME of their own, never the real one)

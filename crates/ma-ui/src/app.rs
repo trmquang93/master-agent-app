@@ -331,6 +331,8 @@ struct App {
     reveal: bool,
     dscroll: dashboard::Scroll,
     model: dashboard::Model,
+    /// the first run's dashboard is on: it is there only while the window is wide enough to keep the master beside it, until the user picks a layout
+    first_board: bool,
     arranged: Option<dashboard::Arranged>,
     /// the rows of the empty board's samples and demo (empty: there are workers, or no room, or no board)
     onboard: Vec<onboard::Row>,
@@ -792,6 +794,7 @@ impl App {
 
     /// Switch the arrangement of this window. Entering the dashboard with a worker focused hands the keyboard to the board (its pane is gone).
     fn set_arrange(&mut self, a: Arrange) {
+        self.first_board = false;
         self.lopts.arrange = a;
         if a == Arrange::Dashboard && self.focus != self.master {
             self.board_focus = true;
@@ -1302,6 +1305,9 @@ impl App {
         self.lopts.home = self.home;
         if self.home && self.lopts.arrange == Arrange::Dashboard && !self.lopts.zoom {
             self.focus = self.master;
+        }
+        if self.first_board {
+            self.lopts.arrange = if area.width >= layout::MASTER_HIDDEN_BELOW { Arrange::Dashboard } else { Arrange::Grid };
         }
         let ws = self.workers();
         self.refresh_items();
@@ -3518,7 +3524,7 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
         home: false,
         arrange_file: opts.arrange_file.clone(),
         focus: opts.master,
-        lopts: Opts { master_pct: opts.col_pct, arrange: if opts.first_run && opts.restore_ui.is_none() { Arrange::Dashboard } else { prefs::load(opts.arrange_file.as_deref()) }, master_at: prefs::master_at(opts.arrange_file.as_deref()), ..Opts::default() },
+        lopts: Opts { master_pct: opts.col_pct, arrange: prefs::load(opts.arrange_file.as_deref()), master_at: prefs::master_at(opts.arrange_file.as_deref()), ..Opts::default() },
         layout: Layout::default(),
         clock: dots::Clock::default(),
         mode: Mode::Normal,
@@ -3552,6 +3558,8 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
         dscroll: dashboard::Scroll::default(),
         model: dashboard::Model::default(),
         arranged: None,
+        // (a first run in a narrow window stays the grid, also when it grows)
+        first_board: opts.first_run && opts.restore_ui.is_none() && cterm::size().is_ok_and(|(w, _)| w >= layout::MASTER_HIDDEN_BELOW),
         onboard: vec![],
         demo_rx: None,
         last_lines: HashMap::new(),

@@ -8,7 +8,7 @@ While the master pane shows the home screen (no claude started yet, or its claud
 
 ## First run: no worker yet
 
-With no worker and nothing under Done, the Workers column says so and offers three sample prompts and a demo. With the keyboard on the board (`prefix Tab`), or by a click: `1`-`3` put that sample into the master's input box, unsent (refused over typed text or at a dialog); `t`, "Try it", asks once and then sends the master a brief that has it start two workers (one reads the README, one lists TODOs and asks one question) and sum up. That they only read is asked in the brief, not enforced. The same keys typed in the master pane go to claude. The very first window (no `ui.toml`, commands file or saved state) starts on the dashboard; that is not saved as the layout.
+With no worker and nothing under Done, the Workers column says so and offers three sample prompts and a demo. With the keyboard on the board (`prefix Tab`), or by a click: `1`-`3` put that sample into the master's input box, unsent (refused over typed text or at a dialog); `t`, "Try it", asks once and then sends the master a brief that has it start two workers (one reads the README, one lists TODOs and asks one question) and sum up. That they only read is asked in the brief, not enforced. The same keys typed in the master pane go to claude. The very first window (no `ui.toml`, commands file or saved state) starts on the dashboard when it is at least 100 columns wide (narrower: the grid, as always), and shows the grid while it is made narrower than that; none of this is saved as the layout.
 
 ## Columns
 
