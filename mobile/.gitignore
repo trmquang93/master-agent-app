@@ -17,3 +17,4 @@ android/app/src/main/java/uniffi/
 android/app/src/main/kotlin/com/quangtran/masteragent/RustCanvasPlugins.kt
 android/app/google-services.json
 android/local.properties
+assets/stt/*.gz

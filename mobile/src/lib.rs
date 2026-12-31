@@ -7,6 +7,7 @@ pub mod model;
 pub mod native;
 pub mod notes;
 pub mod photos;
+pub mod stt;
 pub mod files;
 mod attach;
 pub use attach::OLD_MAC;
@@ -200,6 +201,8 @@ pub enum Action {
     Commands,
     /// The "+" button: what can be added to a message.
     Attach,
+    /// The microphone button: start, stop or cancel a dictation into the message box.
+    Mic,
     Pick(usize),
     /// Settings: the minutes of doing nothing before the check is asked again.
     IdleMinutes(u32),
@@ -572,6 +575,10 @@ pub struct Phone {
     pub photos: Vec<String>,
     /// files on the message being written
     pub attached: Vec<files::Attached>,
+    /// on-device dictation (src/stt.rs)
+    pub stt: stt::Ui,
+    /// where this app keeps its saved state; the dictation worker unpacks the bundled models under it
+    data_dir: String,
     /// the file being fetched to be shown, and how many were
     pub download: Option<files::Download>,
     download_gen: u64,
@@ -715,6 +722,8 @@ impl App for Phone {
             usage_seen: Default::default(),
             photos: Vec::new(),
             attached: Vec::new(),
+            stt: Default::default(),
+            data_dir: env.data_dir.clone(),
             download: None,
             download_gen: 0,
             files_dir,
@@ -847,6 +856,12 @@ impl App for Phone {
             self.arm_idle();
         }
         self.now = now.max(1);
+        if self.stt.phase != stt::Phase::Idle {
+            let gone = self.stt.key.as_ref().is_none_or(|k| self.composer_key().as_ref() != Some(k));
+            if gone || self.locked() || self.away {
+                self.stt_cancel(cx);
+            }
+        }
         // a touch or a scroll the host saw and no action says
         if TOUCHED.take() {
             self.acted(cx);
@@ -992,6 +1007,7 @@ impl App for Phone {
             .with(rustcanvas_plugin_biometric::Biometric::new())
             .with(rustcanvas_plugin_push::Push::new())
             .with(photos::Photos::default())
+            .with(stt::Stt::default())
             .with(notes::Notes::default())
             .with(secret::SecretInput::default())
             .with(remote::Remote::default())
@@ -1060,6 +1076,7 @@ impl App for Phone {
             A::Send => "send".into(),
             A::Commands => "commands".into(),
             A::Attach => "add".into(),
+            A::Mic => "dictate".into(),
             A::Unlock(k) => format!("unlock:{}", k.id()),
             A::IdleMinutes(n) => format!("idle:{n}"),
             A::Pick(n) => format!("pick:{n}"),
@@ -1167,6 +1184,7 @@ impl App for Phone {
             "send" => A::Send,
             "commands" => A::Commands,
             "add" => A::Attach,
+            "dictate" => A::Mic,
             "unlock" => A::Unlock(Key::parse(arg)?),
             "idle" => A::IdleMinutes(arg.parse().ok()?),
             "pick" => A::Pick(arg.parse().ok()?),
@@ -1706,7 +1724,7 @@ impl Phone {
         self.focus = match action {
             A::Tab(_) => 0,
             A::OpenMaster(..) | A::OpenDone(..) => 1,
-            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Other(_) | A::Reply(..) | A::Turn(..) | A::Send | A::Attach | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
+            A::OpenChat(_) | A::Unlock(_) | A::Answer(..) | A::Key(..) | A::Other(_) | A::Reply(..) | A::Turn(..) | A::Send | A::Attach | A::Mic | A::Commands | A::AskMaster(..) | A::Models(_) | A::Accounts(_) | A::Stop(_) | A::LoadOlder | A::Expand(_) | A::Recall(_) => 2,
             _ => self.focus,
         };
         if matches!(action, A::Tab(_) | A::OpenMaster(..) | A::OpenChat(_) | A::OpenDone(..) | A::OpenMac(_) | A::Pair | A::Sample | A::LeaveSample) {
@@ -1915,9 +1933,11 @@ impl Phone {
                 cx.focus_field(&format!("composer:{}", key.id()));
             }
             Action::Attach => {
+                self.stt_cancel(cx);
                 cx.dismiss_keyboard();
                 self.sheet = Some(Sheet::Add);
             }
+            Action::Mic => self.mic(cx),
             Action::Pick(n) => {
                 let Some(slash) = self.slash.take() else { return };
                 if let Some(c) = slash.all.get(n) {
@@ -2161,6 +2181,128 @@ impl Phone {
     }
 
     /// The pane the composer writes to: the open chat, or the master of the open window.
+    // ---- dictation (src/stt.rs) --------------------------------------------------------------------------
+
+    fn mic(&mut self, cx: &mut Cx) {
+        let Some(key) = self.composer_key() else { return };
+        if self.locked() || ui::blocked(self, &key).is_some() {
+            return;
+        }
+        match self.stt.phase {
+            stt::Phase::Idle => {
+                self.stt.phase = stt::Phase::Starting;
+                self.stt.key = Some(key);
+                cx.dismiss_keyboard();
+                self.acted(cx);
+                stt::start(cx);
+            }
+            // the microphone is still being started (or its permission asked): drop it
+            stt::Phase::Starting => self.stt_cancel(cx),
+            stt::Phase::Listening => {
+                self.stt.phase = stt::Phase::Transcribing;
+                self.acted(cx);
+                stt::stop(cx);
+            }
+            stt::Phase::Transcribing => {}
+        }
+    }
+
+    /// Stops a dictation that is under way, if any; what was said is dropped.
+    fn stt_cancel(&mut self, cx: &mut Cx) {
+        if self.stt.phase != stt::Phase::Idle {
+            stt::cancel(cx);
+            self.stt.phase = stt::Phase::Idle;
+            self.stt.key = None;
+        }
+    }
+
+    fn stt_event(&mut self, what: stt::Event, cx: &mut Cx) {
+        match what {
+            stt::Event::Ready { resources } => {
+                if !resources.is_empty() {
+                    self.stt.resources = Some(resources);
+                }
+            }
+            stt::Event::Started => {
+                if self.stt.phase == stt::Phase::Starting {
+                    self.stt.phase = stt::Phase::Listening;
+                    cx.animate(120.0);
+                } else {
+                    // started after it was cancelled: stop it
+                    stt::cancel(cx);
+                }
+            }
+            stt::Event::Denied => {
+                if matches!(self.stt.phase, stt::Phase::Starting | stt::Phase::Listening) {
+                    self.stt.phase = stt::Phase::Idle;
+                    self.stt.key = None;
+                    self.say("Allow the microphone in Settings to dictate.", cx);
+                }
+            }
+            stt::Event::Failed(_) => {
+                if matches!(self.stt.phase, stt::Phase::Starting | stt::Phase::Listening | stt::Phase::Transcribing) {
+                    self.stt.phase = stt::Phase::Idle;
+                    self.stt.key = None;
+                    self.say("The microphone could not be used. Try again.", cx);
+                }
+            }
+            stt::Event::Audio { pcm } => {
+                if self.stt.phase != stt::Phase::Transcribing {
+                    return;
+                }
+                let Some(key) = self.stt.key.clone() else {
+                    self.stt.phase = stt::Phase::Idle;
+                    return;
+                };
+                if self.composer_key().as_ref() != Some(&key) {
+                    self.stt.phase = stt::Phase::Idle;
+                    self.stt.key = None;
+                    return;
+                }
+                if stt::usable(&pcm).is_err() {
+                    self.stt.phase = stt::Phase::Idle;
+                    self.stt.key = None;
+                    self.say("Didn't catch any speech. Tap the mic and try again.", cx);
+                    return;
+                }
+                let Some(resources) = self.stt.resources.clone().filter(|r| !r.is_empty()) else {
+                    self.stt.phase = stt::Phase::Idle;
+                    self.stt.key = None;
+                    self.say("Dictation isn't available in this build.", cx);
+                    return;
+                };
+                stt::spawn(self.mailbox.clone(), pcm, resources, self.data_dir.clone());
+            }
+            stt::Event::Result { ok, text, lang, why } => {
+                if self.stt.phase != stt::Phase::Transcribing {
+                    return;
+                }
+                let key = self.stt.key.take();
+                self.stt.phase = stt::Phase::Idle;
+                let Some(key) = key.filter(|k| self.composer_key().as_ref() == Some(k) && !self.locked()) else {
+                    return;
+                };
+                let text = text.trim();
+                if ok && !text.is_empty() {
+                    self.stt.last = Some((text.to_string(), lang));
+                    let draft = self.drafts.entry(key.clone()).or_default();
+                    if !draft.is_empty() && !draft.chars().last().is_some_and(char::is_whitespace) {
+                        draft.push(' ');
+                    }
+                    draft.push_str(text);
+                    self.acted(cx);
+                    self.sync_slash(cx);
+                    cx.focus_field(&format!("composer:{}", key.id()));
+                    cx.animate(60.0);
+                } else if why == "nospeech" {
+                    self.say("Didn't catch any speech. Tap the mic and try again.", cx);
+                } else {
+                    self.say("Dictation isn't available. Try again.", cx);
+                }
+            }
+        }
+    }
+
     pub fn composer_key(&self) -> Option<Key> {
         match self.nav.top() {
             Screen::Chat(k) => Some(k.clone()),
@@ -2213,6 +2355,7 @@ impl Phone {
 
     /// `discard`: see [`Action::DiscardAndSend`].
     fn send(&mut self, discard: Option<String>, cx: &mut Cx) {
+        self.stt_cancel(cx);
         let Some(key) = self.composer_key() else { return };
         let text = self.drafts.get(&key).map(|d| d.trim().to_string()).unwrap_or_default();
         if text.is_empty() && self.photos.is_empty() && self.attached.is_empty() {
@@ -3012,6 +3155,7 @@ impl Phone {
             match ev.name.as_str() {
                 "Url" => self.opened(ev.value()["url"].as_str().unwrap_or(""), cx),
                 "Background" => {
+                    self.stt_cancel(cx);
                     // the home screen is next: what is known right now is as of now
                     self.widget_leaving(cx);
                     self.widget_tap = None;
@@ -3078,6 +3222,10 @@ impl Phone {
                 self.say("Not connected to the Mac: nothing was sent.", cx);
             }
             self.request(&mac, said, Pending::Secret, cx);
+            return;
+        }
+        if let Some(what) = stt::parse(&ev) {
+            self.stt_event(what, cx);
             return;
         }
         if let Some(what) = photos::parse(&ev) {

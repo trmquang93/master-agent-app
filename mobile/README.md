@@ -11,6 +11,12 @@ Watch your masters and workers, answer their questions and send them messages fr
 
 On an iPad or a wide screen the columns follow the window: masters, workers and chat from 1100 pt wide; workers and chat, with the masters in a sidebar, from 700 pt; one screen at a time below that.
 
+## Dictate a message
+
+Tap the microphone in the message box (iPhone and iPad), speak Vietnamese or English, and tap Stop (or the microphone again). The words land in the message box to edit and send. The model runs on the phone: the recording never leaves it and is not kept.
+
+The models (tinyasr, Apache-2.0) are not in this repository: run `./fetch-stt-models.sh` before building, so the app bundles them (see `assets/stt/README.md` and `THIRD_PARTY_NOTICES`).
+
 ## Home Screen widget
 
 Long-press the Home Screen, add a widget, pick **Master Agent** > **Lock or unlock** (iPhone: iOS 17 or later). With several Macs, choose one in the widget's settings.

@@ -12,6 +12,12 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 [ -d vendor/rustcanvas/rustcanvas ] || { echo "error: no vendor/rustcanvas: run ./setup.sh <rustcanvas checkout>" >&2; exit 1; }
 . ./relay-address.sh
+# a release ships dictation: its model packs must be there (not in git; ./fetch-stt-models.sh)
+if [ "$MODE" = release ]; then
+  for f in vi.tzf.gz en-es-it-pt.tzf.gz silero_vad.onnx.gz tinylid.bin.gz; do
+    [ -f "assets/stt/$f" ] || { echo "error: assets/stt/$f is missing: run ./fetch-stt-models.sh" >&2; exit 1; }
+  done
+fi
 # a release is built from the reviewed commit, whatever the checkout was switched to since setup
 [ "$MODE" != release ] || ./check-rustcanvas.sh vendor/rustcanvas
 

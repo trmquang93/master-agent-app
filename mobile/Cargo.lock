@@ -659,6 +659,7 @@ version = "1.2.0"
 dependencies = [
  "base64",
  "chacha20poly1305",
+ "flate2",
  "hkdf",
  "libc",
  "png",
@@ -670,6 +671,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tinyasr",
  "tungstenite",
  "uniffi",
  "x25519-dalek",
@@ -1196,6 +1198,10 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "toml"

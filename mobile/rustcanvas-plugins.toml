@@ -73,3 +73,10 @@ ns = "widget"
 swift_import = "Foundation"
 swift_class = "WidgetPlugin"
 kotlin_class = "com.quangtran.masteragent.WidgetPlugin"
+
+# the app's own: on-device dictation (ios/App/SttPlugin.swift; Android half in SttPlugin.kt); the model runs in src/stt.rs
+[[plugin]]
+ns = "stt"
+swift_import = "Foundation"
+swift_class = "SttPlugin"
+kotlin_class = "com.quangtran.masteragent.SttPlugin"

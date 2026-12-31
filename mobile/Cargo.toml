@@ -8,7 +8,7 @@ publish = false
 # its own workspace: the app builds with the RustCanvas checkout that setup.sh links, the rest of the repo does not need it
 [workspace]
 # path dependencies under this folder would otherwise join this workspace
-exclude = ["vendor"]
+exclude = ["vendor", "third_party"]
 
 [lib]
 name = "ma_mobile"
@@ -36,8 +36,12 @@ rustcanvas-plugin-secure = { path = "vendor/rustcanvas/plugins/secure" }
 rustcanvas-plugin-biometric = { path = "vendor/rustcanvas/plugins/biometric" }
 rustcanvas-plugin-push = { path = "vendor/rustcanvas/plugins/push" }
 base64 = "0.22"
+# decompresses the bundled speech models on first use (src/stt.rs)
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # the clock that counts the time asleep too (src/idle.rs)
 libc = "0.2"
+# on-device speech recognition (dictation), Apache-2.0: third_party/tinyasr
+tinyasr = { path = "third_party/tinyasr" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

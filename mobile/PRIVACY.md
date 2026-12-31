@@ -11,6 +11,7 @@ Master Agent Remote, the phone app for [master-agent](../README.md), on iPhone, 
 | Each Mac's name and addresses, and what it last said (masters, workers, their status, questions and open items) | the app's storage | the app's storage |
 | For the Home Screen widget: each Mac's name, addresses and relay pass, and whether its screen was last locked | Keychain, this device only | encrypted with a key in the Android Keystore |
 | Settings | the app's storage | the app's storage |
+| The dictation models, unpacked on the first dictation | the app's storage (their download in the app) | not shipped |
 
 Remove the password on that Mac's screen. Removing a Mac in the app removes what was kept for it. Deleting the app removes the app's storage, which is left out of cloud and computer backups. On Android this removes everything. iOS keeps Keychain items of a deleted app: the next install of this app removes them at its first start.
 
@@ -35,6 +36,7 @@ Nothing is sold, and nothing is used for advertising or tracking. Everything sen
 | Camera | to scan the pairing code |
 | Face ID, or the Android screen lock and biometrics | to confirm it is you before a session is shown, once you have done nothing in the app for 5 minutes (10 or 15 if you choose in Settings); time away from the app counts, and a new pairing or a changed clock asks again. Within that time, sessions open and answers and messages are sent without asking again. Unlocking a Mac asks every time. The titles of waiting questions and open items show on the lists without it |
 | Local network | to reach your Mac |
+| Microphone (iPhone, iPad) | to dictate a message. The recording is turned into text on the phone; it is not kept and is never sent anywhere |
 | Notifications | to tell you a question is waiting, or a master has finished |
 
 The Home Screen widget, if you add it, shows a Mac's name and whether it is locked to anyone who can see your Home Screen.

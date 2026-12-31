@@ -10,8 +10,8 @@ settings:
     DEVELOPMENT_TEAM: WVYA86B7LC
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "21"
 packages:
   RustCanvasPluginKit:
     path: ../vendor/rustcanvas/hosts/ios/RustCanvasPluginKit
@@ -49,6 +49,10 @@ targets:
       # the same font files Rust measures with (src/lib.rs `fonts`)
       - path: ../assets/fonts
         buildPhase: resources
+      # the dictation models (assets/stt, fetched by fetch-stt-models.sh; not in git)
+      - path: ../assets/stt
+        buildPhase: resources
+        excludes: ["README.md"]
     dependencies:
       - target: RustCore
       - target: NotificationService
@@ -72,6 +76,7 @@ targets:
         NSCameraUsageDescription: Scan the QR code shown on your Mac to pair with it
         NSFaceIDUsageDescription: Confirm it is you when you open a session or unlock your Mac
         NSLocalNetworkUsageDescription: Connect to master-agent on your Mac over your own network
+        NSMicrophoneUsageDescription: Dictate messages into the message box. The recording is transcribed on this phone and never leaves it
         NSPhotoLibraryAddUsageDescription: Save a picture you are looking at to your photo library
         # only the system's ciphers (CryptoKit)
         ITSAppUsesNonExemptEncryption: false
