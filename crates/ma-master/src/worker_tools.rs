@@ -124,6 +124,34 @@ pub(crate) fn flag(a: &Value, k: &str) -> bool {
 fn list(a: &Value, k: &str) -> Vec<String> {
     a.get(k).and_then(|v| v.as_array()).map(|x| x.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default()
 }
+/// The flags `args` may not carry: the ones the window sets itself, and the ones that drop its hooks or take the session out of its pane.
+const REFUSED_ARGS: &[&str] = &[
+    "--session-id", "--resume", "--continue", "--fork-session", "--from-pr", "--teleport", "--settings", "--setting-sources",
+    "--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--print", "--model", "--mcp-config",
+    "--strict-mcp-config", "--bare", "--safe-mode", "--bg", "--background", "--cloud", "--worktree",
+];
+
+/// worker_start's `args`, as claude gets them; refused: what the window manages, and what would be claude's prompt and not a flag.
+fn claude_args(a: &Value) -> R<Vec<String>> {
+    let args: Vec<String> = match a.get("args") {
+        None | Some(Value::Null) => vec![],
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| BErr::new("args must be an array of strings"))?,
+    };
+    if args.first().is_some_and(|x| !x.starts_with('-')) {
+        return Err(BErr::new("args must begin with a flag: a bare word would be claude's prompt or command (the task goes in brief)"));
+    }
+    for x in &args {
+        let name = x.split('=').next().unwrap_or(x);
+        // -r, -c, -p and -w are --resume, --continue, --print and --worktree; claude reads several short flags in one word
+        let short = x.starts_with('-') && !x.starts_with("--") && name.contains(['r', 'c', 'p', 'w']);
+        if x == "--" || short || REFUSED_ARGS.contains(&name) {
+            let why = if name == "--model" { "use `model`" } else { "the window manages it, or it gets around the window's gates" };
+            return Err(BErr(format!("args: `{x}` is not allowed: {why}")));
+        }
+    }
+    Ok(args)
+}
+
 /// PR or MR numbers of an argument: a list (or one value) of integers or strings like "12", "#12", "!12".
 fn numbers(a: &Value, k: &str) -> R<Vec<i64>> {
     let items: Vec<&Value> = match a.get(k) {
@@ -403,6 +431,8 @@ impl Inner {
             claude.push(format!("--mcp-config={}", json!({"mcpServers": {ma_proto::tool::SERVER_NAME: srv}})));
         }
         claude.extend(["--settings".to_string(), settings.to_string()]);
+        // the call's own, last: nothing of the window's follows that one of them could take as its value
+        claude.extend(list(meta, "args"));
         claude
     }
 
@@ -793,6 +823,9 @@ impl Inner {
             "codex" => {}
             other => return Err(BErr(format!("agent: `{other}` is not one of claude, codex"))),
         }
+        if !claude_args(a)?.is_empty() && (sarg(a, "agent") == Some("codex") || flag(a, "cloud")) {
+            return Err(BErr::new("args is for a Claude worker in this window: not with agent=codex or cloud"));
+        }
         let claim = list(a, "claim");
         if !claim.is_empty() {
             self.claim_for_start(ctx, o, name, &claim)?;
@@ -879,6 +912,10 @@ impl Inner {
             meta["who"] = own.who.json();
         } else if let Some(who) = self.m.master_who() {
             meta["who"] = who.json();
+        }
+        let args = claude_args(a)?;
+        if !args.is_empty() {
+            meta["args"] = json!(args);
         }
         if flag(a, "job") {
             meta["job"] = json!(true);

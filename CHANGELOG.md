@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- `worker_start` takes `args`: more flags for the worker's `claude` command (for example `["--effort", "medium"]`), kept when that worker is resumed. Flags the window manages or that would get around its gates are refused, as are Codex and cloud workers. Needs a window restart.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added
