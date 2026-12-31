@@ -178,7 +178,7 @@ impl Request {
     }
 
     /// Look at the target before anybody is asked: what cannot be done is said now.
-    pub fn ready(&self) -> Say<Ready> {
+    pub fn ready(&self, asker: &Session) -> Say<Ready> {
         let what = match self.kind {
             "otp" => "a one-time code",
             "token" => "a token",
@@ -193,9 +193,9 @@ impl Request {
                         Then::Click { text: Some(ct), .. } => Some(ct.as_str()),
                         _ => None,
                     };
-                    return super::frames::frame_ready(self.kind, *window, *tab, frame.as_deref().unwrap_or("any"), text.as_deref(), *nth, *boxes, click);
+                    return super::frames::frame_ready(asker, self.kind, *window, *tab, frame.as_deref().unwrap_or("any"), text.as_deref(), *nth, *boxes, click);
                 }
-                let mut ready = page_ready(self.kind, *window, *tab, &json!({"selector": selector, "text": text, "nth": nth}), then)?;
+                let mut ready = page_ready(asker, self.kind, *window, *tab, &json!({"selector": selector, "text": text, "nth": nth}), then)?;
                 // the first row of a page is its host, as the tab's own address has it
                 ready.title = title(&format!("to fill in on {}", ready.rows[0].1));
                 Ok(ready)
@@ -289,6 +289,50 @@ impl Ready {
             Put::File { path, overwrite } => write_file(path, *overwrite, value),
             Put::Env { name, command, cwd, timeout } => run_command(name, command, cwd, *timeout, value),
         }
+    }
+}
+
+// ---- the agent windows of other sessions --------------------------------------------------------------------------
+
+/// Who asks, for the rule safari-mcp has: a secret never goes into the agent window of another session. safari-mcp files each server's
+/// window id under the server's pid in ~/.local/share/safari-mcp/agents. The asker's own server is the one that hangs from the same
+/// process as the asker (the session's claude or codex), found by walking up from the asker; a pid nobody can place owns no window.
+#[derive(Clone, Default)]
+pub struct Session(Vec<u32>);
+
+impl Session {
+    /// The asking process and its parents, taken while it is there.
+    pub fn of(pid: Option<u32>) -> Session {
+        Session(std::iter::successors(pid.filter(|p| *p > 1), |p| ma_core::server::parent_of(*p).filter(|p| *p > 1)).take(64).collect())
+    }
+
+    /// Refused when `window` is another session's. Read anew at every call: windows are opened while the person types.
+    pub(super) fn may_use(&self, window: u64) -> Say<()> {
+        let Some(home) = std::env::var_os("HOME") else { return Ok(()) };
+        let base = PathBuf::from(home).join(".local/share/safari-mcp");
+        let id = |p: &Path| std::fs::read_to_string(p).ok().and_then(|s| s.trim().parse::<u64>().ok());
+        // (the server's parent, its window) of every server that still runs
+        let servers: Vec<(Option<u32>, u64)> = std::fs::read_dir(base.join("agents"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|f| {
+                let pid: u32 = f.file_name().to_str()?.parse().ok()?;
+                // SAFETY: signal 0 only asks whether the process is there
+                let alive = i32::try_from(pid).is_ok_and(|p| p > 0 && unsafe { libc::kill(p, 0) } == 0);
+                alive.then(|| Some((ma_core::server::parent_of(pid), id(&f.path())?))).flatten()
+            })
+            .collect();
+        let own = self.0.iter().find(|p| servers.iter().any(|(parent, _)| *parent == Some(**p)));
+        let is_own = |parent: &Option<u32>| own.is_some() && parent.as_ref() == own;
+        if servers.iter().any(|(parent, w)| is_own(parent) && *w == window) {
+            return Ok(());
+        }
+        // the single window of an older safari-mcp
+        if servers.iter().any(|(_, w)| *w == window) || id(&base.join("agent-window")) == Some(window) {
+            return Err("that tab is in another session's agent window".into());
+        }
+        Ok(())
     }
 }
 
@@ -533,6 +577,7 @@ fn script(body: &str) -> String {
 
 /// What was found when the person was asked, to be found the same when the value is there.
 pub(super) struct Page {
+    asker: Session,
     window: u64,
     tab: u64,
     /// Q and B of the scripts, as JSON
@@ -550,7 +595,7 @@ pub(super) struct Page {
     then: bool,
 }
 
-fn page_ready(kind: &str, window: u64, tab: u64, q: &Value, then: &Then) -> Say<Ready> {
+fn page_ready(asker: &Session, kind: &str, window: u64, tab: u64, q: &Value, then: &Then) -> Say<Ready> {
     let b = match then {
         Then::Nothing => Value::Null,
         Then::Submit => json!({"submit": true}),
@@ -560,6 +605,7 @@ fn page_ready(kind: &str, window: u64, tab: u64, q: &Value, then: &Then) -> Say<
     let code = script(&format!(
         "var Q={find},B={buttons};{FIND}{BUTTONS}var bs=buttons();return JSON.stringify({{href:location.href,host:location.hostname,action:a,type:type,name:called,form:!!f,get:!!(f&&String(f.getAttribute('method')||'get').toLowerCase()==='get'),count:bs.length,button:bs[0]?about(bs[0]):null}})"
     ));
+    asker.may_use(window)?;
     let (url, out) = safari(window, tab, &code)?;
     let p: Value = serde_json::from_str(&out).map_err(|_| "the page gave no answer (is it loaded?)")?;
     if let Some(e) = p["e"].as_str() {
@@ -624,7 +670,7 @@ fn page_ready(kind: &str, window: u64, tab: u64, q: &Value, then: &Then) -> Say<
     }
     let then = !matches!(then, Then::Nothing);
     let (href, field, called) = (Value::from(href), Value::from(field), p["name"].clone());
-    Ok(Ready { title: String::new(), rows, warnings, put: Put::Page(Page { window, tab, find, buttons, host, href, field, called, action, button, then }) })
+    Ok(Ready { title: String::new(), rows, warnings, put: Put::Page(Page { asker: asker.clone(), window, tab, find, buttons, host, href, field, called, action, button, then }) })
 }
 
 /// Which page of the site: the path, and the route after `#` when the page keeps one there. A query is only marked: it can hold tokens.
@@ -656,6 +702,7 @@ impl Page {
             "var Q={},B={};if(location.href!=={})return say('moved');{FIND}if(a!=={})return say('form');if(type!=={}||called!=={})return say('field');{BUTTONS}{body}",
             self.find, self.buttons, self.href, self.action, self.field, self.called
         )));
+        self.asker.may_use(self.window)?;
         let (_, out) = safari(self.window, self.tab, &code)?;
         match serde_json::from_str::<Value>(&out).ok().and_then(|v| v["e"].as_str().map(String::from)).as_deref() {
             Some("done") => Ok(()),
@@ -939,7 +986,7 @@ mod tests {
             Request::parse(&v).unwrap()
         };
         let request = parse(json!({"note": "Password of the minisign release key", "belongs_to": "master-agent releases", "after": "Signs v0.14.0"}));
-        let m = request.ready().unwrap().message("worker release", &request);
+        let m = request.ready(&Session::default()).unwrap().message("worker release", &request);
         assert!(m.starts_with("Type a password to run a command\nAsked by worker release.\n\nTHE ASKER SAYS (not checked by this Mac):\n    Which one: “Password of the minisign release key”\n    It belongs to: “master-agent releases”\n    Afterwards: “Signs v0.14.0”\n\nWHAT THIS MAC WILL DO:\nCommand: scripts/sign.sh\n"), "{m}");
         assert!(m.contains("⚠ This command gets the value"), "{m}");
 
@@ -949,13 +996,13 @@ mod tests {
         assert_eq!(parse(json!({"after": "é".repeat(500)})).after.chars().count(), MAX_WORDS);
 
         let request = parse(json!({}));
-        let m = request.ready().unwrap().message("", &request);
+        let m = request.ready(&Session::default()).unwrap().message("", &request);
         assert!(m.starts_with("Type a password to run a command\nAsked by a process in no known pane.\n\nThe asker did not say what it is for.\n\nWHAT THIS MAC WILL DO:"), "{m}");
     }
 
     #[test]
     fn what_cannot_be_shown_whole_is_not_run() {
-        let env = |name: &str, command: &str| Request { kind: "token", note: String::new(), belongs_to: String::new(), after: String::new(), wait: Duration::from_secs(5), target: Target::Env { name: name.into(), command: command.into(), cwd: "/tmp".into(), timeout: Duration::from_secs(5) } }.ready().map(|_| ());
+        let env = |name: &str, command: &str| Request { kind: "token", note: String::new(), belongs_to: String::new(), after: String::new(), wait: Duration::from_secs(5), target: Target::Env { name: name.into(), command: command.into(), cwd: "/tmp".into(), timeout: Duration::from_secs(5) } }.ready(&Session::default()).map(|_| ());
         assert!(env("API_TOKEN", "gh auth login --with-token").is_ok());
         assert!(env("API_TOKEN", "echo \u{202e}x").is_err());
         assert!(env("API_TOKEN", &"a".repeat(MAX_COMMAND + 1)).is_err());

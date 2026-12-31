@@ -2,7 +2,7 @@
 //! Safari's accessibility tree through a small native helper (axfill.m, compiled once and cached) and fills the field it lists. The same
 //! checks as a field of the page's own document: https, the same site unless the frame's origin is shown in the dialog and approved, the
 //! page and frame looked at again after the value is typed, and the value only on the helper's stdin, never in a result or a log.
-use super::secret::{clean, origin, page_allowed, program, safari, same_site, shown_path, Put, Ready};
+use super::secret::{clean, origin, page_allowed, program, safari, same_site, shown_path, Put, Ready, Session};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -434,7 +434,9 @@ fn same_url(a: &str, b: &str) -> bool {
 }
 
 /// Selects the tab, shows its frames to accessibility while `f` runs, and puts the page's roles back afterwards.
-fn with_frames<T>(window: u64, tab: u64, f: impl FnOnce(&mut Ax, &[Row], &str) -> Result<T, String>) -> Result<T, String> {
+fn with_frames<T>(asker: &Session, window: u64, tab: u64, f: impl FnOnce(&mut Ax, &[Row], &str) -> Result<T, String>) -> Result<T, String> {
+    // before anything is done to the window: its current tab is changed here
+    asker.may_use(window)?;
     super::secret::safari_select(window, tab)?;
     let (_, shown) = safari(window, tab, SHOW_FRAMES_JS)?;
     let shown = !shown.trim().is_empty() && shown.trim() != "0";
@@ -468,6 +470,7 @@ fn with_frames<T>(window: u64, tab: u64, f: impl FnOnce(&mut Ax, &[Row], &str) -
 
 /// A field in a frame (or split boxes), looked at when the person was asked; putting the value looks at it all again.
 pub struct Frame {
+    asker: Session,
     window: u64,
     tab: u64,
     expected: String,
@@ -480,9 +483,9 @@ pub struct Frame {
     origin: String,
 }
 
-pub fn frame_ready(kind: &str, window: u64, tab: u64, expected: &str, text: Option<&str>, nth: u64, boxes: Option<u64>, click: Option<&str>) -> Result<Ready, String> {
+pub fn frame_ready(asker: &Session, kind: &str, window: u64, tab: u64, expected: &str, text: Option<&str>, nth: u64, boxes: Option<u64>, click: Option<&str>) -> Result<Ready, String> {
     let secure = kind == "password";
-    let (pick, button, href) = with_frames(window, tab, |_ax, rows, href| {
+    let (pick, button, href) = with_frames(asker, window, tab, |_ax, rows, href| {
         let pick = pick_frame(rows, expected, text, nth, boxes, secure)?;
         let button = match click {
             Some(c) => Some((pick_button(rows, &pick.row.frames, c).map_err(String::from)?.label.clone(), c)),
@@ -535,6 +538,7 @@ pub fn frame_ready(kind: &str, window: u64, tab: u64, expected: &str, text: Opti
         rows,
         warnings,
         put: Put::Frame(Frame {
+            asker: asker.clone(),
             window,
             tab,
             expected: expected.to_string(),
@@ -557,7 +561,8 @@ impl Frame {
                 return Err(format!("nothing was filled: the code typed does not have {n} characters"));
             }
         }
-        with_frames(self.window, self.tab, |ax, rows, href| {
+        self.asker.may_use(self.window).map_err(|e| format!("nothing was filled: {e}"))?;
+        with_frames(&self.asker, self.window, self.tab, |ax, rows, href| {
             let pick = pick_frame(rows, &self.expected, self.text.as_deref(), self.nth, self.boxes, self.secure).map_err(|e| format!("nothing was filled: {e}"))?;
             if href != self.href || pick.d.origin != self.origin {
                 return Err("nothing was filled: the page or frame changed while the user was typing".to_string());
@@ -571,6 +576,8 @@ impl Frame {
                 }
                 None => (vec![pick.row.clone()], vec![value.to_string()]),
             };
+            // reading the frames takes seconds: looked at once more, next to the typing
+            self.asker.may_use(self.window).map_err(|e| format!("nothing was filled: {e}"))?;
             for (i, (row, v)) in fields.iter().zip(values.iter()).enumerate() {
                 if let Err(e) = ax.fill(row, v) {
                     return Err(match self.boxes {
@@ -581,6 +588,7 @@ impl Frame {
             }
             let mut out = json!({"host": pick.d.host, "page": pick.d.page_host, "filled": true});
             if let Some(click) = &self.click {
+                self.asker.may_use(self.window).map_err(|e| format!("filled, but the next step was not taken: {e}"))?;
                 let pressed = match pick_button(rows, &pick.row.frames, click) {
                     Ok(button) => ax.press(button).map(|_| format!("pressed “{}”", clean(&button.label, 60))),
                     Err(_) => Err(String::new()),

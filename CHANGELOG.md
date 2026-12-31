@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- A password or code asked for with `secret_request` could be filled into the Safari agent window of another session, which safari-mcp's own secret tool refused. The hub now refuses such a window before asking, and looks again before it types or presses. Needs a hub restart.
+
 ## [0.19.0] - 2026-12-31
 
 ### Fixed
