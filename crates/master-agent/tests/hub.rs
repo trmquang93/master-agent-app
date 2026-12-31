@@ -1576,6 +1576,15 @@ if sys.argv[1] == "-":
     sys.exit(1)
 open(d + "/osascript.in", "a").write(code + "\n")
 p = json.load(open(d + "/page.json"))
+if "currentTab" in code:
+    print(json.dumps({{"url": p["url"], "out": ""}}))
+    sys.exit(0)
+if "__smcpRoles" in code:
+    print(json.dumps({{"url": p["url"], "out": "0"}}))
+    sys.exit(0)
+if "iframes:" in code:
+    print(json.dumps({{"url": p["url"], "out": json.dumps({{"href": p.get("frame_href", p["url"]), "iframes": p.get("iframes", 1)}})}}))
+    sys.exit(0)
 if "dom" in p:
     r = subprocess.run(["node", d + "/dom.js", d], input=code, capture_output=True, text=True)
     sys.stderr.write(r.stderr)
@@ -1594,12 +1603,29 @@ print(json.dumps({{"url": url or p["url"], "out": json.dumps(out)}}))
 "#));
     // the Keychain is always a stand-in here: the real one can put a question on the screen
     script(&w.dir.join("security"), format!("#!/bin/sh\necho \"$@\" >> {dir}/security.args\n[ \"$1\" = delete-internet-password ] && exit 44\ncat >> {dir}/security.in\n"));
+    // Safari's process and the accessibility helper of a frame (axfill.m): rows come from ax.rows.json, every request on stdin is kept
+    script(&w.dir.join("pgrep"), "#!/bin/sh\necho 4242\n".into());
+    script(&w.dir.join("axfill"), format!(r#"#!/usr/bin/env python3
+import json, os, sys
+d = "{dir}"
+open(d + "/ax.args", "a").write(" ".join(sys.argv[1:]) + "\n")
+print(json.dumps({{"ok": True, "elements": json.load(open(d + "/ax.rows.json"))}}), flush=True)
+for line in sys.stdin:
+    open(d + "/ax.in", "a").write(line)
+    if os.path.exists(d + "/ax.error"):
+        print(json.dumps({{"ok": False, "error": open(d + "/ax.error").read()}}), flush=True)
+    else:
+        print(json.dumps({{"ok": True}}), flush=True)
+"#));
+    std::fs::write(w.dir.join("ax.rows.json"), "[]").unwrap();
     std::fs::write(w.dir.join("dom.js"), DOM).unwrap();
     page(w, "https://example.com/login", "example.com", json!("https://example.com/session"));
     vec![
         ("MASTER_AGENT_OSASCRIPT", w.dir.join("osascript").display().to_string()),
         ("MASTER_AGENT_SECURITY", w.dir.join("security").display().to_string()),
         ("MASTER_AGENT_KEYCHAIN", w.dir.join("test.keychain").display().to_string()),
+        ("MASTER_AGENT_PGREP", w.dir.join("pgrep").display().to_string()),
+        ("MASTER_AGENT_AXFILL", w.dir.join("axfill").display().to_string()),
     ]
 }
 
@@ -1652,9 +1678,12 @@ struct Asker(BufReader<UnixStream>);
 
 impl Asker {
     fn ask(w: &World, target: Value, timeout: u64) -> Asker {
+        Asker::ask_kind(w, "password", target, timeout)
+    }
+    fn ask_kind(w: &World, kind: &str, target: Value, timeout: u64) -> Asker {
         let s = UnixStream::connect(w.sock()).unwrap();
         s.set_read_timeout(Some(WAIT)).unwrap();
-        writeln!(&s, "{}", json!({"t": "secret", "kind": "password", "note": "the shop's \u{202e}password", "timeout": timeout, "target": target})).unwrap();
+        writeln!(&s, "{}", json!({"t": "secret", "kind": kind, "note": "the shop's \u{202e}password", "timeout": timeout, "target": target})).unwrap();
         Asker(BufReader::new(s))
     }
     fn page(w: &World) -> Asker {
@@ -1791,6 +1820,175 @@ fn a_secret_that_must_not_be_asked_for_is_not_and_one_not_answered_goes_nowhere(
     assert_eq!(w.log("osascript.in").matches("var V=").count(), 1, "only what was typed at the desk was ever filled");
     assert!(!viewer.events.iter().any(|e| e["ev"] == "secret"));
     let _ = viewer.request(json!({"op": "ping"}));
+}
+
+/// A page whose top document is `url` and whose frames are looked at as `frame_href` (its own address unless changed mid-flow).
+fn frame_page(w: &World, url: &str, frame_href: &str, iframes: u64) {
+    std::fs::write(w.dir.join("page.json"), json!({"url": url, "host": "", "action": null, "frame_href": frame_href, "iframes": iframes}).to_string()).unwrap();
+}
+fn frame_rows(w: &World, rows: Value) {
+    std::fs::write(w.dir.join("ax.rows.json"), rows.to_string()).unwrap();
+}
+fn frame_of(role: &str, subrole: &str, label: &str, frames: &[&str], i: i64) -> Value {
+    json!({"i": i, "role": role, "subrole": subrole, "label": label, "frames": frames})
+}
+
+/// Pass: a cross-origin frame's field is filled after the dialog names the frame's origin; the value only travels on the helper's stdin.
+#[test]
+fn a_secret_for_a_cross_origin_frame_shows_its_origin_and_is_filled_on_the_helper_stdin_only() {
+    let w = World::new("secframe");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    let top = "https://www.site.test/login";
+    let frame = "https://login.other.test/signin";
+    frame_page(&w, top, top, 1);
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &[top, frame], 0), frame_of("AXButton", "", "Sign in", &[top, frame], 1)]));
+    let mut phone = pair(&w.pairing_url("control"));
+    let asker = Asker::ask(&w, json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"}), 30);
+    let asked = phone.event("secret");
+    assert_eq!(asked["title"], "Type a password to fill in on login.other.test", "{asked}");
+    assert_eq!(
+        asked["rows"],
+        json!([["Site", "login.other.test"], ["Frame", "https://login.other.test"], ["Page", "https://www.site.test/login"], ["Field", "password “Password”"], ["Then", "nothing else: the field is only filled"]]),
+        "{asked}"
+    );
+    assert!(asked["warnings"].to_string().contains("That frame is another site than the page"), "{asked}");
+    until("the dialog", || (!w.log("dialog.pid").is_empty()).then_some(()));
+    let secret = "pa ss-Wörd'51234";
+    assert_eq!(phone.type_secret(&asked, secret)["ok"], true);
+    let done = phone.event("secret_done");
+    assert_eq!(done["status"], "done", "{done}");
+    let said = asker.answer();
+    assert_eq!(said, json!({"t": "secret", "ok": true, "status": "done", "host": "login.other.test", "page": "www.site.test", "filled": true}));
+
+    // the helper was asked for the tab's window and got the value only in its stdin request, after its frames were listed
+    assert!(w.log("ax.args").contains("ax 4242 7"), "{}", w.log("ax.args"));
+    let stdin = w.log("ax.in");
+    assert!(stdin.lines().any(|l| { let v: Value = serde_json::from_str(l).unwrap(); v["op"] == "fill" && v["value"] == "pa ss-Wörd'51234" }), "{stdin}");
+    assert!(!w.log("ax.args").contains("Wörd"), "the value is never an argument: {}", w.log("ax.args"));
+    assert!(w.log("osascript.in").contains("__smcpRoles"), "frames were shown to accessibility");
+    assert!(!w.log("osascript.in").contains("Wörd"), "the value never goes through Safari's page script: {}", w.log("osascript.in"));
+    assert!(!w.log("dialog.args").contains("Wörd") && w.log("dialog.args").contains("Frame: https://login.other.test"), "{}", w.log("dialog.args"));
+    for (what, text) in [("the phone's events", format!("{:?}", phone.events)), ("the answer", said.to_string()), ("the hub's files and log", kept_on_disk(&w))] {
+        assert!(!text.contains("Wörd") && !text.contains("51234"), "{what}: {text}");
+    }
+}
+
+/// Pass: split one-time-code boxes get one character each, the button is pressed, and a wrong-length code fills nothing.
+#[test]
+fn split_code_boxes_get_one_character_each_and_press_the_button() {
+    let w = World::new("secbox");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    let page_url = "https://shop.example.com/code";
+    frame_page(&w, page_url, page_url, 0);
+    let mut rows: Vec<Value> = (0..6).map(|i| frame_of("AXTextField", "", &format!("Digit {}", i + 1), &[page_url], i)).collect();
+    rows.push(frame_of("AXButton", "", "Verify", &[page_url], 6));
+    frame_rows(&w, Value::Array(rows));
+    let mut phone = pair(&w.pairing_url("control"));
+
+    let target = json!({"type": "page", "window": 7, "tab": 1, "boxes": 6, "frame": "any", "click": "Verify"});
+    let asker = Asker::ask_kind(&w, "otp", target.clone(), 30);
+    let asked = phone.event("secret");
+    assert_eq!(asked["title"], "Type a one-time code to fill in on shop.example.com", "{asked}");
+    assert_eq!(asked["rows"][3], json!(["Field", "6 code boxes"]), "{asked}");
+    assert_eq!(asked["rows"][4], json!(["Then", "the button “Verify” is pressed"]), "{asked}");
+    assert!(!asked["warnings"].to_string().contains("another site"), "{asked}");
+    until("the dialog", || (!w.log("dialog.pid").is_empty()).then_some(()));
+    assert_eq!(phone.type_secret(&asked, "123456")["ok"], true);
+    let done = phone.event("secret_done");
+    assert_eq!(done["status"], "done", "{done}");
+    let said = asker.answer();
+    assert_eq!(said, json!({"t": "secret", "ok": true, "status": "done", "host": "shop.example.com", "page": "shop.example.com", "filled": true, "action": "pressed “Verify”"}));
+    let stdin = w.log("ax.in");
+    let lines: Vec<Value> = stdin.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let fills: Vec<&Value> = lines.iter().filter(|v| v["op"] == "fill").collect();
+    assert_eq!(fills.len(), 6, "{stdin}");
+    for (i, f) in fills.iter().enumerate() {
+        assert_eq!(f["value"], (i + 1).to_string(), "{stdin}");
+        assert_eq!(f["i"], i, "{stdin}");
+    }
+    assert_eq!(lines.iter().filter(|v| v["op"] == "press" && v["i"] == 6).count(), 1, "{stdin}");
+
+    // a code of the wrong length is refused before the helper is asked again
+    frame_page(&w, page_url, page_url, 0);
+    let before = w.log("ax.in").len();
+    let asker = Asker::ask_kind(&w, "otp", target, 30);
+    let asked = phone.event("secret");
+    assert_eq!(phone.type_secret(&asked, "12345")["ok"], true);
+    assert_eq!(phone.event("secret_done")["status"], "failed");
+    let r = asker.answer();
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("does not have 6 characters"), "{r}");
+    assert_eq!(w.log("ax.in").len(), before, "nothing was typed");
+}
+
+/// Pass: what cannot be verified is refused before anyone is asked; a frame that changes while the user types gets nothing.
+#[test]
+fn a_frame_that_is_not_https_or_changes_while_typing_gets_nothing() {
+    let w = World::new("secbad");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    let top = "https://www.site.test/login";
+    frame_page(&w, top, top, 1);
+    let ask = |target: Value| Asker::ask(&w, target, 30);
+    // refused before anybody is asked (and before a phone is needed)
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &[top, ""], 0)]));
+    let r = ask(json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"})).answer();
+    assert_eq!(r["status"], "refused");
+    assert!(r["error"].as_str().unwrap().contains("cannot be established"), "{r}");
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Field", &[top, "http://login.other.test/"], 0)]));
+    let r = ask(json!({"type": "page", "window": 7, "tab": 1, "text": "Field", "frame": "any"})).answer();
+    assert!(r["error"].as_str().unwrap().contains("not https"), "{r}");
+    // a shadow root (no frame) is not the site the caller named for it
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Field", &[top], 0)]));
+    let r = ask(json!({"type": "page", "window": 7, "tab": 1, "text": "Field", "frame": "login.other.test"})).answer();
+    assert!(r["error"].as_str().unwrap().contains("not the page's site"), "{r}");
+    // two frames of other sites with the same label, none named: refused rather than guessed
+    frame_rows(&w, json!([
+        frame_of("AXTextField", "AXSecureTextField", "Password", &[top, "https://a.other.test/"], 0),
+        frame_of("AXTextField", "AXSecureTextField", "Password", &[top, "https://b.third.test/"], 1)
+    ]));
+    let r = ask(json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"})).answer();
+    assert!(r["error"].as_str().unwrap().contains("several frames of other sites match"), "{r}");
+    // parameters that do not go together
+    let r = ask(json!({"type": "page", "window": 7, "tab": 1, "selector": "#pass", "frame": "any"})).answer();
+    assert!(r["error"].as_str().unwrap().contains("named by text"), "{r}");
+    let r = Asker::ask_kind(&w, "password", json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "boxes": 6, "frame": "any"}), 30).answer();
+    assert!(r["error"].as_str().unwrap().contains("boxes is for one-time codes"), "{r}");
+    let r = ask(json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"})).answer();
+    assert_eq!(r["status"], "refused", "{r}");
+    assert_eq!(w.log("ax.in").len(), 0, "nothing was typed");
+
+    // the frame changes while the person is typing: nothing is filled
+    let mut phone = pair(&w.pairing_url("control"));
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &[top, "https://login.other.test/signin"], 0)]));
+    let asker = ask(json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"}));
+    let asked = phone.event("secret");
+    assert_eq!(asked["rows"][1], json!(["Frame", "https://login.other.test"]));
+    until("the dialog", || (!w.log("dialog.pid").is_empty()).then_some(()));
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &[top, "https://login.evil.test/signin"], 0)]));
+    assert_eq!(phone.type_secret(&asked, "hunter2")["ok"], true);
+    assert_eq!(phone.event("secret_done")["status"], "failed");
+    let r = asker.answer();
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("changed while the user was typing"), "{r}");
+    assert_eq!(w.log("ax.in").len(), 0, "no fill request was sent");
+
+    // the top page's address changes while the person is typing: also nothing
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &[top, "https://login.other.test/signin"], 0)]));
+    frame_page(&w, top, top, 1);
+    let dialogs = w.log("dialog.args").matches("Frame: https://login.other.test").count();
+    let asker = ask(json!({"type": "page", "window": 7, "tab": 1, "text": "Password", "frame": "any"}));
+    let asked = phone.event("secret");
+    until("the second dialog", || (w.log("dialog.args").matches("Frame: https://login.other.test").count() > dialogs).then_some(()));
+    frame_page(&w, top, "https://www.site.test/other", 1);
+    frame_rows(&w, json!([frame_of("AXTextField", "AXSecureTextField", "Password", &["https://www.site.test/other", "https://login.other.test/signin"], 0)]));
+    assert_eq!(phone.type_secret(&asked, "hunter2")["ok"], true);
+    assert_eq!(phone.event("secret_done")["status"], "failed");
+    let r = asker.answer();
+    assert!(r["error"].as_str().unwrap().contains("changed while the user was typing"), "{r}");
+    assert_eq!(w.log("ax.in").len(), 0);
 }
 
 #[test]
