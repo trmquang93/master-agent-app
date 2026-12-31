@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-31
+
 ### Fixed
 - `secret_request` refused a one-time code or password inside an iframe WebKit hides behind a role (as on Apple's App Store Connect sign-in): the scripts that take the role off and put it back had a top-level `return`, which Safari's `doJavaScript` runs as nothing (it returns null), and the count it returns is a number the hub read as empty, so it never waited for WebKit to rebuild the accessibility tree and refused with "the address of the document that holds the field cannot be established". Both scripts now run as one expression and Safari's answer is read whatever its type; the frame is waited for before asking. Needs a hub restart.
 
@@ -442,6 +444,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.19.2]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.2
 [0.19.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.1
 [0.19.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.0
 [0.18.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.18.0
