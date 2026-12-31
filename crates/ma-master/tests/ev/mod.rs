@@ -69,7 +69,16 @@ impl E {
         E::build(master_extra, &[], EventsCfg { confirm: Duration::from_millis(1500), ..fast_cfg() }, true)
     }
 
+    /// A master pane that is Codex (tests/fake_codex.py, the real TUI screens, hooks read from the window's own profile).
+    pub fn codex_master(master_extra: &[(&str, &str)], worker_extra: &[(&str, &str)], cfg: EventsCfg) -> E {
+        E::build_with(master_extra, worker_extra, cfg, false, true)
+    }
+
     fn build(master_extra: &[(&str, &str)], worker_extra: &[(&str, &str)], cfg: EventsCfg, wake_events: bool) -> E {
+        E::build_with(master_extra, worker_extra, cfg, wake_events, false)
+    }
+
+    fn build_with(master_extra: &[(&str, &str)], worker_extra: &[(&str, &str)], cfg: EventsCfg, wake_events: bool, codex: bool) -> E {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let hook = root.join("hook");
@@ -78,7 +87,7 @@ impl E {
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let sock = root.join("s.sock");
-        let m = Manager::new(Config { exe: hook, sock: Some(sock.clone()), paste_pause_ms: 150, wake_events, ..Config::default() });
+        let m = Manager::new(Config { exe: hook.clone(), sock: Some(sock.clone()), paste_pause_ms: 150, wake_events, ..Config::default() });
         let notes = Arc::new(FakeNotes::new(repo.join(".claude/session-bridge-notes"), FOCUS));
         let base = |log: &str| -> BTreeMap<String, String> {
             let mut env = BTreeMap::new();
@@ -134,14 +143,19 @@ impl E {
             .hook(Arc::new(workers.clone()))
             .hook(Arc::new(events.clone()));
         server::serve_with(m.clone(), server::bind(&sock).unwrap(), Arc::new(router));
+        let (argv, agent, session) = if codex {
+            let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_codex.py");
+            let base = vec!["python3".to_string(), "-I".into(), fake.display().to_string()];
+            let penv: BTreeMap<String, String> = [("PATH", std::env::var("PATH").unwrap()), ("HOME", root.display().to_string())].map(|(k, v)| (k.to_string(), v)).into();
+            ma_agent::codex::profile::ensure(&base, &hook, &penv).unwrap();
+            let mut a = base;
+            a.extend(["-p", "master-agent", "--no-daemon", "-s", "workspace-write", "-a", "on-request"].map(String::from));
+            (a, ma_proto::AgentKind::Codex, Some("msid-codex".to_string()))
+        } else {
+            (vec!["python3".into(), "-I".into(), fake_path().display().to_string(), "--settings".into(), m.master_hook_settings()], ma_proto::AgentKind::Claude, None)
+        };
         let master = m
-            .spawn(SpawnReq {
-                name: "master".into(),
-                argv: vec!["python3".into(), "-I".into(), fake_path().display().to_string(), "--settings".into(), m.master_hook_settings()],
-                cwd: root.display().to_string(),
-                env: master_env.clone(),
-                ..SpawnReq::default()
-            })
+            .spawn(SpawnReq { name: "master".into(), argv, cwd: root.display().to_string(), env: master_env.clone(), agent, session, ..SpawnReq::default() })
             .unwrap()
             .id;
         m.master.store(master, std::sync::atomic::Ordering::SeqCst);

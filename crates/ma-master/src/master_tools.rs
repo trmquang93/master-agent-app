@@ -5,7 +5,7 @@
 //! The `user_quote` check (taking over another master's focus) goes through [`QuoteGate`]; the daemon installs lane E's ma-guard gate ([`crate::GuardGate`]).
 use crate::master_notes::NotesAdapter;
 use crate::worker::{QuoteGate, WorkerLayer};
-use crate::worker_transcript::typed_check;
+use crate::worker_transcript::{codex_typed_check, typed_check};
 use ma_notes::pyutil::{gs, squash};
 use ma_notes::{Notes, SessionsArg};
 use ma_proto::tool::{CallCtx, Role, ToolLayer, ToolOut};
@@ -437,10 +437,16 @@ impl ToolLayer for MasterLayer {
     /// The master's turns keep its focus alive (focus.py heartbeat): a skill master sees it attached, and TAKEN_OVER when another has it.
     fn on_hook(&self, ctx: &CallCtx, event: &str, payload: &Value) -> Option<ma_proto::tool::HookReply> {
         if ctx.role == Role::Master && event == "UserPromptSubmit" {
-            // no transcript, no telling who made it: it is never called the user's
+            // no transcript, no telling who made it: it is never called the user's. Codex's rollout says who started the turn
+            // (`task_started.turn_attribution`): only a typed prompt (`turn_trigger` "user") that is that turn's words counts.
             if let (Some(l), Some(transcript)) = (&self.ledger, payload["transcript_path"].as_str()) {
                 let prompt = payload["prompt"].as_str().unwrap_or("");
-                l.record_submitted(ctx.pane, prompt, typed_check(transcript.into(), prompt.into()));
+                let check = if payload["agent"] == "codex" {
+                    codex_typed_check(transcript.into(), prompt.into(), payload["turn_id"].as_str().unwrap_or("").to_string())
+                } else {
+                    typed_check(transcript.into(), prompt.into())
+                };
+                l.record_submitted(ctx.pane, prompt, check);
             }
         }
         if ctx.role == Role::Master && matches!(event, "UserPromptSubmit" | "Stop") {

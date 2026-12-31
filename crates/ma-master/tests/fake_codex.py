@@ -59,6 +59,9 @@ ROLLOUT = os.path.join(HOME, "sessions", "rollout-%s.jsonl" % SID)
 os.makedirs(os.path.dirname(ROLLOUT), exist_ok=True)
 WORK = float(os.environ.get("FAKE_WORK_S", "1"))
 MODE = os.environ.get("FAKE_MODE", "idle")
+# who started each turn (`task_started.turn_attribution.turn_trigger`): "user" for a typed prompt, e.g. "goal" for automation
+TRIGGER = os.environ.get("FAKE_TRIGGER", "user")
+TURN = {"n": 0, "id": ""}
 fd = sys.stdin.fileno()
 tty.setraw(fd)
 
@@ -73,8 +76,8 @@ def record(kind, payload):
         f.write(json.dumps({"timestamp": now(), "type": kind, "payload": payload}) + "\n")
 
 
-def item(it):
-    record("event_msg", {"type": "item_completed", "turn_id": "t", "item": it})
+def item(it, turn_id="t"):
+    record("event_msg", {"type": "item_completed", "turn_id": turn_id, "item": it})
 
 
 def hook(event, **extra):
@@ -163,9 +166,13 @@ def submit():
     if not state["started"]:  # Codex says the session started with its first prompt
         state["started"] = True
         hook("SessionStart", source="resume" if resume else "startup")
+    TURN["n"] += 1
+    TURN["id"] = "turn-%d-%d" % (os.getpid(), TURN["n"])
+    record("event_msg", {"type": "task_started", "turn_id": TURN["id"],
+                         "turn_attribution": {"turn_id": TURN["id"], "turn_trigger": TRIGGER, "parent_turn_id": None, "initiating_agent_path": None, "root_turn_id": TURN["id"]}})
     turn_context()
-    hook("UserPromptSubmit", prompt=text)
-    item({"type": "UserMessage", "id": "u%f" % time.time(), "content": [{"type": "text", "text": text}]})
+    hook("UserPromptSubmit", prompt=text, turn_id=TURN["id"])
+    item({"type": "UserMessage", "id": "u%f" % time.time(), "content": [{"type": "text", "text": text}]}, TURN["id"])
     state["busy_until"] = time.time() + WORK
     if MODE == "approve":
         state["mode"], state["busy_until"] = "approve", 0.0

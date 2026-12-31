@@ -383,7 +383,7 @@ The update check, and what you pair. If you pair the phone app, the [hub](docs/h
 <details>
 <summary><b>Does it work with Codex CLI, Gemini CLI, OpenCode, Aider?</b></summary>
 
-Codex CLI as a worker: yes, since v0.14.0 (`worker_start` with `agent: "codex"`). Codex as the master, and Gemini CLI, OpenCode and Aider: not yet; see the [roadmap](docs/ROADMAP.md).
+Codex CLI as a worker: yes, since v0.14.0 (`worker_start` with `agent: "codex"`). Codex CLI as the master: v1, `master-agent -- codex ...` (no resume after a window restart and no guard; see [docs/codex-master.md](docs/codex-master.md)). Gemini CLI, OpenCode and Aider: not yet; see the [roadmap](docs/ROADMAP.md).
 
 </details>
 
