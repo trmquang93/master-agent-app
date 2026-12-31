@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-31
+
 ### Fixed
 - A password or code asked for with `secret_request` could be filled into the Safari agent window of another session, which safari-mcp's own secret tool refused. The hub now refuses such a window before asking, and looks again before it types or presses. Needs a hub restart.
 - A worker whose turn ended on an API error ("Server error mid-response" and the like) raised no event: claude runs its `StopFailure` hook then, not `Stop`, and the window did not listen for it. The master now gets a `STOPPED` that says so, the window shows a warning, and the pane is not busy. Nothing is typed into the worker. Needs a window restart.
@@ -434,6 +436,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.19.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.1
 [0.19.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.0
 [0.18.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.18.0
 [0.17.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.17.0
