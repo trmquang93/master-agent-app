@@ -1463,10 +1463,17 @@ impl Inner {
     // -- hooks ----------------------------------------------------------------------------------------------------------
     /// A job worker's end is told by its RESULT (job_report), a worker the tool is stopping by nobody.
     fn is_job_or_stopping(&self, name: &str) -> bool {
+        self.meta_flag(name, "stopped") || (self.meta_flag(name, "job") && !self.meta_flag(name, "job_done"))
+    }
+
+    fn is_stopping(&self, name: &str) -> bool {
+        self.meta_flag(name, "stopped")
+    }
+
+    fn meta_flag(&self, name: &str, key: &str) -> bool {
         let Ok(d) = folder(&self.notes.root(), name) else { return false };
         let Ok(Some(meta)) = load_json(&meta_path(&d)) else { return false };
-        let t = |k: &str| meta.get(k).map_or(false, |v| v.as_bool().unwrap_or(false));
-        t("stopped") || (t("job") && !t("job_done"))
+        meta.get(key).and_then(Value::as_bool).unwrap_or(false)
     }
 
     /// The text of a worker's RESULT: the PRs it opened first (PR #N url (draft|ready), MR !N for GitLab; its hooks told us, see worker_prs.rs),
@@ -1504,6 +1511,22 @@ impl Inner {
             return;
         }
         self.push("STOPPED", &[name, host_of(payload), local_stamp(), said]);
+    }
+
+    /// A worker's turn ended on an API error (claude runs StopFailure then, never Stop). Told as its STOPPED, so it takes the place of an
+    /// earlier stop in one message; also for a job (it has no report to give) and after a report or a question (the turn went on and broke).
+    /// Nothing is typed into the worker: a "continue" could meet the user's own draft, and an error that stays would be retried forever.
+    fn worker_failed(&self, pane: u32, payload: &Value) {
+        let name = self.pane_name(pane);
+        if name.is_empty() || self.is_stopping(&name) {
+            return;
+        }
+        self.called.lock().unwrap().remove(&name);
+        let kind = payload["error"].as_str().unwrap_or("unknown");
+        let error = payload["last_assistant_message"].as_str().unwrap_or("");
+        let said = format!("[stopped on an API error ({kind}): the turn is NOT finished; worker_send \"continue\" resumes it, if the error repeats tell the user] {error}");
+        self.push("STOPPED", &[name.clone(), host_of(payload), local_stamp(), excerpt(&said, self.cfg.text_chars)]);
+        self.m.notify(Some(pane), format!("{name} stopped on an API error ({kind})"), "warn".into());
     }
 
     /// The master's claude started a session. A fresh one (startup) or an emptied one (/clear) has no focus: the hook answers with claude's
@@ -1882,6 +1905,7 @@ impl ToolLayer for EventsLayer {
         }
         match (ctx.role, event) {
             (Role::Worker, "Stop") => i.worker_stop(ctx.pane, payload),
+            (Role::Worker, "StopFailure") => i.worker_failed(ctx.pane, payload),
             (Role::Worker, "UserPromptSubmit") => i.worker_prompt(ctx.pane, payload),
             // only noted: no reply, so claude shows its dialog as ever
             (Role::Worker, "PermissionRequest") => {
@@ -1894,7 +1918,7 @@ impl ToolLayer for EventsLayer {
             }
             // The home screen reports the end of a claude it started (no session id in its payload): an ask not typed yet died with it.
             (Role::Master, "SessionEnd") if payload["session_id"].as_str().map_or(true, str::is_empty) => *i.session.lock().unwrap() = None,
-            (Role::Worker, "Notification") | (Role::Master, "Stop") | (Role::Master, "Notification") => i.poke(),
+            (Role::Worker, "Notification") | (Role::Master, "Stop" | "StopFailure") | (Role::Master, "Notification") => i.poke(),
             _ => {}
         }
         None

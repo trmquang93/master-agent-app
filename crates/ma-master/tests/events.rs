@@ -109,6 +109,23 @@ fn a_restart_does_not_repeat_what_was_delivered_and_still_delivers_what_was_not(
     c.stop();
 }
 
+/// Pass: a worker whose turn ends on an API error (claude runs StopFailure, no Stop) is told to the master as stopped on that error, a job
+/// too, and its pane no longer counts as busy; nothing is typed into it.
+#[test]
+fn a_worker_stopped_by_an_api_error_is_told_and_not_busy() {
+    let e = E::with(&[], &[("FAKE_API_ERROR", "1")], fast_cfg());
+    e.start("api", "the brief");
+    e.start_job("jobby", "the brief");
+    for name in ["api", "jobby"] {
+        let told = format!("STOPPED\t{name}\t");
+        e.until(name, || e.bus_lines().iter().any(|l| l.starts_with(&told) && l.contains("API error (server_error)") && l.contains("Server error mid-response")));
+        let s = e.m.pane(e.worker_pane(name)).unwrap().state();
+        assert_eq!((&s["signals"]["s1_busy"], &s["signals"]["stops"]), (&json!(false), &json!(1)), "{s}");
+        e.until("idle", || e.m.pane(e.worker_pane(name)).unwrap().state()["ui"] == "idle");
+    }
+    assert_eq!(e.workers_got().len(), 2, "only the two briefs: no automatic continue");
+}
+
 #[test]
 fn what_the_user_types_in_a_worker_pane_is_user_msg_what_the_tool_typed_is_not() {
     let e = E::new();
