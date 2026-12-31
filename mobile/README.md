@@ -9,7 +9,13 @@ Watch your masters and workers, answer their questions and send them messages fr
 1. On the Mac: `Ctrl-]` then `m`, then `s` (control) or `v` (view only). A QR code appears.
 2. In the app: **Pair a Mac**, point the camera at the code.
 
-On an iPad or a wide screen the columns follow the window: masters, workers and chat from 1100 pt wide; workers and chat, with the masters in a sidebar, from 700 pt; one screen at a time below that.
+On an iPad or a wide screen the columns follow the window: masters, the master's chat and a Workers sidebar on the right from 1100 pt wide; the chat and the Workers sidebar, with the masters in a sidebar, from 700 pt; one screen at a time below that. The Workers button on the chat header shows or hides the Workers sidebar.
+
+## Dictate a message
+
+Tap the microphone in the message box (iPhone, iPad and Android), speak Vietnamese or English, and tap Stop (or the microphone again). The words land in the message box to edit and send. The model runs on the phone: the recording never leaves it and is not kept.
+
+The app does not ship the models (tinyasr, Apache-2.0, about 75 MB): the first time, the microphone offers to download them, and **Settings** > **Dictation** downloads, resumes or cancels the download or deletes the models. They are fetched from the pinned upstream release on huggingface.co and checked by size and sha256; afterwards dictation works offline. For the Rust tests, `./fetch-stt-models.sh` puts the packs in `assets/stt` (not in git; see `assets/stt/README.md` and `THIRD_PARTY_NOTICES`).
 
 ## Home Screen widget
 

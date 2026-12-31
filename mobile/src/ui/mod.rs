@@ -5,6 +5,7 @@ mod account;
 mod anywhere;
 mod cards;
 mod chat;
+mod dictation;
 pub(crate) use chat::blocked;
 pub(crate) use form::{field_id, sendable};
 mod ended;
@@ -370,12 +371,13 @@ fn overlays(app: &Phone, p: &mut P) {
         Some(Sheet::Account(s)) => account::draw(app, p, s, left, width),
         Some(Sheet::Subscribe) => anywhere::sheet(app, p, left, width),
         Some(Sheet::Usage { mac, master }) => usage::draw(app, p, mac, master, left, width),
+        Some(Sheet::Dictation) => dictation::show(app, p, left, width),
         None => {}
     }
 }
 
 /// A panel from the bottom over a dimmed screen; its top.
-fn sheet(p: &mut P, left: f32, width: f32, h: f32) -> f32 {
+pub(super) fn sheet(p: &mut P, left: f32, width: f32, h: f32) -> f32 {
     let v = p.ui.viewport;
     let y = v.h - h;
     let c = p.c;
@@ -517,6 +519,7 @@ pub fn autoplay(app: &mut Phone, n: u32, cx: &mut Cx) {
         4 => vec![shop(2)],
         5 => vec![Action::Tab(Tab::Items)],
         6 => vec![Action::Tab(Tab::Settings)],
+        7 => vec![Action::OpenMaster("sample-mbp".into(), "shop".into()), Action::Workers("sample-mbp".into(), "shop".into())],
         _ => vec![],
     };
     for s in steps {

@@ -27,7 +27,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
         nav(p, r, "Gone", "This pane is closed", c.dim, !tablet, 0.0);
         return;
     };
-    let name = if pane.pane == master.master_pane { "Master" } else { &pane.name };
+    let is_master = pane.pane == master.master_pane;
     let (state, col) = if mac.net != Net::Online {
         ("Offline", c.busy_t)
     } else if pane.ask.is_some() {
@@ -39,15 +39,71 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
     } else {
         ("Idle", c.idle_t)
     };
-    // beside the workers, the ring is in their bar already
-    let ring = if tablet { 0.0 } else { super::usage::RING_W + 8.0 };
-    let top = nav(p, r, name, &format!("{state} · {} · {}", master.name, mac.saved.name), col, !tablet, ring);
+    // the master's chat wears the master's own header: its name, Mac and folder, the link's pill and the usage ring
+    let (top0, ring_x) = if tablet {
+        let cls = super::class(app.screen_size.get().0);
+        let sub = if is_master {
+            if !pane.alive() {
+                format!("Ended · {} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0))
+            } else {
+                format!("{} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0))
+            }
+        } else {
+            format!("{state} · {} · {}", master.name, mac.saved.name)
+        };
+        let (title, sub_c) = if is_master { (master.name.as_str(), if pane.alive() { c.dim } else { c.faint }) } else { (pane.name.as_str(), col) };
+        tablet_header(app, p, r, cls, mac, master, key, title, &sub, sub_c)
+    } else if is_master {
+        let (word, state, ms) = super::master::conn_of(mac);
+        // a narrow phone keeps the word and the dot: with the round trip the folder under the name would be cut
+        let rtt = if r.w < 420.0 { "" } else { ms.as_str() };
+        let pill_w = measure(word, 12.0, true) + if rtt.is_empty() { 0.0 } else { measure(rtt, 12.0, false) + 5.0 } + 34.0;
+        let right = pill_w + 8.0 + super::usage::RING_W;
+        let sub = if !pane.alive() {
+            format!("Ended · {} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0))
+        } else {
+            format!("{} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0))
+        };
+        let top = nav(p, r, &master.name, &sub, if pane.alive() { c.dim } else { c.faint }, true, right);
+        p.conn(word, rtt, state, r.right() - 14.0, r.y + 13.0);
+        (top, r.right() - 14.0 - pill_w - super::usage::RING_W)
+    } else {
+        let ring = super::usage::RING_W + 8.0;
+        let top = nav(p, r, &pane.name, &format!("{state} · {} · {}", master.name, mac.saved.name), col, true, ring);
+        (top, r.right() - ring)
+    };
+    // beside the columns the ring is what the bar knows before anything is opened; the session itself stays hidden
+    if tablet {
+        super::usage::ring(app, p, ring_x, r.y, mac, &key.master);
+    }
     if app.locked() {
         return locked(p, r, key, app.android);
     }
     if !tablet {
-        super::usage::ring(app, p, r.right() - ring, r.y, mac, &key.master);
+        super::usage::ring(app, p, ring_x, r.y, mac, &key.master);
     }
+    let mut under = top0;
+    if is_master && !tablet {
+        let sy = r.y + under + 10.0;
+        let sh = super::master::strip(app, p, &key.mac, &key.master, r.x + 16.0, sy, r.w - 32.0);
+        under += 10.0 + sh + 10.0;
+    }
+    let mut area_top = r.y + under;
+    if is_master {
+        if tablet {
+            area_top += 10.0;
+        }
+        if mac.net != Net::Online {
+            let bh = super::master::offline(p, r.x + 16.0, area_top, r.w - 32.0, mac);
+            area_top += bh + 10.0;
+        }
+        if mac.upgrade.is_some() {
+            let who = if mac.upgrade.as_deref() == Some("mac") { "master-agent on this Mac" } else { "This app" };
+            let h = p.para(&format!("{who} is too old: you can read, not answer."), r.x + 20.0, area_top, r.w - 40.0, 13.0, false, c.busy_t, 3, L);
+            area_top += h + 10.0;
+        }
+    }
+    let top = area_top - r.y;
     let bottom_inset = p.ui.insets.bottom;
     // the message box and what is over it: no wider than they read well
     let cw = (r.w - 24.0).min(COMPOSER_W);
@@ -88,6 +144,56 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
         };
         composer(app, p, key, cx, y + above, cw, "Message");
     }
+}
+
+/// The header of the chat column in a wide window: the sidebar button at two columns, the master's or the worker's name,
+/// the Workers button that puts its sidebar away, the link's pill and the usage ring.
+#[allow(clippy::too_many_arguments)]
+fn tablet_header(app: &Phone, p: &mut P, r: Rect, cls: u8, mac: &Mac, master: &Master, key: &Key, title: &str, sub: &str, sub_c: u32) -> (f32, f32) {
+    let c = p.c;
+    let (word, state, ms) = super::master::conn_of(mac);
+    let rtt = if r.w < 360.0 { "" } else { ms.as_str() };
+    // at two columns a narrow chat column has no room for the pill: the ring and the Workers button stay
+    let pill_w = if cls == 2 && r.w < 520.0 {
+        0.0
+    } else {
+        measure(word, 12.0, true) + if rtt.is_empty() { 0.0 } else { measure(rtt, 12.0, false) + 5.0 } + 34.0
+    };
+    let asks = if mac.net != Net::Online { 0 } else { master.workers().filter(|x| x.alive() && x.ask.is_some()).count() };
+    let tw = 9.0 + 16.0 + 6.0 + measure("Workers", 13.0, true) + 8.0 + if asks > 0 { 18.0 + 8.0 } else { 12.0 };
+    let ring_x = r.right() - 14.0 - super::usage::RING_W;
+    let pill_right = ring_x - 8.0;
+    let t_right = (if pill_w > 0.0 { pill_right - pill_w - 8.0 } else { pill_right }) - 8.0;
+    let t_left = t_right - tw;
+    let x = if cls == 2 {
+        let bx = r.x + lead(p, 10.0);
+        p.fill(bx, r.y + 8.0, 36.0, 36.0, 10.0, c.raised);
+        p.ic("sidebar", bx + 8.0, r.y + 16.0, 20.0, c.fg);
+        p.hit(bx - 4.0, r.y + 4.0, 44.0, 44.0, "Masters", Action::Sidebar);
+        bx + 46.0
+    } else {
+        r.x + lead(p, 18.0)
+    };
+    let room = (t_left - 8.0 - x).max(0.0);
+    p.t(title, x, r.y + 5.0, room, 17.0, true, c.fg, L);
+    p.t(sub, x, r.y + 27.0, room, 13.0, false, sub_c, L);
+    // the Workers button: toggles the right sidebar; orange while it is put away and a worker waits
+    let hot = !app.workers_open && asks > 0;
+    let ty = r.y + 9.0;
+    p.boxed(t_left, ty, tw, 36.0, 18.0, if hot { mix(c.alert, c.surface, 0.09) } else { c.surface }, if hot { mix(c.alert, c.line, 0.40) } else { c.line2 });
+    p.ic("items", t_left + 9.0, ty + 10.0, 16.0, c.fg);
+    p.t("Workers", t_left + 31.0, ty + 9.0, 70.0, 13.0, true, c.fg, L);
+    if asks > 0 {
+        p.dot(t_left + tw - 26.0, ty + 9.0, 18.0, c.alert);
+        p.t(&asks.min(99).to_string(), t_left + tw - 26.0, ty + 9.5, 18.0, 11.0, true, 0xFFFFFFFF, C);
+    }
+    let label = if asks > 0 { format!("Workers, {asks} need you") } else { "Workers".to_string() };
+    p.hit(t_left, ty, tw, 36.0, &label, Action::Workers(key.mac.clone(), key.master.clone()));
+    p.fill(r.x, r.y + 52.0, r.w, 1.0, 0.0, c.line);
+    if pill_w > 0.0 {
+        p.conn(word, rtt, state, pill_right, r.y + 13.0);
+    }
+    (53.0, ring_x)
 }
 
 /// A session Face ID has not opened: nothing of it is drawn.
@@ -1288,7 +1394,7 @@ pub(crate) fn blocked(app: &Phone, key: &Key) -> Option<&'static str> {
 const THUMB_ROW: f32 = 66.0;
 
 fn draft_lines(app: &Phone, key: &Key, w: f32) -> usize {
-    app.drafts.get(key).map_or(1, |d| if d.is_empty() { 1 } else { wrap(d, w - 108.0, 16.0, false).len() }).clamp(1, 5)
+    app.drafts.get(key).map_or(1, |d| if d.is_empty() { 1 } else { wrap(d, w - 145.0, 16.0, false).len() }).clamp(1, 5)
 }
 
 pub fn composer_height(app: &Phone, p: &P, key: &Key, w: f32) -> f32 {
@@ -1346,8 +1452,29 @@ pub fn composer(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32, hint:
     p.ic("plus", x + 15.0, y + h - 35.0, 20.0, c.fg);
     p.hit(x + 3.0, y + h - 46.0, 44.0, 44.0, "Add", Action::Attach);
     let draft = app.drafts.get(key).map(String::as_str).unwrap_or("");
+    // dictation: the microphone left of Send, which becomes Stop while it listens
+    let mx = x + w - 83.0;
+    let (mdot, micon, mink, mlabel) = if app.stt.active(key) {
+        (c.badge, c.on_primary, "stop", if app.stt.listening(key) { "Stop Dictation" } else { "Starting Dictation" })
+    } else if app.stt.transcribing(key) {
+        (c.raised, c.faint, "mic", "")
+    } else {
+        (c.raised, c.fg, "mic", "Dictate")
+    };
+    p.dot(mx, y + h - 43.0, 36.0, mdot);
+    p.ic(mink, mx + 8.0, y + h - 35.0, 20.0, micon);
+    if !mlabel.is_empty() {
+        p.hit(mx - 4.0, y + h - 47.0, 44.0, 44.0, mlabel, Action::Mic);
+    }
+    let hint = if draft.is_empty() && app.stt.listening(key) {
+        "Listening…"
+    } else if draft.is_empty() && app.stt.transcribing(key) {
+        "Transcribing…"
+    } else {
+        hint
+    };
     // the field is as tall as the box, so a long press or a cursor drag anywhere beside the text is the field's
-    let area = Rect::new(x + 50.0, y, w - 100.0, h);
+    let area = Rect::new(x + 50.0, y, w - 137.0, h);
     p.ui.text_area(&field_id(key), area, draft, hint, AreaStyle { size: 16.0, line_h: LINE_H, pad_x: 4.0, pad_y: (h - lines as f32 * LINE_H) / 2.0, max_lines: lines, color: c.fg, placeholder: c.faint });
     let on = !draft.trim().is_empty() || !app.photos.is_empty() || !app.attached.is_empty();
     p.dot(x + w - 43.0, y + h - 43.0, 36.0, if on { c.primary } else { c.raised });

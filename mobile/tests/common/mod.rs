@@ -16,14 +16,25 @@ pub fn start(name: &str) -> App {
 }
 
 pub fn start_sized(name: &str, w: f32, h: f32) -> App {
+    start_with(name, |_| {}, w, h)
+}
+
+/// Like `start`, with `prepare` run on the app's fresh data folder before the app opens it (e.g. models on disk).
+pub fn start_with(name: &str, prepare: impl FnOnce(&std::path::Path), w: f32, h: f32) -> App {
     let dir = std::env::temp_dir().join(format!("ma-mobile-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    prepare(&dir);
     let mut rt = Runtime::<Phone>::new(dir.to_str().unwrap());
     rt.resize(w, h, Insets { top: 59.0, left: 0.0, bottom: 34.0, right: 0.0 });
     let mut app = App { rt, dir };
     app.settle();
     app
+}
+
+/// The usual phone size, with `prepare` run on the fresh data folder first.
+pub fn started(name: &str, prepare: impl FnOnce(&std::path::Path)) -> App {
+    start_with(name, prepare, 393.0, 852.0)
 }
 
 impl App {

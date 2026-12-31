@@ -98,7 +98,7 @@ fn a_worker_row_opens_the_worker_and_the_card_opens_the_master() {
     assert_eq!(app.rt.app.open_chat(), Some(&Key::new("sample-mbp", "shop", 4)));
     let mut app = two_busy("cards-taps-master", PHONE.0, PHONE.1);
     app.tap("master:sample-mbp/shop");
-    assert_eq!(app.rt.app.nav.top(), &Screen::Master("sample-mbp".into(), "shop".into()));
+    assert_eq!(app.rt.app.nav.top(), &Screen::Chat(Key::new("sample-mbp", "shop", 1)));
 }
 
 #[test]
