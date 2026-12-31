@@ -296,6 +296,8 @@ struct State {
     push_at: Option<String>,
     /// a secret is being asked for: one at a time
     asking: bool,
+    /// secret requests still waiting to learn which pane they come from
+    naming: usize,
     secret: Option<Asked>,
     /// when each pane asked (by the pid of the pane's process; 0: not from a pane)
     asks: HashMap<u32, Vec<Instant>>,
@@ -423,6 +425,7 @@ pub fn run(opts: Options, push: Box<dyn Push>, stop: &dyn Fn() -> bool) -> std::
             push_at: push.url().map(String::from),
             asking: false,
             secret: None,
+            naming: 0,
             asks: HashMap::new(),
             refused: Vec::new(),
             blocked: HashSet::new(),
@@ -587,7 +590,7 @@ impl Hub {
     /// it had one before, else after the wait for a first code.
     fn leave_if_idle(&self, st: &mut State) {
         let Some(wait) = self.opts.wait else { return };
-        if st.asking && st.devices.is_empty() && st.code.is_none() {
+        if (st.asking || st.naming > 0) && st.devices.is_empty() && st.code.is_none() {
             return;
         }
         if !st.devices.is_empty() || st.code.is_some() {
@@ -1310,6 +1313,28 @@ fn who(st: &State, pid: Option<u32>) -> (String, u32) {
     (window.map(|s| format!("a pane of {}", secret::clean(&s.name, 60))).unwrap_or_default(), 0)
 }
 
+/// The window names its panes in the report after it dials in (a hub just started), and a pane just opened in its next one.
+const NAMING: Duration = Duration::from_secs(10);
+
+/// [who], for a process that carries a pane's environment but is not in the panes the window last reported: waits to hear of it. Named
+/// too early, the person cannot tell who asks, and the request escapes what is counted and blocked per pane.
+fn asker(hub: &Hub, pid: Option<u32>) -> (String, u32) {
+    let in_a_pane = pid.is_some_and(|p| has_pane_env(&hub.opts.sock, p));
+    let until = Instant::now() + NAMING;
+    let mut found = who(&hub.st.lock().unwrap(), pid);
+    if found.1 != 0 || !in_a_pane {
+        return found;
+    }
+    // a hub with no paired device would otherwise end while it waits
+    hub.st.lock().unwrap().naming += 1;
+    while found.1 == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        found = who(&hub.st.lock().unwrap(), pid);
+    }
+    hub.st.lock().unwrap().naming -= 1;
+    found
+}
+
 fn controls(st: &State) -> Vec<Device> {
     let now = now_ms();
     st.devices.iter().filter(|d| d.mode == Mode::Control && !d.expired(now)).cloned().collect()
@@ -1338,9 +1363,9 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
         Ok(r) => r,
         Err(e) => return end("refused", &e, json!({})),
     };
+    let (from, key) = asker(hub, pid);
     let (from, key) = {
         let mut st = hub.st.lock().unwrap();
-        let (from, key) = who(&st, pid);
         if st.blocked.contains(&key) {
             return end("refused", "the phone blocked requests from this pane", json!({}));
         }

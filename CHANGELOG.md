@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- A password or code asked for right after the hub started (or from a pane just opened) could be shown as asked by "a pane of" the window or by "a process in no known pane", and such a request was not counted or blocked for its pane: the hub now waits until the window has named the pane. Needs a hub restart.
+
 ### Added
 - First run: with no worker yet, the dashboard's Workers column lists three sample prompts (`1`-`3` put one into the master's input box, unsent) and `t`, "Try it", which asks once and then has the master start two read-only-by-brief workers. The very first window (no `ui.toml`, commands file or saved work) of 120 columns or more starts on the dashboard without saving that as the layout (narrower ones keep the grid). Needs a window restart.
 

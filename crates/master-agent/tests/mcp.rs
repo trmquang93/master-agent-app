@@ -1761,6 +1761,54 @@ fn hub_status(sock: &Path) -> Option<Value> {
 
 /// The secret tools over the real MCP server, hub and fake dialog: the hub is started when none runs, checked before the dialog,
 /// the value goes only to its destination, the result and the logs hold no value, and the hub names the pane that asked.
+/// §hub§ A hub the first secret call starts has not heard of the pane yet (the window dials in, then reports its panes): it waits to
+/// hear of it rather than ask for "a process in no known pane". The window is held still so that it is late every time.
+#[test]
+fn a_secret_asked_before_the_window_named_its_panes_still_names_the_pane() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = PathBuf::from(format!("/tmp/ma-mcp-fx-late-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("hub")).unwrap();
+    // the Mac's dialog, faked: it records the prompt and refuses
+    let osa = dir.join("osascript");
+    std::fs::write(&osa, format!("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$2\" >> '{}/dialog.args'\nexit 1\n", dir.display())).unwrap();
+    std::fs::set_permissions(&osa, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (script, i, o) = McpClient::script(&dir, "m");
+    let hubdir = dir.join("hub");
+    let d = Daemon::start(
+        "secret-late",
+        &["sh", "-c", &script],
+        &[("MASTER_AGENT_HUB_DIR", hubdir.to_str().unwrap()), ("MASTER_AGENT_OSASCRIPT", osa.to_str().unwrap()), ("MASTER_AGENT_HUB_LISTEN", "127.0.0.1:0")],
+    );
+    let hub_sock = d.dir.join("hub.sock");
+    let mut c = McpClient::open(i, o);
+    c.init();
+    c.tools();
+    assert!(UnixStream::connect(&hub_sock).is_err(), "no hub runs before the first secret call");
+
+    let window = d.child.id().to_string();
+    let signal = move |s: &str, pid: &str| assert!(Command::new("kill").args([s, pid]).status().unwrap().success());
+    signal("-STOP", &window);
+    let resume = {
+        let (hub_sock, window) = (hub_sock.clone(), window.clone());
+        std::thread::spawn(move || {
+            // let go whatever happens: a window left stopped would outlive the test
+            let t = Instant::now();
+            while UnixStream::connect(&hub_sock).is_err() && t.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            signal("-CONT", &window);
+        })
+    };
+    let dest = std::fs::canonicalize("/tmp").unwrap().join(format!("ma-mcp-fx-late-dest-{}", std::process::id()));
+    c.call("secret_request", json!({"label": "Password of a test key", "belongs_to": "A test key of this test", "after": "Nothing: the dialog refuses", "target": {"type": "file", "path": dest}}));
+    resume.join().unwrap();
+    let prompt = std::fs::read_to_string(dir.join("dialog.args")).unwrap();
+    assert!(prompt.contains("Asked by the master of"), "the hub names the pane: {prompt}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn secret_tools_start_the_hub_put_values_and_never_return_them() {
     use std::os::unix::fs::PermissionsExt as _;
