@@ -83,6 +83,7 @@ impl World {
             ("MASTER_AGENT_HUB_WEB_LISTEN", "127.0.0.1:0".into()),
             ("MASTER_AGENT_CONFIG", at("commands.toml")),
             ("MASTER_AGENT_NO_NOTIFY", "1".into()),
+            ("MASTER_AGENT_NO_ONBOARD", "1".into()),
             ("MASTER_AGENT_NO_UPDATE", "1".into()),
             ("FAKE_LOG", at(&format!("{tag}.log"))),
             ("FAKE_RAW", at(&format!("{tag}.raw"))),

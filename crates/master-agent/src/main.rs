@@ -383,6 +383,17 @@ pub(crate) fn ui_prefs_file() -> PathBuf {
     commands::config_path(&|k| std::env::var(k).ok()).with_file_name("ui.toml")
 }
 
+/// Is this the first window ever on this Mac: no ui.toml, no commands file and no saved work (so whoever already uses it keeps their layout)?
+/// Said once: the answer leaves a mark in ui.toml, which is not a choice of layout. `MASTER_AGENT_NO_ONBOARD`: never (the tests).
+fn take_first_run(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    let ui = ui_prefs_file();
+    if get("MASTER_AGENT_NO_ONBOARD").is_some_and(|v| !v.is_empty()) || ui.exists() || commands::config_path(get).exists() || resume::state_dir(get).exists() {
+        return false;
+    }
+    // (a folder that cannot be written would make every start the first one: then there is none)
+    ma_update::settings::set(&ui, "seen", "true").is_ok()
+}
+
 /// The home screen's Quit: end the window (and every pane) through the control socket the pane was started with.
 fn home_cmd(out: PathBuf) -> Result<()> {
     let store = commands::Store::load(commands::config_path(&|k| std::env::var(k).ok()));
@@ -697,6 +708,7 @@ fn ui(cli: Cli) -> Result<()> {
         }
     };
     let prefix = parse_prefix(&cli.prefix)?;
+    let first_run = take_first_run(&|k| std::env::var(k).ok());
     let base = child_term_config(&caps, &|k| std::env::var(k).ok());
     let (m, sock, token) = boot_with(None, &cli.state_file, Config { colors: shared_colors(ma_ui::termprobe::probe()), ..base })?;
     let size = ratatui::crossterm::terminal::size().map(|(c, r)| (r.saturating_sub(2).max(5), c)).unwrap_or((24, 80));
@@ -727,7 +739,7 @@ fn ui(cli: Cli) -> Result<()> {
     let notifier = notifier(m.clone());
     let panel = hub::panel::Panel::new();
     let (r, ui_file) = loop {
-        let r = ma_ui::run(m.clone(), ma_ui::UiOpts { prefix, master, caps: caps.clone(), col_pct: cli.master_pct.clamp(20, 80), ask_master: ask, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui: restore_ui.take(), notice: notice.take(), hub: Some(panel.clone()), notifier: Some(notifier.clone()) });
+        let r = ma_ui::run(m.clone(), ma_ui::UiOpts { prefix, master, caps: caps.clone(), col_pct: cli.master_pct.clamp(20, 80), ask_master: ask, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui: restore_ui.take(), notice: notice.take(), hub: Some(panel.clone()), notifier: Some(notifier.clone()), first_run });
         let window = matches!(r, Ok(ma_ui::Exit::RestartWindow));
         let layout = if window { m.ui_state.lock().unwrap().clone() } else { None };
         let ui_file = if window || matches!(r, Ok(ma_ui::Exit::Restart)) { save_ui_state(&m) } else { None };
@@ -985,7 +997,7 @@ fn attach_cmd(prefix: String, master_pct: u16, claude: Vec<String>, no_update: b
     let notice = ma_core::mirror::version_skew(a.daemon_version.as_deref(), ma_core::mirror::VERSION)
         .or(handed)
         .or_else(|| window_restarted.then(|| format!("window restarted; the daemon and every pane kept running (daemon {})", a.daemon_version.as_deref().unwrap_or("?"))));
-    let opts = ma_ui::UiOpts { prefix, master: a.master, caps, col_pct: master_pct.clamp(20, 80), ask_master: a.ask_master, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice, hub: Some(hub::panel::Panel::new()), notifier: Some(notifier(a.manager.clone())) };
+    let opts = ma_ui::UiOpts { prefix, master: a.master, caps, col_pct: master_pct.clamp(20, 80), ask_master: a.ask_master, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice, hub: Some(hub::panel::Panel::new()), notifier: Some(notifier(a.manager.clone())), first_run: false };
     let mgr = a.manager.clone();
     let exit = ma_ui::run(a.manager, opts)?;
     if ma_ui::outertty::gone() {

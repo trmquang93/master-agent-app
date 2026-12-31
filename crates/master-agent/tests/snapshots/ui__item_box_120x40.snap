@@ -5,18 +5,18 @@ expression: t
  ○ master  idle Ns              [ full ]│╭─────────────────╮ ╭─────────────────────────────────────╮ ╭─────────────────╮
  ▐▛███▛█   Claude Code v2.1.348 (fake)  ││ ● Open items  2 │ │ ● Workers                        0  │ │ ● Done       0  │
 ▝▜██████▀  Sonnet 5.5 with high effort  ││╭───────────────╮│ │                                     │ │                 │
- ▝▝   ▝▝   <dir>                        │││ i1 01-01  ask ││ │ no workers running                  │ │ nothing yet     │
-                                        │││ who pays for  ││ │                                     │ │                 │
+ ▝▝   ▝▝   <dir>                        │││ i1 01-01  ask ││ │ No workers yet. Ask the master for  │ │ nothing yet     │
+                                        │││ who pays for  ││ │ work, or try a sample:              │ │                 │
                                         │││ the store ac… ││ │                                     │ │                 │
-                                        ││╰───────────────╯│ │                                     │ │                 │
-                                        ││  i2      wait   │ │                                     │ │                 │
-                                        ││  the review     │ │                                     │ │                 │
+                                        ││╰───────────────╯│ │ [1] Split into 2 workers: review    │ │                 │
+                                        ││  i2      wait   │ │     code / write missing tests      │ │                 │
+                                        ││  the review     │ │ [2] Find and fix the build error    │ │                 │
+                                        ││                 │ │ [3] Read the repo and propose 3     │ │                 │
+                                        ││                 │ │     tasks                           │ │                 │
                                         ││                 │ │                                     │ │                 │
+                                        ││                 │ │ [t] Try it (1 minute, read only)    │ │                 │
                                         ││                 │ │                                     │ │                 │
-                                        ││                 │ │                                     │ │                 │
-                                        ││                 │ │                                     │ │                 │
-                                        ││                 │ │                                     │ │                 │
-                                  ╭─ i1 ─────────────────────────────────────────────╮             │ │                 │
+                                  ╭─ i1 ─────────────────────────────────────────────╮ck to the    │ │                 │
                                   │ [ send to master ]  [ x ]   s sends · Esc closes │             │ │                 │
                                   │                                                  │             │ │                 │
                                   │ ask: waits on you                                │             │ │                 │

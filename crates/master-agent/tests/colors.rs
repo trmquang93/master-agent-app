@@ -129,7 +129,7 @@ impl Outer {
         cmd.cwd(&dir);
         cmd.env_clear();
         let mut vars: Vec<(String, String)> = vec![("PATH".into(), std::env::var("PATH").unwrap()), ("HOME".into(), std::env::var("HOME").unwrap()),
-            ("TERM".into(), "xterm-256color".into()), ("COLORTERM".into(), "truecolor".into()), ("LANG".into(), "en_US.UTF-8".into()), ("OUTDIR".into(), dir.display().to_string()), ("MASTER_AGENT_NO_NOTIFY".into(), "1".into()), ("MASTER_AGENT_DIR".into(), dir.display().to_string()),
+            ("TERM".into(), "xterm-256color".into()), ("COLORTERM".into(), "truecolor".into()), ("LANG".into(), "en_US.UTF-8".into()), ("OUTDIR".into(), dir.display().to_string()), ("MASTER_AGENT_NO_NOTIFY".into(), "1".into()), ("MASTER_AGENT_NO_ONBOARD".into(), "1".into()), ("MASTER_AGENT_DIR".into(), dir.display().to_string()),
             // never the user's own ui.toml (the dashboard paints its cards in 24-bit colour; the chrome tests are of the default grid)
             ("MASTER_AGENT_CONFIG".into(), dir.join("commands.toml").display().to_string())];
         for (k, v) in env {

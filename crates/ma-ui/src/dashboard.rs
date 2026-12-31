@@ -312,7 +312,7 @@ impl Model {
         lanes_of(column).iter().flat_map(|&l| self.lanes[l].iter().map(|c| c.key.clone())).collect()
     }
 
-    fn count(&self, column: usize) -> usize {
+    pub(crate) fn count(&self, column: usize) -> usize {
         lanes_of(column).iter().map(|&l| self.lanes[l].len()).sum()
     }
 

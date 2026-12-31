@@ -55,7 +55,7 @@ impl Outer {
         cmd.cwd(&dir);
         cmd.env_clear();
         for (k, v) in [("PATH", std::env::var("PATH").unwrap()), ("HOME", std::env::var("HOME").unwrap()), ("TERM", "xterm-256color".into()), ("COLORTERM", "truecolor".into()),
-                       ("LANG", "en_US.UTF-8".into()), ("MASTER_AGENT_NO_PROBE", "1".into()), ("MASTER_AGENT_NO_UPDATE", "1".into()), ("MASTER_AGENT_NO_NOTIFY", "1".into()), ("MASTER_AGENT_DIR", dir.join("ma").display().to_string()),
+                       ("LANG", "en_US.UTF-8".into()), ("MASTER_AGENT_NO_PROBE", "1".into()), ("MASTER_AGENT_NO_UPDATE", "1".into()), ("MASTER_AGENT_NO_NOTIFY", "1".into()), ("MASTER_AGENT_NO_ONBOARD", "1".into()), ("MASTER_AGENT_DIR", dir.join("ma").display().to_string()),
                        ("MASTER_AGENT_CONFIG", dir.join("commands.toml").display().to_string())] {
             cmd.env(k, v);
         }
