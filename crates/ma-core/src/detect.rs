@@ -956,7 +956,7 @@ impl S1 {
             "PreToolUse" | "PermissionRequest" if tool == "AskUserQuestion" => self.question = Some(input.clone()),
             "PostToolUse" if tool == "AskUserQuestion" => self.question = None,
             "PostToolBatch" if payload.get("agent_id").is_none() => self.question = None,
-            "UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd" => self.question = None,
+            "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionStart" | "SessionEnd" => self.question = None,
             _ => {}
         }
         match event {
@@ -982,7 +982,7 @@ impl S1 {
                 }
             }
             "PostToolBatch" if payload.get("agent_id").is_none() => (self.requests, self.requests_lost) = Default::default(),
-            "UserPromptSubmit" | "Stop" | "SessionStart" | "SessionEnd" => (self.requests, self.requests_lost) = Default::default(),
+            "UserPromptSubmit" | "Stop" | "StopFailure" | "SessionStart" | "SessionEnd" => (self.requests, self.requests_lost) = Default::default(),
             _ => {}
         }
     }
@@ -1023,7 +1023,8 @@ impl S1 {
                 }
                 (self.work.action, self.work.asking, self.work.answer) = Default::default();
             }
-            "Stop" => {
+            // claude runs StopFailure instead of Stop when an API error ends the turn; its last_assistant_message is the error
+            "Stop" | "StopFailure" => {
                 (self.work.action, self.work.asking) = Default::default();
                 self.work.answer = first_line(text("last_assistant_message"));
             }
@@ -1058,7 +1059,7 @@ impl S1 {
                 self.attention = Some(format!("{who} needs your permission to use {tool}"));
             }
             "Notification" => self.attention = Some(payload.get("message").and_then(Value::as_str).unwrap_or("").to_string()),
-            "Stop" => {
+            "Stop" | "StopFailure" => {
                 self.busy = false;
                 self.stops += 1;
                 self.attention = None;

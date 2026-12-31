@@ -800,7 +800,7 @@ impl Manager {
     pub fn hook_settings(&self) -> String {
         let q = format!("'{}'", self.cfg.exe.display().to_string().replace('\'', r"'\''"));
         let mut hooks = serde_json::Map::new();
-        for ev in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolBatch", "PermissionRequest", "Notification", "Stop", "SessionStart", "SessionEnd"] {
+        for ev in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolBatch", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionStart", "SessionEnd"] {
             hooks.insert(ev.into(), json!([{"hooks": [{"type": "command", "command": format!("{q} hook {ev}")}]}]));
         }
         json!({"hooks": hooks}).to_string()

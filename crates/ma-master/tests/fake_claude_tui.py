@@ -241,6 +241,13 @@ def finish_turn():
     state["busy_until"] = 0.0
     state["last"].append("⏺ answered %d lines" % state.pop("pending_answer", 1))
     answer = os.environ.get("FAKE_ANSWER") or "answer to: " + state.get("text", "").split("\n")[0][:60]
+    if os.environ.get("FAKE_API_ERROR"):  # the real claude: the error as its last row, then StopFailure and no Stop
+        error = "API Error: Server error mid-response. The response above may be incomplete."
+        state["last"].append("⏺ " + error)
+        with open(TRANSCRIPT, "a") as f:
+            f.write(json.dumps({"type": "assistant", "isApiErrorMessage": True, "error": "server_error", "message": {
+                "role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence", "content": [{"type": "text", "text": error}]}}) + "\n")
+        return hook("StopFailure", error="server_error", last_assistant_message=error)
     with open(TRANSCRIPT, "a") as f:
         for name in filter(None, os.environ.get("FAKE_TOOLS", "").split(",")):
             f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use",

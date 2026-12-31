@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- A worker whose turn ended on an API error ("Server error mid-response" and the like) raised no event: claude runs its `StopFailure` hook then, not `Stop`, and the window did not listen for it. The master now gets a `STOPPED` that says so, the window shows a warning, and the pane is not busy. Nothing is typed into the worker. Needs a window restart.
+
 ## [0.19.0] - 2026-12-31
 
 ### Fixed
