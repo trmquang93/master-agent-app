@@ -9,6 +9,12 @@ use ma_mobile::{Action, Key, Tab};
 use rustcanvas::PluginEvent;
 use serde_json::json;
 
+/// Only the words on the screen, not the plugin call log that `see()` also carries.
+fn shown(app: &mut App) -> String {
+    let v: serde_json::Value = serde_json::from_str(&app.see()).unwrap();
+    v["texts"].to_string()
+}
+
 /// The app as if the packs had been downloaded and checked already (files of the pinned sizes; nothing reads them here).
 fn with_models(dir: &std::path::Path) {
     let models = dir.join("stt");
@@ -259,6 +265,8 @@ fn download_shows_progress_and_cancel_keeps_the_part_for_a_resume() {
     assert_eq!(app.rt.app.stt.models, Models::Downloading { file: 0, got: 1_000_000 });
     let seen = app.see();
     assert!(seen.contains("1% · 1.0 MB of 75 MB"), "progress is shown: {seen}");
+    let words = shown(&mut app);
+    assert!(!words.contains(&name) && !words.contains(".gz"), "the pack's file name is not shown: {words}");
 
     // cancel: the native half is told, the part stays, the sheet closes
     let part = app.dir.join("stt").join(format!("{name}.part"));
@@ -285,6 +293,8 @@ fn download_shows_progress_and_cancel_keeps_the_part_for_a_resume() {
     assert_eq!(app.rt.app.stt.models, Models::Downloading { file: 0, got: 500_000 }, "the part on disk is counted");
     let seen = app.see();
     assert!(seen.contains("0.5 MB of 75 MB"), "the resumed progress is shown: {seen}");
+    let words = shown(&mut app);
+    assert!(!words.contains(&name) && !words.contains(".gz"), "the pack's file name is not shown: {words}");
 }
 
 #[test]
@@ -357,12 +367,16 @@ fn settings_and_the_microphone_share_the_download_state() {
     app.settle();
     let seen = app.see();
     assert!(seen.contains("2%") && seen.contains("2.0 MB of 75 MB"), "Settings shows the progress: {seen}");
+    let words = shown(&mut app);
+    assert!(!words.contains(&name) && !words.contains(".gz"), "Settings does not show the file name: {words}");
 
     // the composer's microphone shows the same state instead of starting a dictation
     app.chat(&key);
     app.tap("dictate");
     let seen = app.see();
     assert!(seen.contains("Downloading dictation") && seen.contains("2% · 2.0 MB of 75 MB"), "the sheet shows the same progress: {seen}");
+    let words = shown(&mut app);
+    assert!(!words.contains(&name) && !words.contains(".gz"), "the sheet does not show the file name: {words}");
     assert_eq!(app.rt.plugin::<Stt>().unwrap().starts, 0, "the microphone waits for the models");
 
     // cancelling in the sheet reads back in Settings

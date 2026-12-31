@@ -24,7 +24,7 @@ pub(super) fn settings(app: &Phone, p: &mut P, x: f32, y: f32, w: f32) -> f32 {
             p.button("Download", x + w - 114.0, y + 32.0, 100.0, 40.0, true, Action::DictationDownload);
             h
         }
-        Models::Downloading { file, got } => {
+        Models::Downloading { got, .. } => {
             let h = 92.0;
             let everything = stt::total_bytes().max(1);
             let t = (*got as f32 / everything as f32).clamp(0.0, 1.0);
@@ -33,7 +33,7 @@ pub(super) fn settings(app: &Phone, p: &mut P, x: f32, y: f32, w: f32) -> f32 {
             p.t("Downloading dictation", x + 14.0, y + 12.0, w - 100.0, 15.0, true, c.fg, L);
             p.t(&format!("{pct}%"), x + w - 62.0, y + 13.0, 48.0, 13.0, true, c.cyan, R);
             p.progress(x + 14.0, y + 40.0, w - 28.0, 6.0, t, c.raised, c.primary);
-            p.t(&format!("{} of {total} · {}", stt::size_words(*got), stt::MODELS[*file].gz), x + 14.0, y + 54.0, w - 124.0, 12.5, false, c.dim, L);
+            p.t(&format!("{} of {total}", stt::size_words(*got)), x + 14.0, y + 54.0, w - 124.0, 12.5, false, c.dim, L);
             p.button("Cancel", x + w - 96.0, y + 44.0, 82.0, 36.0, false, Action::DictationCancel);
             h
         }
@@ -68,7 +68,7 @@ pub(super) fn show(app: &Phone, p: &mut P, left: f32, width: f32) {
     let intro = "Download the speech recognition models once. Dictation then works offline, and the audio never leaves this phone.";
     let lines = |s: &str| wrap(s, text_w, 15.0, false).len() as f32;
     match &app.stt.models {
-        Models::Downloading { file, got } => {
+        Models::Downloading { got, .. } => {
             let h = 198.0 + bottom;
             let y = super::sheet(p, left, width, h);
             let everything = stt::total_bytes().max(1);
@@ -77,7 +77,7 @@ pub(super) fn show(app: &Phone, p: &mut P, left: f32, width: f32) {
             p.t("Downloading dictation", left + 24.0, y + 22.0, text_w, 18.0, true, c.fg, L);
             p.t(&format!("{pct}% · {} of {total}", stt::size_words(*got)), left + 24.0, y + 54.0, text_w, 15.0, false, c.dim, L);
             p.progress(left + 24.0, y + 86.0, text_w, 8.0, t, c.raised, c.primary);
-            p.t(&format!("Saving {} · closing keeps it downloading", stt::MODELS[*file].gz), left + 24.0, y + 104.0, text_w, 12.5, false, c.faint, L);
+            p.t("Closing keeps it downloading", left + 24.0, y + 104.0, text_w, 12.5, false, c.faint, L);
             p.button("Cancel download", left + 16.0, y + 130.0, width - 32.0, 52.0, false, Action::DictationCancel);
         }
         Models::Failed { error } => {
