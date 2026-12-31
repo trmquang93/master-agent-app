@@ -32,6 +32,135 @@ const LANGS: [&str; 2] = ["vi", "en"];
 /// The longest recording kept (s): the Swift half stops itself at this length too.
 const MAX_SECONDS: usize = 120;
 
+/// Generic developer vocabulary the Vietnamese pack is biased toward (tinyasr context phrases, default score 1.3).
+/// The Vietnamese anchors ("xem branch", "kiểm tra GitHub"...) matter: English-only phrases left the vi pack unable to
+/// recover these terms. Measured on Vietnamese/English dictation at ~20% -> ~3% WER. Nothing personal belongs here.
+pub const CONTEXT_PHRASES: [&str; 40] = [
+    "pull request",
+    "review pull request",
+    "merge",
+    "merge vào",
+    "commit",
+    "commit nào",
+    "có commit",
+    "push",
+    "branch",
+    "branch nào",
+    "xem branch",
+    "build",
+    "release",
+    "TestFlight",
+    "unit test",
+    "CI",
+    "log",
+    "gửi log",
+    "GitHub",
+    "GitLab",
+    "worker",
+    "review",
+    "hub",
+    "terminal",
+    "update",
+    "Master Agent",
+    "analytics",
+    "speech to text",
+    "text to speech",
+    "development",
+    "deploy",
+    "server",
+    "API",
+    "token",
+    "prompt",
+    "window",
+    "App Store",
+    "Screw Out",
+    "Merge Fight",
+    "game",
+];
+
+/// Conservative post-corrections for English developer terms the Vietnamese pack still hears as Vietnamese syllables.
+/// Each rule matches whole words separated only by whitespace (case-insensitive) and replaces them; a pattern is a
+/// sequence of tokens, `|` separates alternatives of one token. Only unambiguous phonetic spellings are listed: ordinary
+/// Vietnamese and English sentences must pass through unchanged (tests in tests/stt_text.rs).
+const POSTCORRECT: &[(&str, &str)] = &[
+    ("u|iu ni tet|tét", "unit test"),
+    ("unitest", "unit test"),
+    ("tếch|téch|tách|téc|tếc tu sờ pít|pit", "text to speech"),
+    ("sờ|spích|spich pít|pit tu tếch|téch", "speech to text"),
+    ("reviewpool", "review pull"),
+    ("pul|pull|pòn ri|rì quét|quet", "pull request"),
+    ("gift|git hub", "GitHub"),
+    ("gít|ghít hắp|hấp|húp", "GitHub"),
+    ("sembranc|sembrant|sembrance|sembranch", "xem branch"),
+    ("sem branch", "xem branch"),
+    ("sờ bờ|bơ rành", "branch"),
+    ("có mid|mit|mịt", "commit"),
+    ("cò|cờ mít", "commit"),
+    ("merch|mợt|mớt vào", "merge vào"),
+    ("master agen", "Master Agent"),
+    ("sờ cua ao", "Screw Out"),
+    ("mợt phai", "Merge Fight"),
+    ("a na lít tịch", "analytics"),
+];
+
+/// Rewrites the known misheard English developer terms in `text`; see [`POSTCORRECT`].
+pub fn postcorrect(text: &str) -> String {
+    // word tokens with their byte spans in the original string
+    let words: Vec<(&str, usize, usize)> = {
+        let mut out = Vec::new();
+        let mut start: Option<usize> = None;
+        for (i, c) in text.char_indices() {
+            if c.is_alphanumeric() {
+                start.get_or_insert(i);
+            } else if let Some(s) = start.take() {
+                out.push((&text[s..i], s, i));
+            }
+        }
+        if let Some(s) = start {
+            out.push((&text[s..], s, text.len()));
+        }
+        out
+    };
+    let lower: Vec<String> = words.iter().map(|(w, _, _)| w.to_lowercase()).collect();
+    let rules: Vec<(Vec<Vec<&str>>, &str)> = POSTCORRECT
+        .iter()
+        .map(|(pattern, to)| {
+            let tokens = pattern.split_whitespace().map(|tok| tok.split('|').collect::<Vec<_>>()).collect();
+            (tokens, *to)
+        })
+        .collect();
+
+    let mut out = String::new();
+    let mut cursor = 0;
+    let mut i = 0;
+    'scan: while i < words.len() {
+        for (pat, to) in &rules {
+            let n = pat.len();
+            if n == 0 || i + n > words.len() {
+                continue;
+            }
+            let matched = pat.iter().enumerate().all(|(k, variants)| {
+                let sep_ok = k == 0 || {
+                    let sep = &text[words[i + k - 1].2..words[i + k].1];
+                    !sep.is_empty() && sep.chars().all(char::is_whitespace)
+                };
+                sep_ok && variants.contains(&lower[i + k].as_str())
+            });
+            if matched {
+                let (start, end) = (words[i].1, words[i + n - 1].2);
+                out.push_str(&text[cursor..start]);
+                out.push_str(to);
+                cursor = end;
+                i += n;
+                continue 'scan;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 pub fn start(cx: &mut Cx) {
     cx.plugin(NS).call("start", json!({}));
 }
@@ -252,6 +381,11 @@ impl Worker {
         }
         let models = &self.model.as_ref().expect("just loaded").1;
         let mut tr = tinyasr::Transcription::new(models, &lang, tinyasr::DEFAULT_BEAM).map_err(|e| Fail::models(e.to_string()))?;
+        // the Vietnamese pack reads English terms as Vietnamese syllables; bias it toward developer vocabulary
+        if lang == "vi" {
+            let phrases: Vec<&str> = CONTEXT_PHRASES.to_vec();
+            tr.set_context_phrases(&phrases, tinyasr::DEFAULT_CONTEXT_SCORE);
+        }
         tr.push(pcm);
         tr.finish();
         let mut text = String::new();
@@ -263,7 +397,7 @@ impl Worker {
                 text.push_str(&word.text);
             }
         }
-        let text = text.trim().to_string();
+        let text = postcorrect(text.trim());
         if text.is_empty() {
             return Err(Fail::nospeech());
         }

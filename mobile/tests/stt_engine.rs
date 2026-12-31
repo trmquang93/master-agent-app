@@ -69,3 +69,77 @@ fn vietnamese_english_and_mixed_speech_become_text_without_a_network() {
 
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+fn norm(s: &str) -> Vec<String> {
+    let lower = s.to_lowercase();
+    let mut cleaned = String::with_capacity(lower.len());
+    for c in lower.chars() {
+        if c.is_alphanumeric() || c.is_whitespace() {
+            cleaned.push(c);
+        } else {
+            cleaned.push(' ');
+        }
+    }
+    // old and new Vietnamese tone-mark placement are the same word
+    const TONE_OLD: [(&str, &str); 15] = [
+        ("òa", "oà"), ("óa", "oá"), ("ỏa", "oả"), ("õa", "oã"), ("ọa", "oạ"),
+        ("òe", "oè"), ("óe", "oé"), ("ỏe", "oẻ"), ("õe", "oẽ"), ("ọe", "oẹ"),
+        ("ùy", "uỳ"), ("úy", "uý"), ("ủy", "uỷ"), ("ũy", "uỹ"), ("ụy", "uỵ"),
+    ];
+    let cleaned = TONE_OLD.iter().fold(cleaned, |s, (a, b)| s.replace(a, b));
+    let cleaned = cleaned.replace("test flight", "testflight");
+    cleaned.split_whitespace().map(String::from).collect()
+}
+
+fn wer(ref_tokens: &[String], hyp_tokens: &[String]) -> f32 {
+    let (n, m) = (ref_tokens.len(), hyp_tokens.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=m {
+        d[0][j] = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let c = usize::from(ref_tokens[i - 1] != hyp_tokens[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + c);
+        }
+    }
+    100.0 * d[n][m] as f32 / n as f32
+}
+
+/// A private recording (not in git) and its reference text, given by path: checks the app's pipeline accuracy.
+///   MA_STT_DIR=<models .gz folder> MA_STT_AUDIO_FILE=<16 kHz mono wav> MA_STT_REF=<reference .txt>
+#[test]
+fn the_app_pipeline_recovers_a_private_recording() {
+    let (Ok(models), Ok(audio), Ok(reference)) = (std::env::var("MA_STT_DIR"), std::env::var("MA_STT_AUDIO_FILE"), std::env::var("MA_STT_REF")) else {
+        eprintln!("skipped: set MA_STT_DIR, MA_STT_AUDIO_FILE and MA_STT_REF to measure a recording");
+        return;
+    };
+    let resources = PathBuf::from(models);
+    let cache = std::env::temp_dir().join(format!("ma-stt-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let pcm = read_wav(std::path::Path::new(&audio));
+    let (lang, text) = stt::run_dir(&resources, &cache, &pcm).expect("recognized");
+    let reference = std::fs::read_to_string(&reference).expect("reference text");
+    let score = wer(&norm(&reference), &norm(&text));
+    eprintln!("private recording: lang={lang} WER={score:.1}%\n{text}");
+    assert_eq!(lang, "vi");
+    assert!(score <= 5.0, "WER {score:.1}% (expected ~3%)");
+    let hyp = norm(&text);
+    let terms = [
+        "speech to text", "worker", "review", "pull request", "merge", "development", "unit test", "ci", "log", "build",
+        "testflight", "release", "github", "branch", "commit", "push", "master agent", "hub", "terminal", "update",
+        "analytics", "screw out", "merge fight", "all the tests",
+    ];
+    let ok = terms
+        .iter()
+        .filter(|t| {
+            let t: Vec<&str> = t.split(' ').collect();
+            hyp.windows(t.len()).any(|w| w.iter().map(String::as_str).eq(t.iter().copied()))
+        })
+        .count();
+    assert!(ok >= 23, "developer terms recovered: {ok}/{}", terms.len());
+    let _ = std::fs::remove_dir_all(&cache);
+}
