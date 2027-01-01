@@ -1,0 +1,14 @@
+var vis=function(e){var r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&r.right+window.scrollX>0&&r.bottom+window.scrollY>0&&s.visibility!=='hidden'&&s.display!=='none'};
+var flat=function(s){return String(s||'').trim().replace(/\s+/g,' ').slice(0,160)};
+var txt=function(n){var c=n.cloneNode(true);[].forEach.call(c.querySelectorAll('input,textarea,select,option,button,script,style'),function(x){x.remove()});return flat(c.textContent)};
+var named=function(e){var t='';if(e.labels&&e.labels.length)t=txt(e.labels[0]);if(!t)t=flat(e.getAttribute('aria-label'));if(!t){var by=e.getAttribute('aria-labelledby');if(by)t=flat(by.split(/\s+/).map(function(i){var n=document.getElementById(i);return n?txt(n):''}).join(' '))}return t||flat(e.getAttribute('placeholder')||e.getAttribute('title')||e.name||e.id)};
+var kindOf=function(e){return e.tagName==='SELECT'?(e.multiple?'select-multiple':'select'):e.tagName==='TEXTAREA'?'textarea':String(e.type)};
+var sig=function(e){return JSON.stringify([e.tagName,kindOf(e),e.getAttribute('name'),e.id,named(e),e.tagName==='SELECT'?e.options.length:e.type==='radio'?e.value:null])};
+var url=function(v){try{return new URL(v,document.baseURI).href}catch(x){return 'invalid:'}};
+var sends=function(e){return e.form?url(e.form.getAttribute('action')||''):null};
+var all=document.querySelectorAll('input,select,textarea');
+var shown=function(e){if(vis(e))return true;return (e.type==='checkbox'||e.type==='radio')&&!!(e.labels&&e.labels[0]&&vis(e.labels[0]))};
+var captcha=function(e){return /captcha|turnstile|not a robot/i.test([e.name,e.id,e.className,named(e)].join(' '))||!!e.closest('.g-recaptcha,.h-captcha,.cf-turnstile,[class*=captcha i],[id*=captcha i]')};
+var CONSENT=/terms|consent|agree|accept|privacy|polic|\btos\b|conditions|gdpr|newsletter|marketing|promotion|subscribe|đồng ý|chấp nhận|điều khoản|chính sách|j'accepte|acepto|aceito|términos|termos|akzept|zustimm|datenschutz|согла|同意|利用規約|약관|동의/i;
+var consent=function(e){if(e.type!=='checkbox'&&e.type!=='radio')return false;var near=[e.name,e.id,named(e)];var link=false;var l=e.labels&&e.labels[0];if(l&&l.querySelector('a[href]'))link=true;var p=e.parentElement;for(var i=0;p&&i<2;i++,p=p.parentElement){if(p.querySelectorAll('input,select,textarea').length>1)break;near.push(txt(p));if(p.querySelector('a[href]'))link=true}return link||CONSENT.test(near.join(' '))};
+var hush=function(e){return e.type==='password'||/cc-|one-time|password/i.test(e.getAttribute('autocomplete')||'')||/passw|secret|token|cvv|cvc|card.?n|otp|one.?time|\bssn\b|security.?code|verification/i.test([e.name,e.id,named(e)].join(' '))};

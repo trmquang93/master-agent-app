@@ -26,6 +26,7 @@ The MCP server is `master`, so a tool is called `mcp__master__<name>`.
 | [`report`](#report) | worker |
 | [`run_with_secret`](#run_with_secret) | master, worker |
 | [`secret_request`](#secret_request) | master, worker |
+| [`form_request`](#form_request) | master, worker |
 
 ## master_start
 
@@ -295,3 +296,21 @@ Callable by: master, worker.
 | `label` | string | yes | WHICH secret, by the name the user knows it by, e.g. "Password of the minisign release key" or "GitHub personal access token (repo scope)". Not just "password" or a variable name. |
 | `target` | object | yes | Where the secret goes: page (fill a field of a Safari tab: window, tab and selector or text, nth; a field inside an iframe or shadow root or split one-time-code boxes: frame, boxes; then submit or click/click_selector) \| keychain (login keychain item: server, account) \| file (mode 600: path, overwrite; inside a git repo it must be gitignored). For a command use run_with_secret. |
 | `timeoutSeconds` | integer | no | How long to wait for the user. |
+
+## form_request
+
+Use this when a task needs a whole form on a Safari page filled by the user at once (sign-up, checkout, profile): the Mac reads the page's visible fields (label, type, options, current value; a field inside a frame with that frame's real origin) and shows ONE form on the Mac dialog and the paired iPhone (Master Agent app) at the same time; the first answer wins, the Mac fills the page itself, and the values never reach you, the MCP server, a log or the result: the result says only what happened per field and what became of the page. One form per page: for a multi-step sign-up call it again on the next page. Captcha boxes and terms/consent checkboxes are never offered or ticked: they stay the user's own step (the result says how many were left). Prefill known non-secret values (country, name, e-mail) with prefill entries "Field: value"; the user can edit them. Submit is not clicked unless the request says so with submit or click, and the dialog shows it before the user answers. The page must be https and every field's form must post to the same site; a field in a frame is filled only if its document can be verified, otherwise it is left to the user (the result says so: show the Safari window and have them fill it there). No answer gives status timed_out; status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. The user reads your label, belongs_to and after first, marked as your words, often on a phone away from the screen: name the exact form, account and what happens next, in the language the user speaks. Use secret_request for a single secret (password, token, one-time code).
+
+Callable by: master, worker.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `after` | string | yes | Why it is needed: what happens once they send it, e.g. "Creates the account and continues to the verification page". Not "continues the task". |
+| `belongs_to` | string | yes | The account, site or project it belongs to, named exactly, e.g. "Shop account me@example.com on example.com". Not "the project". |
+| `click` | string | no | After filling, press the button with this text (e.g. "Create account"). Not with submit. |
+| `label` | string | yes | WHICH form and for what, e.g. "Sign-up form for shop.example.com" or "Delivery details of the order on shop.example.com". Not just "form". |
+| `prefill` | array | no | Known non-secret values to prefill, one per entry as "Field: value" (a field's label or name, then the value); the user can edit them. |
+| `submit` | boolean | no | After filling, submit the form. Declared up front: the user sees it in the form before answering. |
+| `tab` | integer | yes | Safari tab number, 1-based. |
+| `timeoutSeconds` | integer | no | How long to wait for the user. |
+| `window` | integer | yes | Safari window id (from safari_tabs). |

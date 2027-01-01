@@ -109,8 +109,17 @@ pub fn open_push(device_key: &[u8; 32], sealed: &str) -> Option<String> {
 
 /// The key of one secret a phone sends: a key pair made for this one request on each side, and the pairing's key, so only that phone's
 /// message opens and a device key stolen later opens no recorded one.
+fn ask_key(info: &str, shared: &[u8; 32], device_key: &[u8; 32]) -> ChaCha20Poly1305 {
+    ChaCha20Poly1305::new(&hkdf(shared, device_key, info).into())
+}
+
+/// The key of one form answer: its own label, so a sealed secret answer never opens as a form and the other way round.
+fn form_key(shared: &[u8; 32], device_key: &[u8; 32], id: &str) -> ChaCha20Poly1305 {
+    ask_key(&format!("ma-hub/1 form {id}"), shared, device_key)
+}
+
 fn secret_key(shared: &[u8; 32], device_key: &[u8; 32], id: &str) -> ChaCha20Poly1305 {
-    ChaCha20Poly1305::new(&hkdf(shared, device_key, &format!("ma-hub/1 secret {id}")).into())
+    ask_key(&format!("ma-hub/1 secret {id}"), shared, device_key)
 }
 
 /// Open what a phone sealed for the request `id`: `mine` is the request's one-time secret key, `theirs` the phone's one-time public key.
@@ -123,6 +132,15 @@ pub fn open_secret(mine: &[u8; 32], theirs: &[u8; 32], device_key: &[u8; 32], id
     secret_key(shared.as_bytes(), device_key, id).decrypt(&[0u8; 12].into(), sealed).ok()
 }
 
+/// The same for a form answer, under its own key label.
+pub fn open_form(mine: &[u8; 32], theirs: &[u8; 32], device_key: &[u8; 32], id: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    let shared = x25519_dalek::StaticSecret::from(*mine).diffie_hellman(&x25519_dalek::PublicKey::from(*theirs));
+    if !shared.was_contributory() {
+        return None;
+    }
+    form_key(shared.as_bytes(), device_key, id).decrypt(&[0u8; 12].into(), sealed).ok()
+}
+
 /// The phone's side of [open_secret] (the tests'): its one-time public key and the sealed bytes.
 #[cfg(test)]
 #[allow(dead_code)]
@@ -132,6 +150,18 @@ pub fn seal_secret(hub_public: &[u8; 32], device_key: &[u8; 32], id: &str, value
     let mut plain = [&(value.len() as u16).to_be_bytes()[..], value.as_bytes()].concat();
     plain.resize(plain.len().div_ceil(256) * 256, 0);
     let ct = secret_key(shared.as_bytes(), device_key, id).encrypt(&[0u8; 12].into(), plain.as_slice()).expect("seal");
+    (x25519_dalek::PublicKey::from(&mine).to_bytes(), ct)
+}
+
+/// The phone's side of [open_form] (the tests'): the length-prefixed, padded JSON as the app seals it.
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn seal_form(hub_public: &[u8; 32], device_key: &[u8; 32], id: &str, json: &str) -> ([u8; 32], Vec<u8>) {
+    let mine = x25519_dalek::StaticSecret::from(random::<32>());
+    let shared = mine.diffie_hellman(&x25519_dalek::PublicKey::from(*hub_public));
+    let mut plain = [&(json.len() as u16).to_be_bytes()[..], json.as_bytes()].concat();
+    plain.resize(plain.len().div_ceil(256) * 256, 0);
+    let ct = form_key(shared.as_bytes(), device_key, id).encrypt(&[0u8; 12].into(), plain.as_slice()).expect("seal");
     (x25519_dalek::PublicKey::from(&mine).to_bytes(), ct)
 }
 

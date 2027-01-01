@@ -47,6 +47,17 @@ pub fn seal_secret(hub_key: String, device_key: String, id: String, value: Strin
     Some(Sealed { epk, sealed })
 }
 
+/// The same for the answers of a form (`secret::seal_form`).
+#[uniffi::export]
+pub fn seal_form(hub_key: String, device_key: String, id: String, answers: String) -> Option<Sealed> {
+    let (hub, device) = (B64.decode(hub_key).ok()?, B64.decode(device_key).ok()?);
+    if device.len() != 32 {
+        return None;
+    }
+    let (epk, sealed) = crate::secret::seal_form(&hub, &device, &id, &answers)?;
+    Some(Sealed { epk, sealed })
+}
+
 impl Native for Android {
     fn random(&self, n: u32) -> Vec<u8> {
         self.ciphers.random(n)

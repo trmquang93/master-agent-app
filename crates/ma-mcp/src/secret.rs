@@ -1,4 +1,4 @@
-//! The secret-asking tools of master-agent's MCP server: `run_with_secret` and `secret_request`.
+//! The secret-asking tools of master-agent's MCP server: `run_with_secret`, `secret_request` and `form_request`.
 //! The MCP process names the destination and passes the request to the master-agent hub on `hub.sock`; the hub asks the user in a
 //! dialog on the Mac and on the paired phone at once, puts the value there itself and does the declared step. The value never reaches
 //! this process, the model, a log or an event. With no hub running, one is started (the same detached `hub run` a window starts).
@@ -14,7 +14,7 @@ extern "C" {
     fn _exit(code: i32) -> !;
 }
 
-pub const TOOLS: &[&str] = &["run_with_secret", "secret_request"];
+pub const TOOLS: &[&str] = &["run_with_secret", "secret_request", "form_request"];
 
 /// The longest a command run by the hub may take, and the slack around the phone's wait (safari-mcp's secrets.mjs).
 const PUT_SECONDS: u64 = 600;
@@ -22,6 +22,7 @@ const MAX_WAIT: i64 = 600;
 const MIN_WAIT: i64 = 10;
 const MAX_LABEL: usize = 120;
 const MIN_LABEL: usize = 10;
+const MAX_PREFILL: usize = 40;
 
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name)
@@ -45,6 +46,7 @@ pub fn build(name: &str, args: &Value) -> Result<(Value, u64), String> {
     match name {
         "run_with_secret" => build_run(args),
         "secret_request" => build_request(args),
+        "form_request" => build_form(args),
         _ => Err(format!("{name}: not a secret tool")),
     }
 }
@@ -290,6 +292,67 @@ fn build_request(args: &Value) -> Result<(Value, u64), String> {
     Ok((request, wait))
 }
 
+fn build_form(args: &Value) -> Result<(Value, u64), String> {
+    let label = said(args, "label")?;
+    let belongs_to = said(args, "belongs_to")?;
+    let after = said(args, "after")?;
+    let pos = |key: &str| match args.get(key).and_then(Value::as_i64) {
+        Some(n) if n > 0 => Ok(n as u64),
+        _ => Err(format!("{key} must be a positive integer")),
+    };
+    let (window, tab) = (pos("window")?, pos("tab")?);
+    let wait = int_of(args, "timeoutSeconds", 120, MIN_WAIT, MAX_WAIT)?;
+    let prefill = match args.get("prefill") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(items)) => {
+            if items.len() > MAX_PREFILL {
+                return Err(format!("prefill has at most {MAX_PREFILL} entries"));
+            }
+            items
+                .iter()
+                .map(|v| {
+                    let s = v.as_str().ok_or("prefill entries must be strings like \"Email: me@example.com\"")?.trim();
+                    if s.chars().count() > 600 {
+                        return Err("a prefill entry is at most 600 characters".into());
+                    }
+                    let (field, value) = s.split_once(':').ok_or("prefill entries look like \"Field: value\"")?;
+                    let (field, value) = (field.trim(), value.trim());
+                    if field.is_empty() || value.is_empty() {
+                        return Err("prefill entries look like \"Field: value\" (both non-empty)".into());
+                    }
+                    Ok(json!({"field": field, "value": value}))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+        }
+        Some(_) => return Err("prefill must be an array of strings like \"Email: me@example.com\"".into()),
+    };
+    let submit = bool_of(args, "submit")?;
+    let click = text_of(args, "click")?;
+    if click.as_ref().is_some_and(|c| c.chars().count() > 80) {
+        return Err("click is at most 80 characters".into());
+    }
+    if submit && click.is_some() {
+        return Err("the request takes submit or click, not both".into());
+    }
+    let mut request = json!({
+        "t": "form",
+        "note": label,
+        "belongs_to": belongs_to,
+        "after": after,
+        "timeout": wait,
+        "window": window,
+        "tab": tab,
+        "submit": submit,
+    });
+    if !prefill.is_empty() {
+        request["prefill"] = json!(prefill);
+    }
+    if let Some(c) = click {
+        request["click"] = json!(c);
+    }
+    Ok((request, wait))
+}
+
 fn failed(status: &str, error: &str) -> Value {
     json!({"ok": false, "status": status, "error": error})
 }
@@ -374,7 +437,8 @@ pub fn ask_at(path: &Path, request: &Value, wait_secs: u64, allow_start: bool) -
         Ok(_) => match serde_json::from_str::<Value>(&got) {
             Ok(Value::Object(mut obj)) => {
                 let t = obj.remove("t");
-                if t.as_ref().and_then(Value::as_str) == Some("secret") {
+                let want = request["t"].as_str().unwrap_or("secret");
+                if t.as_ref().and_then(Value::as_str) == Some(want) {
                     Value::Object(obj)
                 } else {
                     failed("failed", "unexpected answer from the hub")
@@ -640,5 +704,93 @@ mod tests {
         bad("run_with_secret", json!({"command": "x".repeat(801)}), "command");
         bad("run_with_secret", json!({"timeoutSeconds": 601}), "timeoutSeconds");
         bad("run_with_secret", json!({"waitSeconds": 5}), "waitSeconds");
+    }
+
+    #[test]
+    fn form_request_is_built_and_its_answer_comes_back_without_values() {
+        let args = json!({
+            "label": "Sign-up form for shop.example.com",
+            "belongs_to": "Shop account me@example.com on shop.example.com",
+            "after": "Creates the account and continues to the verification page",
+            "window": 7,
+            "tab": 2,
+            "prefill": ["Country: Vietnam", "E-mail: me@example.com", "Note: a: b = c"],
+            "click": "Create account",
+        });
+        with_fake_hub("{\"t\":\"form\",\"ok\":true,\"status\":\"done\",\"fields\":[{\"i\":0,\"label\":\"Email\",\"result\":\"filled\"}],\"filled\":1}\n", |sock| {
+            let (req, wait) = build("form_request", &args).unwrap();
+            assert_eq!(wait, 120);
+            assert_eq!(req["t"], "form");
+            assert_eq!(req["window"], 7);
+            assert_eq!(req["tab"], 2);
+            assert_eq!(req["submit"], false);
+            assert_eq!(req["click"], "Create account");
+            assert_eq!(req["prefill"], json!([
+                {"field": "Country", "value": "Vietnam"},
+                {"field": "E-mail", "value": "me@example.com"},
+                {"field": "Note", "value": "a: b = c"},
+            ]));
+            let r = ask_at(sock, &req, wait, false);
+            assert_eq!(r["status"], "done");
+            assert_eq!(r["filled"], 1);
+            assert!(r.get("t").is_none());
+        });
+        // a form answer is not a secret answer, nor the other way round
+        let (req, wait) = build("form_request", &args).unwrap();
+        with_fake_hub("{\"t\":\"secret\",\"ok\":true,\"status\":\"done\"}\n", |sock| {
+            let r = ask_at(sock, &req, wait, false);
+            assert_eq!((r["ok"].as_bool(), r["status"].as_str()), (Some(false), Some("failed")), "{r}");
+        });
+        let secret = json!({
+            "label": "Password for the shop account",
+            "belongs_to": "Shop account me@example.com on example.com",
+            "after": "Signs in to the shop",
+            "target": {"type": "file", "path": "/tmp/ma-secret-out"},
+        });
+        let (req, wait) = build("secret_request", &secret).unwrap();
+        with_fake_hub("{\"t\":\"form\",\"ok\":true,\"status\":\"done\"}\n", |sock| {
+            assert_eq!(ask_at(sock, &req, wait, false)["status"], "failed");
+        });
+        let mut submit = args.clone();
+        submit.as_object_mut().unwrap().remove("click");
+        submit["submit"] = json!(true);
+        let (req, _) = build("form_request", &submit).unwrap();
+        assert_eq!((req["submit"].as_bool(), req.get("click")), (Some(true), None));
+    }
+
+    #[test]
+    fn bad_form_requests_are_refused_before_any_hub_is_asked() {
+        let good = json!({
+            "label": "Sign-up form for shop.example.com",
+            "belongs_to": "Shop account me@example.com on shop.example.com",
+            "after": "Creates the account and continues to the verification page",
+            "window": 7,
+            "tab": 2,
+        });
+        let bad = |patch: Value, want: &str| {
+            let mut a = good.clone();
+            for (k, v) in patch.as_object().unwrap() {
+                if v.is_null() {
+                    a.as_object_mut().unwrap().remove(k);
+                } else {
+                    a[k] = v.clone();
+                }
+            }
+            let e = build("form_request", &a).unwrap_err();
+            assert!(e.contains(want), "{patch}: {e}");
+        };
+        bad(json!({"label": "short"}), "label");
+        bad(json!({"belongs_to": null}), "belongs_to");
+        bad(json!({"after": "x".repeat(121)}), "after");
+        bad(json!({"window": 0}), "window");
+        bad(json!({"tab": null}), "tab");
+        bad(json!({"timeoutSeconds": 5}), "timeoutSeconds");
+        bad(json!({"prefill": "Email: me@example.com"}), "prefill");
+        bad(json!({"prefill": ["no colon here"]}), "Field: value");
+        bad(json!({"prefill": [": value"]}), "both non-empty");
+        bad(json!({"prefill": ["Field: "] }), "both non-empty");
+        bad(json!({"prefill": [7]}), "strings");
+        bad(json!({"submit": true, "click": "Go"}), "submit or click");
+        bad(json!({"click": "x".repeat(81)}), "click");
     }
 }

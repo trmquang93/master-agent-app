@@ -744,6 +744,63 @@
         "type": "object"
       },
       "name": "secret_request"
+    },
+    {
+      "description": "Use this when a task needs a whole form on a Safari page filled by the user at once (sign-up, checkout, profile): the Mac reads the page's visible fields (label, type, options, current value; a field inside a frame with that frame's real origin) and shows ONE form on the Mac dialog and the paired iPhone (Master Agent app) at the same time; the first answer wins and the Mac fills the page itself. Ask with this right when a task needs the form: do not stop, call it a blocker or ask in chat. It is safe: the values never reach you, the MCP server, a log or the result: the result says only what happened per field and what became of the page. One form per page: for a multi-step sign-up call it again on the next page. Captcha boxes and terms/consent checkboxes are never offered or ticked: they stay the user's own step (the result says how many were left). Prefill known non-secret values (country, name, e-mail) with prefill entries \"Field: value\"; the user can edit them. Submit is not clicked unless the request says so with submit or click, and the dialog shows it before the user answers. The page must be https and every field's form must post to the same site; a field in a frame is filled only if its document can be verified, otherwise it is left to the user (the result says so: show the Safari window and have them fill it there). No answer gives status timed_out; status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. The user reads your label, belongs_to and after first, marked as your words, often on a phone away from the screen: name the exact form, account and what happens next, in the language the user speaks. Use secret_request for a single secret (password, token, one-time code).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "Why it is needed: what happens once they send it, e.g. \"Creates the account and continues to the verification page\". Not \"continues the task\".",
+            "type": "string"
+          },
+          "belongs_to": {
+            "description": "The account, site or project it belongs to, named exactly, e.g. \"Shop account me@example.com on example.com\". Not \"the project\".",
+            "type": "string"
+          },
+          "click": {
+            "description": "After filling, press the button with this text (e.g. \"Create account\"). Not with submit.",
+            "type": "string"
+          },
+          "label": {
+            "description": "WHICH form and for what, e.g. \"Sign-up form for shop.example.com\" or \"Delivery details of the order on shop.example.com\". Not just \"form\".",
+            "type": "string"
+          },
+          "prefill": {
+            "description": "Known non-secret values to prefill, one per entry as \"Field: value\" (a field's label or name, then the value); the user can edit them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "submit": {
+            "description": "After filling, submit the form. Declared up front: the user sees it in the form before answering.",
+            "type": "boolean"
+          },
+          "tab": {
+            "description": "Safari tab number, 1-based.",
+            "type": "integer"
+          },
+          "timeoutSeconds": {
+            "default": 120,
+            "description": "How long to wait for the user.",
+            "type": "integer"
+          },
+          "window": {
+            "description": "Safari window id (from safari_tabs).",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "belongs_to",
+          "after",
+          "window",
+          "tab"
+        ],
+        "type": "object"
+      },
+      "name": "form_request"
     }
   ],
   "worker": [
@@ -986,6 +1043,63 @@
         "type": "object"
       },
       "name": "secret_request"
+    },
+    {
+      "description": "Use this when a task needs a whole form on a Safari page filled by the user at once (sign-up, checkout, profile): the Mac reads the page's visible fields (label, type, options, current value; a field inside a frame with that frame's real origin) and shows ONE form on the Mac dialog and the paired iPhone (Master Agent app) at the same time; the first answer wins and the Mac fills the page itself. Ask with this right when a task needs the form: do not stop, call it a blocker or ask in chat. It is safe: the values never reach you, the MCP server, a log or the result: the result says only what happened per field and what became of the page. One form per page: for a multi-step sign-up call it again on the next page. Captcha boxes and terms/consent checkboxes are never offered or ticked: they stay the user's own step (the result says how many were left). Prefill known non-secret values (country, name, e-mail) with prefill entries \"Field: value\"; the user can edit them. Submit is not clicked unless the request says so with submit or click, and the dialog shows it before the user answers. The page must be https and every field's form must post to the same site; a field in a frame is filled only if its document can be verified, otherwise it is left to the user (the result says so: show the Safari window and have them fill it there). No answer gives status timed_out; status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. The user reads your label, belongs_to and after first, marked as your words, often on a phone away from the screen: name the exact form, account and what happens next, in the language the user speaks. Use secret_request for a single secret (password, token, one-time code).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "Why it is needed: what happens once they send it, e.g. \"Creates the account and continues to the verification page\". Not \"continues the task\".",
+            "type": "string"
+          },
+          "belongs_to": {
+            "description": "The account, site or project it belongs to, named exactly, e.g. \"Shop account me@example.com on example.com\". Not \"the project\".",
+            "type": "string"
+          },
+          "click": {
+            "description": "After filling, press the button with this text (e.g. \"Create account\"). Not with submit.",
+            "type": "string"
+          },
+          "label": {
+            "description": "WHICH form and for what, e.g. \"Sign-up form for shop.example.com\" or \"Delivery details of the order on shop.example.com\". Not just \"form\".",
+            "type": "string"
+          },
+          "prefill": {
+            "description": "Known non-secret values to prefill, one per entry as \"Field: value\" (a field's label or name, then the value); the user can edit them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "submit": {
+            "description": "After filling, submit the form. Declared up front: the user sees it in the form before answering.",
+            "type": "boolean"
+          },
+          "tab": {
+            "description": "Safari tab number, 1-based.",
+            "type": "integer"
+          },
+          "timeoutSeconds": {
+            "default": 120,
+            "description": "How long to wait for the user.",
+            "type": "integer"
+          },
+          "window": {
+            "description": "Safari window id (from safari_tabs).",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "belongs_to",
+          "after",
+          "window",
+          "tab"
+        ],
+        "type": "object"
+      },
+      "name": "form_request"
     }
   ]
 }

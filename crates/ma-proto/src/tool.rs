@@ -520,6 +520,27 @@ pub fn defs() -> &'static [ToolDef] {
                 )
             },
         },
+        ToolDef {
+            name: "form_request",
+            roles: BOTH,
+            description: "Use this when a task needs a whole form on a Safari page filled by the user at once (sign-up, checkout, profile): the Mac reads the page's visible fields (label, type, options, current value; a field inside a frame with that frame's real origin) and shows ONE form on the Mac dialog and the paired iPhone (Master Agent app) at the same time; the first answer wins and the Mac fills the page itself. Ask with this right when a task needs the form: do not stop, call it a blocker or ask in chat. It is safe: the values never reach you, the MCP server, a log or the result: the result says only what happened per field and what became of the page. One form per page: for a multi-step sign-up call it again on the next page. Captcha boxes and terms/consent checkboxes are never offered or ticked: they stay the user's own step (the result says how many were left). Prefill known non-secret values (country, name, e-mail) with prefill entries \"Field: value\"; the user can edit them. Submit is not clicked unless the request says so with submit or click, and the dialog shows it before the user answers. The page must be https and every field's form must post to the same site; a field in a frame is filled only if its document can be verified, otherwise it is left to the user (the result says so: show the Safari window and have them fill it there). No answer gives status timed_out; status: done | cancelled | timed_out | refused | busy (one request at a time) | failed. The user reads your label, belongs_to and after first, marked as your words, often on a phone away from the screen: name the exact form, account and what happens next, in the language the user speaks. Use secret_request for a single secret (password, token, one-time code).",
+            schema: || {
+                obj(
+                    vec![
+                        ("label", s("WHICH form and for what, e.g. \"Sign-up form for shop.example.com\" or \"Delivery details of the order on shop.example.com\". Not just \"form\".")),
+                        ("belongs_to", s("The account, site or project it belongs to, named exactly, e.g. \"Shop account me@example.com on example.com\". Not \"the project\".")),
+                        ("after", s("Why it is needed: what happens once they send it, e.g. \"Creates the account and continues to the verification page\". Not \"continues the task\".")),
+                        ("window", n("Safari window id (from safari_tabs).")),
+                        ("tab", n("Safari tab number, 1-based.")),
+                        ("prefill", arr("Known non-secret values to prefill, one per entry as \"Field: value\" (a field's label or name, then the value); the user can edit them.")),
+                        ("submit", b("After filling, submit the form. Declared up front: the user sees it in the form before answering.")),
+                        ("click", s("After filling, press the button with this text (e.g. \"Create account\"). Not with submit.")),
+                        ("timeoutSeconds", opt_n("How long to wait for the user.", 120)),
+                    ],
+                    &["label", "belongs_to", "after", "window", "tab"],
+                )
+            },
+        },
     ];
     DEFS
 }
@@ -533,7 +554,7 @@ pub fn defs_for(role: Role) -> impl Iterator<Item = &'static ToolDef> {
     defs().iter().filter(move |d| d.allows(role))
 }
 
-/// Names of the tools a role calls (master 18, worker 5).
+/// Names of the tools a role calls (master 19, worker 6).
 pub fn names_for(role: Role) -> Vec<&'static str> {
     defs_for(role).map(|d| d.name).collect()
 }
@@ -552,16 +573,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn surface_is_18_master_and_5_worker_tools() {
+    fn surface_is_19_master_and_6_worker_tools() {
         assert_eq!(
             names_for(Role::Master),
-            ["master_start", "master_status", "worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "worker_rules", "memory", "items", "focus", "events", "notify_user", "masters", "show_picture", "run_with_secret", "secret_request"]
+            ["master_start", "master_status", "worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "worker_rules", "memory", "items", "focus", "events", "notify_user", "masters", "show_picture", "run_with_secret", "secret_request", "form_request"]
         );
-        assert_eq!(names_for(Role::Worker), ["show_picture", "ask_master", "report", "run_with_secret", "secret_request"]);
+        assert_eq!(names_for(Role::Worker), ["show_picture", "ask_master", "report", "run_with_secret", "secret_request", "form_request"]);
         let mut all: Vec<_> = defs().iter().map(|d| d.name).collect();
         all.sort();
         all.dedup();
-        assert_eq!(all.len(), 20, "names are unique");
+        assert_eq!(all.len(), 21, "names are unique");
     }
 
     fn check_schema(name: &str, sc: &Value) {

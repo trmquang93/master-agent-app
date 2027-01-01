@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8"><title>Form fixture</title>
+<!-- A local page for form_request: serve this folder on both loopback addresses and open http://localhost:<port>/signup.html
+     (docs/hub/protocol.md, "Forms"). ?noterms leaves the consent box out, so that submit goes through. -->
+<style>body{font:14px system-ui;margin:24px}label{display:block;margin:8px 0}iframe{width:360px;height:70px;border:1px solid #ccc}</style>
+<form role="search"><input type="search" name="q" placeholder="Search"></form>
+<h1>Create account</h1>
+<form id="f" method="post" action="/done">
+<label>Full name <input name="name" required></label>
+<label>Email address <input type="email" name="email" required></label>
+<label>Password <input type="password" name="password" required></label>
+<label>Country <select name="country"><option>Choose…</option><option>Japan</option><option>Vietnam</option></select></label>
+<fieldset><legend>Plan</legend><label><input type="radio" name="plan" value="free" checked> Free</label><label><input type="radio" name="plan" value="pro"> Pro</label></fieldset>
+<label>About you <textarea name="about"></textarea></label>
+<label><input type="checkbox" name="weekly"> Send me a weekly summary</label>
+<label id="terms"><input type="checkbox" name="tos" required> I accept the <a href="#t">Terms of Service</a></label>
+<input name="website" style="position:absolute;left:-9999px">
+<button>Create account</button>
+</form>
+<p id="state"></p>
+<iframe id="frame"></iframe>
+<script>
+if (location.search.includes('noterms')) document.getElementById('terms').remove();
+document.getElementById('frame').src = location.protocol + '//127.0.0.1:' + location.port + '/frame.html';
+document.getElementById('f').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var d = new FormData(e.target);
+  window.sent = Array.from(d.keys());
+  document.getElementById('state').textContent = 'Submitted ' + window.sent.length + ' fields';
+});
+</script>

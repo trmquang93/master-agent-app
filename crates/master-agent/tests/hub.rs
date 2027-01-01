@@ -1561,11 +1561,13 @@ fn stand_ins(w: &World) -> Vec<(&'static str, String)> {
     assert!(cfg!(debug_assertions), "a release build runs the real security and Safari: these tests are for debug builds only");
     let dir = w.dir.display();
     script(&w.dir.join("osascript"), format!(r#"#!/usr/bin/env python3
-import json, os, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 d = "{dir}"
 code = sys.stdin.read()
-if sys.argv[1] == "-":
-    open(d + "/dialog.args", "a").write(sys.argv[2] + "\n")
+# the Mac's form dialog is a JXA script that begins with its data; the secret's is AppleScript with the words as arguments
+form_dialog = code.startswith("var D=")
+if sys.argv[1] == "-" or form_dialog:
+    open(d + "/dialog.args", "a").write((code.split("\n")[0] if form_dialog else sys.argv[2]) + "\n")
     open(d + "/dialog.pid", "w").write(str(os.getpid()))
     for _ in range(1200):
         if os.path.exists(d + "/dialog.answer"):
@@ -1583,6 +1585,22 @@ if "currentTab" in code:
 if "__smcpRoles" in code:
     # as Safari's doJavaScript returns them: a number from SHOW_FRAMES_JS (count removed), a boolean from HIDE_FRAMES_JS
     print(json.dumps({{"url": p["url"], "out": 1 if "removeAttribute" in code else True}}))
+    sys.exit(0)
+if "form" in p and "readyState" not in code:
+    wrapped = re.search(r'S\.doJavaScript\(("(?:[^"\\]|\\.)*"),', code)
+    js = json.loads(wrapped.group(1)) if wrapped else ""
+    href = re.search(r'location\.href!==("(?:[^"\\]|\\.)*")', js)
+    if href and json.loads(href.group(1)) != p["url"]:
+        out = {{"e": "moved"}}
+    elif "var W=" in js:
+        open(d + "/typed", "a").write(js + "\n")
+        out = {{"r": ["ok"] * len(json.loads(re.search(r"var W=(.*?);var r=W\.map", js).group(1)))}}
+    elif "requestSubmit(" in js:
+        open(d + "/pressed", "a").write("1\n")
+        out = {{"e": "done"}}
+    else:
+        out = p["form"]
+    print(json.dumps({{"url": p["url"], "out": json.dumps(out)}}))
     sys.exit(0)
 if "iframes:" in code:
     print(json.dumps({{"url": p["url"], "out": json.dumps({{"href": p.get("frame_href", p["url"]), "iframes": p.get("iframes", 1)}})}}))
@@ -1677,6 +1695,98 @@ fn page(w: &World, url: &str, host: &str, action: Value) {
 }
 
 const PAGE: &str = r##"{"type": "page", "window": 7, "tab": 1, "selector": "#password"}"##;
+
+/// A form of a page as the reading script returns it: a name, a password, a country, and a terms box left to the person.
+fn form_page(w: &World, url: &str, consent: u64) {
+    let field = |k: u64, kind: &str, label: &str, options: Value, value: &str, secret: bool| json!({"k": k, "ks": [k], "sigs": [format!("s{k}")], "type": kind, "label": label, "name": label.to_lowercase(), "options": options, "value": value, "required": true, "secret": secret, "to": "https://example.com/session"});
+    let form = json!({"href": url, "host": "example.com", "iframes": 0, "action": "https://example.com/session", "form": true, "get": false, "count": 1, "button": {"label": "Create account", "to": null, "get": false},
+        "left": {"consent": consent, "captcha": 0, "other": 0},
+        "fields": [field(0, "text", "Full name", json!([]), "", false), field(1, "password", "Password", json!([]), "", true), field(2, "select", "Country", json!(["Choose", "Vietnam"]), "0", false)]});
+    std::fs::write(w.dir.join("page.json"), json!({"url": url, "form": form, "after": {"ready": "complete", "moved": true, "errors": false, "code": true, "password": false}}).to_string()).unwrap();
+}
+
+fn ask_form(w: &World, submit: bool) -> Asker {
+    let s = UnixStream::connect(w.sock()).unwrap();
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    writeln!(&s, "{}", json!({"t": "form", "note": "Sign-up form", "belongs_to": "example.com", "after": "Creates the account", "timeout": 30, "window": 7, "tab": 1, "submit": submit, "prefill": [{"field": "country", "value": "vietnam"}, {"field": "Password", "value": "never"}]})).unwrap();
+    Asker(BufReader::new(s))
+}
+
+impl Phone {
+    fn send_form(&mut self, asked: &Value, values: Value) -> Value {
+        let hub: [u8; 32] = wire::B64.decode(asked["key"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let id = asked["id"].as_str().unwrap();
+        let (mine, sealed) = wire::seal_form(&hub, &self.kept.key, id, &json!({"values": values}).to_string());
+        self.request(json!({"op": "secret", "id": id, "epk": wire::B64.encode(mine), "sealed": wire::B64.encode(sealed)}))
+    }
+}
+
+#[test]
+fn a_form_is_filled_from_the_phone_and_no_value_is_in_the_result_the_log_or_an_event() {
+    let w = World::new("form");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    let mut phone = pair(&w.pairing_url("control"));
+    form_page(&w, "https://example.com/signup", 0);
+    let asker = ask_form(&w, true);
+    let asked = phone.event("form");
+    assert_eq!(asked["title"], "Fill in a form on example.com", "{asked}");
+    assert_eq!(asked["rows"], json!([["Site", "example.com"], ["Page", "/signup"], ["Fields", "3"], ["Then", "the form is submitted"]]), "{asked}");
+    let fields = asked["fields"].as_array().unwrap();
+    assert_eq!((fields[2]["value"].as_str(), fields[2]["suggested"].as_bool()), (Some("1"), Some(true)), "{asked}");
+    assert_eq!((fields[1]["value"].as_str(), fields[1]["suggested"].as_bool()), (Some(""), Some(false)), "nothing is suggested for a password");
+
+    // the answer of one secret does not open as a form
+    assert_eq!(phone.type_secret(&asked, "x")["code"], "bad_request");
+
+    let (name, password) = ("Nguyen Van Thu", "pa55-Ω-only-here");
+    until("the dialog", || (!w.log("dialog.pid").is_empty()).then_some(()));
+    assert_eq!(phone.send_form(&asked, json!([name, password, "1"]))["ok"], true);
+    let said = asker.answer();
+    let over = phone.event("secret_done");
+    assert_eq!((said["t"].as_str(), said["status"].as_str(), said["filled"].as_u64()), (Some("form"), Some("done"), Some(3)), "{said}");
+    assert_eq!(said["action"], "submitted the form", "{said}");
+    assert_eq!(said["fields"][1], json!({"i": 1, "label": "Password", "result": "filled"}));
+    let typed = std::fs::read_to_string(w.dir.join("typed")).unwrap();
+    assert!(typed.contains(name) && typed.contains(password), "{typed}");
+    let elsewhere = format!("{said}{over}{asked}{}{}{:?}", w.log("dialog.args"), kept_on_disk(&w), phone.events);
+    for value in [name, password, "pa55"] {
+        assert!(!elsewhere.contains(value), "{value} got out: {elsewhere}");
+    }
+}
+
+#[test]
+fn a_form_is_not_submitted_while_a_terms_box_waits() {
+    let w = World::new("formterms");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    form_page(&w, "https://example.com/signup", 1);
+    let asker = ask_form(&w, true);
+    // answered in the Mac's dialog
+    at_the_mac(&w, "OK\n{\"values\":[\"Thu\",\"pw-mac-1\",\"1\"]}");
+    let said = asker.answer();
+    assert_eq!((said["status"].as_str(), said["left_for_user"].as_u64()), (Some("done"), Some(1)), "{said}");
+    assert!(said["error"].as_str().unwrap().contains("not submitted"), "{said}");
+    assert!(!w.dir.join("pressed").exists());
+    assert!(!said.to_string().contains("pw-mac-1") && !kept_on_disk(&w).contains("pw-mac-1"));
+}
+
+#[test]
+fn a_form_whose_page_moved_to_another_origin_is_not_typed_into() {
+    let w = World::new("formmoved");
+    let env = stand_ins(&w);
+    let _hub = w.hub_with(&env);
+    form_page(&w, "https://example.com/signup", 0);
+    let asker = ask_form(&w, true);
+    until("the dialog", || (!w.log("dialog.pid").is_empty()).then_some(()));
+    form_page(&w, "https://evil.example.net/signup", 0);
+    at_the_mac(&w, "OK\n{\"values\":[\"Thu\",\"pw-mac-2\",\"1\"]}");
+    let said = asker.answer();
+    assert_eq!(said["status"], "failed", "{said}");
+    assert!(said["error"].as_str().unwrap().contains("nothing was filled"), "{said}");
+    assert!(!w.dir.join("typed").exists() && !w.dir.join("pressed").exists());
+    assert!(!said.to_string().contains("pw-mac-2") && !kept_on_disk(&w).contains("pw-mac-2"));
+}
 
 /// A process asking on `hub.sock`: the request is out, the answer is read later.
 struct Asker(BufReader<UnixStream>);

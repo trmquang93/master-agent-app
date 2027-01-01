@@ -15,7 +15,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.Spinner
+import android.widget.Toast
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -23,7 +27,9 @@ import android.widget.TextView
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasCall
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasEnv
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasPlugin
+import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.ma_mobile.sealForm
 import uniffi.ma_mobile.sealSecret
 import kotlin.math.ceil
 
@@ -125,19 +131,75 @@ class SecretPlugin : RustCanvasPlugin {
             for (i in 0 until list.length()) add(label("⚠︎ " + list.optString(i), 13f, Color.parseColor("#F76B15")))
         }
 
+        val fields = args.optJSONArray("fields")
+        /** A form: what each field's control holds now, in the fields' order. */
+        val readers = mutableListOf<() -> String>()
+        val controls = mutableListOf<View>()
         val kind = args.optString("kind").ifEmpty { "password" }
-        val field = EditText(context).apply {
-            hint = mapOf("otp" to "Code", "token" to "Token", "text" to "Value")[kind] ?: "Password"
-            inputType = if (kind == "otp") InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            contentDescription = "secret-field"
-            setAutofillHints(if (kind == "otp") "smsOTPCode" else if (kind == "password") View.AUTOFILL_HINT_PASSWORD else null)
+        val field = EditText(context)
+        if (fields == null) {
+            field.apply {
+                hint = mapOf("otp" to "Code", "token" to "Token", "text" to "Value")[kind] ?: "Password"
+                inputType = if (kind == "otp") InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                    else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                contentDescription = "secret-field"
+                setAutofillHints(if (kind == "otp") "smsOTPCode" else if (kind == "password") View.AUTOFILL_HINT_PASSWORD else null)
+            }
+            add(field, 20)
+        } else {
+            for (i in 0 until fields.length()) {
+                val f = fields.optJSONObject(i) ?: JSONObject()
+                val type = f.optString("type")
+                val value = f.optString("value")
+                add(label(f.optString("label") + if (f.optBoolean("required")) " *" else "", 15f), 18)
+                if (f.optString("origin").isNotEmpty()) add(label("In a frame of " + f.optString("origin"), 12f, Color.parseColor("#F76B15")), 2)
+                if (f.optBoolean("suggested")) add(label("Filled in by the asker: check it", 12f, grey), 2)
+                val control: View = when (type) {
+                    "select", "radio" -> Spinner(context).apply {
+                        val options = f.optJSONArray("options")
+                        val none = value.isEmpty()
+                        val shown = (if (none) listOf("(leave as it is)") else emptyList()) + (0 until (options?.length() ?: 0)).map { options!!.optString(it) }
+                        adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, shown)
+                        if (!none) setSelection(value.toIntOrNull() ?: 0)
+                        readers.add { (selectedItemPosition - if (none) 1 else 0).let { if (it < 0) "" else it.toString() } }
+                    }
+                    "checkbox" -> CheckBox(context).apply {
+                        isChecked = value == "1"
+                        readers.add { if (isChecked) "1" else "0" }
+                    }
+                    else -> EditText(context).apply {
+                        val variation = when {
+                            f.optBoolean("secret") -> InputType.TYPE_TEXT_VARIATION_PASSWORD
+                            type == "email" -> InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                            type == "url" -> InputType.TYPE_TEXT_VARIATION_URI
+                            else -> 0
+                        }
+                        inputType = when {
+                            type == "tel" -> InputType.TYPE_CLASS_PHONE
+                            type == "textarea" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                            else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or variation
+                        }
+                        imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                        setText(value)
+                        readers.add { text.toString() }
+                    }
+                }
+                control.contentDescription = "form-field-$i"
+                controls.add(control)
+                add(control, 4)
+            }
         }
-        add(field, 20)
+        /** What was typed goes with the sheet. */
+        fun clear() {
+            field.text.clear()
+            controls.filterIsInstance<EditText>().forEach { it.text.clear() }
+        }
+        /** The answers of a form as the Mac reads them. */
+        fun answers() = JSONObject().put("values", JSONArray(readers.map { it() })).toString()
         val until = SystemClock.elapsedRealtime() + args.optLong("left_ms")
         fun button(text: String) = Button(context).apply { this.text = text; isAllCaps = false }
-        val send = button("Send to the Mac").apply { isEnabled = false }
+        val send = button("Send to the Mac").apply { isEnabled = fields != null }
         add(send)
         val refuse = button("Refuse")
         add(refuse, 4)
@@ -147,14 +209,16 @@ class SecretPlugin : RustCanvasPlugin {
         add(left)
 
         fun finish(answer: Map<String, Any>) {
-            field.text.clear()
+            clear()
             env.ctx.emit("answer", answer + ("id" to args.optString("id")))
             if (sheet === dialog) sheet = null
             dialog.dismiss()
         }
         fun submit() {
-            if (!send.isEnabled) return
-            val sealed = sealSecret(args.optString("key"), args.optString("device_key"), args.optString("id"), field.text.toString()) ?: return
+            if (!send.isEnabled || until <= SystemClock.elapsedRealtime()) return
+            val sealed = if (fields == null) sealSecret(args.optString("key"), args.optString("device_key"), args.optString("id"), field.text.toString()) ?: return
+                else answers().takeIf { it.toByteArray().size <= 32768 }?.let { sealForm(args.optString("key"), args.optString("device_key"), args.optString("id"), it) }
+                    ?: return Toast.makeText(context, "Too long to send: shorten a field", Toast.LENGTH_LONG).show()
             finish(mapOf("epk" to sealed.epk, "sealed" to sealed.sealed))
         }
         fun waiting() = until - SystemClock.elapsedRealtime()
@@ -178,7 +242,8 @@ class SecretPlugin : RustCanvasPlugin {
                 val seconds = ceil(waiting() / 1000.0).toLong()
                 left.text = if (seconds > 0) "Waits $seconds s more" else "Too late: the Mac stopped waiting"
                 if (seconds > 0) clock.postDelayed(this, 1000) else {
-                    field.text.clear()
+                    clear()
+                    controls.forEach { it.isEnabled = false }
                     field.isEnabled = false
                     send.isEnabled = false
                 }
@@ -189,7 +254,7 @@ class SecretPlugin : RustCanvasPlugin {
         dialog.setCancelable(false) // a back gesture is not an answer
         dialog.setOnDismissListener {
             clock.removeCallbacks(tick)
-            field.text.clear()
+            clear()
         }
         dialog.window?.apply {
             addFlags(WindowManager.LayoutParams.FLAG_SECURE)

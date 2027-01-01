@@ -247,6 +247,24 @@ The one-time keys give these values forward secrecy, which the channel does not 
 
 What this does not do: a process running as you on the Mac can read the field after it is filled (safari_js), read the hub's files or attach to the hub. It is not a sandbox.
 
+## Forms
+
+`form_request` is the same flow for a whole form of one Safari page: one request at a time, the same limits, Mac dialog and phones, first answer wins.
+
+```json
+{"t":"form","note":"…","belongs_to":"…","after":"…","timeout":120,"window":7,"tab":1,"submit":false,"click":"Create account","prefill":[{"field":"Country","value":"Vietnam"}]}
+{"t":"form","ok":true,"status":"done","host":"…","fields":[{"i":0,"label":"Email","result":"filled"}],"filled":1,"left_for_user":0,"action":"…","page":{…},"error":"…"}
+```
+
+- The page's own document is read and filled with page script; text fields inside frames through the accessibility helper, only when the frame's document can be verified. One form per call: the `<form>` with the most fields.
+- Never offered: captchas, terms and consent boxes (by name, by a link in their text), file, range, colour, multiple-select, disabled and read-only fields. While a consent box or captcha waits, or a field was not filled, nothing is submitted.
+- A password, card number or code field's current value is not read, and nothing is suggested for it. `prefill` is shown as suggested by the asker and can be changed.
+- The page must be https and every field's form must post to the same site. The address, each element's identity and each frame's origin are checked again before typing.
+- Labels and options are the page's words: cleaned, cut, and never mixed into the Mac's own rows.
+- A result names each field by what the page called it before anything was typed; values are in no result, log or event.
+
+Hub → device: `{"ev":"form", …as "secret"…, "fields":[{"label","type","options","value","required","secret","suggested","origin"}]}`, closed by `secret_done`. An app from before forms ignores it. Device → hub: `{"op":"secret","id","epk","sealed"}`; the key's info is `"ma-hub/1 form <id>"` and the plain text is `{"values":[…]}` in the fields' order (a select or radio as the option's index, a box as `"1"`/`"0"`), length-prefixed and padded like a secret, at most 32768 bytes.
+
 ## Notifications
 
 ```

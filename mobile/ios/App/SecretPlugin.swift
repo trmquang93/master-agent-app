@@ -32,13 +32,23 @@ final class SecretPlugin: NSObject, RustCanvasPlugin {
     }
 }
 
-/// What the Mac says about the request, in its own words, and one secure field.
+/// Which option of a menu is chosen.
+private final class ChoiceBox {
+    var value: String
+    init(_ value: String) { self.value = value }
+}
+
+/// What the Mac says about the request, in its own words, and one secure field, or the fields of a form.
 final class SecretSheet: UIViewController, UITextFieldDelegate {
     private let args: [String: Any]
     private let done: ([String: Any]) -> Void
     private let field = UITextField()
     private let left = UILabel()
     private let send = UIButton(configuration: .filled())
+    /// A whole form: what each field's control holds now, in the fields' order.
+    private var readers: [() -> String] = []
+    private var controls: [UIView] = []
+    private var fields: [[String: Any]]? { args["fields"] as? [[String: Any]] }
     private var timer: Timer?
     private let until: Date
 
@@ -128,26 +138,15 @@ final class SecretSheet: UIViewController, UITextFieldDelegate {
             stack.addArrangedSubview(label)
         }
 
-        let kind = args["kind"] as? String ?? "password"
-        field.isSecureTextEntry = true
-        field.textContentType = kind == "otp" ? .oneTimeCode : (kind == "password" ? .password : nil)
-        field.keyboardType = kind == "otp" ? .numberPad : .asciiCapable
-        field.autocorrectionType = .no
-        field.spellCheckingType = .no
-        field.autocapitalizationType = .none
-        field.borderStyle = .roundedRect
-        field.font = .preferredFont(forTextStyle: .title3)
-        field.placeholder = ["otp": "Code", "token": "Token", "text": "Value"][kind] ?? "Password"
-        field.accessibilityIdentifier = "secret-field"
-        field.delegate = self
-        field.returnKeyType = .send
-        field.addTarget(self, action: #selector(changed), for: .editingChanged)
-        stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
-        stack.addArrangedSubview(field)
+        if let fields {
+            for (i, f) in fields.enumerated() { add(f, i, to: stack) }
+        } else {
+            addSecretField(to: stack)
+        }
 
         send.setTitle("Send to the Mac", for: .normal)
         send.addTarget(self, action: #selector(submit), for: .touchUpInside)
-        send.isEnabled = false
+        send.isEnabled = fields != nil
         stack.addArrangedSubview(send)
         let refuse = UIButton(configuration: .gray(), primaryAction: UIAction(title: "Refuse") { [weak self] _ in self?.finish(["cancel": true]) })
         stack.addArrangedSubview(refuse)
@@ -179,20 +178,124 @@ final class SecretSheet: UIViewController, UITextFieldDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
     }
 
+    private func addSecretField(to stack: UIStackView) {
+        let kind = args["kind"] as? String ?? "password"
+        field.isSecureTextEntry = true
+        field.textContentType = kind == "otp" ? .oneTimeCode : (kind == "password" ? .password : nil)
+        field.keyboardType = kind == "otp" ? .numberPad : .asciiCapable
+        plain(field)
+        field.font = .preferredFont(forTextStyle: .title3)
+        field.placeholder = ["otp": "Code", "token": "Token", "text": "Value"][kind] ?? "Password"
+        field.accessibilityIdentifier = "secret-field"
+        field.delegate = self
+        field.returnKeyType = .send
+        field.addTarget(self, action: #selector(changed), for: .editingChanged)
+        stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
+        stack.addArrangedSubview(field)
+    }
+
+    private func plain(_ field: UITextField) {
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.autocapitalizationType = .none
+        field.borderStyle = .roundedRect
+    }
+
+    /// One field of a form: its label as the page words it, where it is when that is another site, and a control of its kind.
+    private func add(_ f: [String: Any], _ i: Int, to stack: UIStackView) {
+        let kind = f["type"] as? String ?? "text"
+        let label = (f["label"] as? String ?? "") + (f["required"] as? Bool == true ? " *" : "")
+        let value = f["value"] as? String ?? ""
+        let words = text(label, .subheadline)
+        words.lineBreakMode = .byWordWrapping
+        stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!)
+        stack.addArrangedSubview(words)
+        if let origin = f["origin"] as? String, !origin.isEmpty {
+            stack.setCustomSpacing(2, after: stack.arrangedSubviews.last!)
+            stack.addArrangedSubview(text("In a frame of \(origin)", .caption1, .systemOrange))
+        }
+        if f["suggested"] as? Bool == true {
+            stack.setCustomSpacing(2, after: stack.arrangedSubviews.last!)
+            stack.addArrangedSubview(text("Filled in by the asker: check it", .caption1, .secondaryLabel))
+        }
+        stack.setCustomSpacing(4, after: stack.arrangedSubviews.last!)
+        let control: UIView
+        switch kind {
+        case "select", "radio":
+            let options = f["options"] as? [String] ?? []
+            let chosen = ChoiceBox(value)
+            let keep = value.isEmpty ? [UIAction(title: "(leave as it is)", state: .on) { _ in chosen.value = "" }] : []
+            let button = UIButton(configuration: .gray())
+            button.menu = UIMenu(children: keep + options.enumerated().map { n, o in
+                UIAction(title: o.isEmpty ? " " : o, state: String(n) == value ? .on : .off) { _ in chosen.value = String(n) }
+            })
+            button.showsMenuAsPrimaryAction = true
+            button.changesSelectionAsPrimaryAction = true
+            readers.append { chosen.value }
+            control = button
+        case "checkbox":
+            let toggle = UISwitch()
+            toggle.isOn = value == "1"
+            let row = UIStackView(arrangedSubviews: [toggle, UIView()])
+            readers.append { toggle.isOn ? "1" : "0" }
+            control = row
+        case "textarea":
+            let view = UITextView()
+            view.text = value
+            view.font = .preferredFont(forTextStyle: .body)
+            view.autocorrectionType = .no
+            view.layer.borderColor = UIColor.separator.cgColor
+            view.layer.borderWidth = 1
+            view.layer.cornerRadius = 6
+            view.heightAnchor.constraint(equalToConstant: 88).isActive = true
+            readers.append { view.text ?? "" }
+            control = view
+        default:
+            let input = UITextField()
+            plain(input)
+            input.text = value
+            input.font = .preferredFont(forTextStyle: .body)
+            input.isSecureTextEntry = f["secret"] as? Bool == true
+            input.keyboardType = ["email": .emailAddress, "tel": .phonePad, "number": .numbersAndPunctuation, "url": .URL][kind] ?? .default
+            input.textContentType = ["email": .emailAddress, "tel": .telephoneNumber, "url": .URL][kind]
+            readers.append { input.text ?? "" }
+            control = input
+        }
+        control.accessibilityIdentifier = "form-field-\(i)"
+        controls.append(control)
+        stack.addArrangedSubview(control)
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         timer?.invalidate()
+        clear()
+    }
+
+    /// What was typed goes with the sheet.
+    private func clear() {
         field.text = nil
+        for control in controls {
+            (control as? UITextField)?.text = nil
+            (control as? UITextView)?.text = nil
+        }
     }
 
     private func tick() {
         let seconds = Int(until.timeIntervalSinceNow.rounded(.up))
         left.text = seconds > 0 ? "Waits \(seconds) s more" : "Too late: the Mac stopped waiting"
         if seconds <= 0 {
-            field.text = nil
+            clear()
             field.isEnabled = false
+            controls.forEach { $0.isUserInteractionEnabled = false }
             send.isEnabled = false
         }
+    }
+
+    /// The answers of a form as the Mac reads them; nil when they are too long to send.
+    private func answers() -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["values": readers.map { $0() }]), data.count <= 32768 else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     @objc private func changed() {
@@ -206,12 +309,15 @@ final class SecretSheet: UIViewController, UITextFieldDelegate {
     }
 
     @objc private func submit() {
-        guard send.isEnabled, let value = field.text, let sealed = seal(value) else { return }
+        guard send.isEnabled, until.timeIntervalSinceNow > 0, let value = fields == nil ? field.text : answers(), let sealed = seal(value) else {
+            if fields != nil, send.isEnabled { left.text = "Too long to send: shorten a field" }
+            return
+        }
         finish(["epk": sealed.epk, "sealed": sealed.sealed])
     }
 
     private func finish(_ answer: [String: Any]) {
-        field.text = nil
+        clear()
         var said = answer
         said["id"] = args["id"] as? String ?? ""
         done(said)
@@ -226,7 +332,7 @@ final class SecretSheet: UIViewController, UITextFieldDelegate {
         let mine = Curve25519.KeyAgreement.PrivateKey()
         guard let shared = try? mine.sharedSecretFromKeyAgreement(with: hub) else { return nil }
         let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: shared.withUnsafeBytes { Data($0) }), salt: data("device_key"),
-                                         info: Data("ma-hub/1 secret \(id)".utf8), outputByteCount: 32)
+                                         info: Data("ma-hub/1 \(fields == nil ? "secret" : "form") \(id)".utf8), outputByteCount: 32)
         let bytes = Data(value.utf8)
         var plain = Data([UInt8(bytes.count >> 8), UInt8(bytes.count & 255)]) + bytes
         plain.count = (plain.count + 255) / 256 * 256
