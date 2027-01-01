@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Fixed
-- Phone app: a full-screen picture ran under the notch or the Dynamic Island. Fitted, the picture, its buttons and the thumbnail strip now stay inside the safe area (zoomed, the picture still uses the whole screen, and each of its edges can be dragged out from under the cutout). The markdown file viewer keeps its buttons and text clear of a cutout at the side (a phone on its side). Needs a new app build.
+- Phone app: a full-screen picture ran under the notch or the Dynamic Island. Fitted, the picture, its buttons and the thumbnail strip now stay inside the safe area (zoomed, the picture still uses the whole screen, and each of its edges can be dragged out from under the cutout). The markdown file viewer keeps its buttons and text clear of insets at the sides. Needs a new app build.
 
 ### Added
 - Phone app: Remote Access offers a yearly plan (US$9.99 a year) beside the monthly one: in the same App Store subscription group on iPhone and iPad, and in Google Play on Android (Play Billing). The subscription sheet lists both plans with their price per period and the chosen plan's renewal terms, the app buys either one, and the relay accepts a pass from either product, from the App Store or from Google Play (purchase tokens checked with the Play Developer API). Both plans start with a 7-day free trial for new subscribers. Needs a new app build and a relay deploy (`PLAY_SERVICE_ACCOUNT`).
