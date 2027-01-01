@@ -57,7 +57,7 @@ Master Agent only manages sessions. How you plan, approve and verify work stays 
 | | |
 | --- | --- |
 | **Free** | the Mac app (MIT), the iPhone and iPad app, notifications, and the phone on the same Wi-Fi, over Tailscale or through [your own relay](relay/README.md) with an app [you build](mobile/README.md#your-own-relay) |
-| **Paid** | **Remote Access** in the app, to reach your Mac from any other network through the publisher's relay: $0.99 a month, 7 days free for new subscribers |
+| **Paid** | **Remote Access** in the app, to reach your Mac from any other network through the publisher's relay: $0.99 a month or $9.99 a year, 7 days free for new subscribers on the monthly plan |
 | **Not included** | Claude Code itself: every session uses your own Claude account, and a team uses more of it than one session |
 
 While Remote Access is on and the Mac is plugged in, it is kept from sleeping.
@@ -193,7 +193,7 @@ One process on the Mac, the [hub](docs/hub/README.md), serves every window. Pair
 | Where the phone is | What it takes |
 | --- | --- |
 | Same Wi-Fi, or Tailscale | free |
-| Any other network | the app's **Remote Access** subscription ($0.99 a month, 7 days free), or [your own relay](relay/README.md) with an app [you build](mobile/README.md#your-own-relay); sealed end to end |
+| Any other network | the app's **Remote Access** subscription ($0.99 a month or $9.99 a year, 7 days free on monthly), or [your own relay](relay/README.md) with an app [you build](mobile/README.md#your-own-relay); sealed end to end |
 
 The web page is HTTPS only and needs Tailscale: run `master-agent hub https on` once. `master-agent hub install` starts the hub at login while a device is paired; `master-agent hub remote off` keeps it on your own network. Lost a phone? `Ctrl-] m`, `d`, revoke it. Details and limits: [docs/hub](docs/hub/README.md), [app](mobile/README.md), [privacy](mobile/PRIVACY.md).
 

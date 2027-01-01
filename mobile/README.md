@@ -34,7 +34,7 @@ It needs `master-agent hub unlock on` at the Mac.
 | Where the phone is | What it takes |
 |---|---|
 | Same Wi-Fi, or Tailscale | nothing: free |
-| Any other network | **Remote Access**: $0.99 a month, 7 days free for new subscribers. In the app: **Get** on the Mac's card, or Settings |
+| Any other network | **Remote Access**: $0.99 a month or $9.99 a year, 7 days free for new subscribers on the monthly plan. In the app: **Get** on the Mac's card, or Settings |
 
 Given an offer code (iPhone, iPad): **Settings** > **Redeem code**.
 

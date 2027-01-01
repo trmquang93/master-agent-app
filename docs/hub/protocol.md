@@ -378,7 +378,7 @@ app ── StoreKit 2 signed transaction (JWS) ──> POST /v1/pass {"jws"} ─
 
 | | |
 |---|---|
-| Checked | ES256 over the JWS; the certificate chain ends at Apple Root CA G3 and carries Apple's marker extensions; `bundleId`, `productId`, `expiresDate`, no `revocationDate`; `environment` `Production` or `Sandbox` |
+| Checked | ES256 over the JWS; the certificate chain ends at Apple Root CA G3 and carries Apple's marker extensions; `bundleId`, `productId` (`remote.monthly` or `remote.yearly`), `expiresDate`, no `revocationDate`; `environment` `Production` or `Sandbox` |
 | Refused | 400 `bad_request`, 403 `invalid`, 402 `expired` |
 | Pass | base64url(`{"s":<hash of originalTransactionId>,"e":<unix seconds>,"t":1 if sandbox}`) `.` base64url(HMAC-SHA256(PASS_KEY, the first part)) |
 | Ends | 3 days after the period; a sandbox one after a day at most |

@@ -264,6 +264,8 @@ pub enum Action {
     Terms,
     /// The sheet that offers remote access.
     Subscribe,
+    /// The plan chosen on the subscription sheet.
+    PickPlan(remote::Plan),
     Buy,
     Restore,
     ManageSubscription,
@@ -677,6 +679,8 @@ pub struct Phone {
     /// the relay of this build ([BUILT_RELAY]); a test sets its own
     pub relay: Option<String>,
     pub sub: remote::Subscription,
+    /// the plan chosen on the subscription sheet (not stored)
+    pub plan: remote::Plan,
     /// the relay's pass; kept in memory only
     pass: Option<String>,
     /// the pass is on its way
@@ -791,6 +795,7 @@ impl App for Phone {
             relay_only: cfg!(debug_assertions) && std::env::var_os("MA_RELAY_ONLY").is_some(),
             relay: built_relay(),
             sub: Default::default(),
+            plan: Default::default(),
             android: cfg!(target_os = "android"),
             pass: None,
             fetching: false,
@@ -1141,6 +1146,7 @@ impl App for Phone {
             A::Help => "help".into(),
             A::Terms => "terms".into(),
             A::Subscribe => "subscribe".into(),
+            A::PickPlan(p) => format!("plan:{}", p.id()),
             A::Buy => "buy".into(),
             A::Restore => "restore".into(),
             A::ManageSubscription => "manage-subscription".into(),
@@ -1270,6 +1276,11 @@ impl App for Phone {
             "help" => A::Help,
             "terms" => A::Terms,
             "subscribe" => A::Subscribe,
+            "plan" => A::PickPlan(match arg {
+                "yearly" => remote::Plan::Yearly,
+                "monthly" => remote::Plan::Monthly,
+                _ => return None,
+            }),
             "buy" => A::Buy,
             "restore" => A::Restore,
             "manage-subscription" => A::ManageSubscription,
@@ -2243,10 +2254,12 @@ impl Phone {
             Action::Help => cx.open_url(HELP_URL),
             Action::Terms => cx.open_url(TERMS_URL),
             Action::Subscribe => {
+                self.plan = remote::Plan::Monthly;
                 self.sheet = Some(Sheet::Subscribe);
                 remote::status(cx);
             }
-            Action::Buy => remote::buy(cx),
+            Action::PickPlan(plan) => self.plan = plan,
+            Action::Buy => remote::buy(cx, self.plan),
             Action::Restore => remote::restore(cx),
             Action::ManageSubscription => remote::manage(cx),
             Action::Redeem => {

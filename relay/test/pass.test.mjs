@@ -32,6 +32,15 @@ test('a signed subscription becomes a pass that ends three days after its period
   assert.equal(await openPass({ PASS_KEY: PASS_KEY.toUpperCase() }, r.pass), null);
 });
 
+test('the yearly plan becomes a pass as well', async () => {
+  const t = bought({ productId: 'remote.yearly', expiresDate: Date.now() + 365 * 86400_000 });
+  const r = await post({ jws: apple.jws(t) });
+  assert.equal(r.status, 200, r.code);
+  assert.equal(r.expires, Math.floor(t.expiresDate / 1000) + GRACE_S);
+  const claims = await openPass({ PASS_KEY }, r.pass);
+  assert.deepEqual([claims.e, claims.t], [r.expires, undefined]);
+});
+
 test('a sandbox one is marked and short', async () => {
   const r = await post({ jws: apple.jws(bought({ environment: 'Sandbox' })) });
   const claims = await openPass({ PASS_KEY }, r.pass);
@@ -52,7 +61,7 @@ test('nothing Apple did not sign for this app and this product, running, gets a 
     'another algorithm': apple.jws(bought(), { alg: 'none' }),
     'a short chain': apple.jws(bought(), { x5c: [] }),
     'another app': apple.jws(bought({ bundleId: 'com.other.app' })),
-    'another product': apple.jws(bought({ productId: 'remote.yearly' })),
+    'another product': apple.jws(bought({ productId: 'remote.weekly' })),
     'an Xcode test': apple.jws(bought({ environment: 'Xcode' })),
     'refunded': apple.jws(bought({ revocationDate: Date.now() })),
     'not a subscription': apple.jws(bought({ expiresDate: undefined })),

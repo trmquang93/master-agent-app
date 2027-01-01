@@ -5,9 +5,9 @@ Master Agent for iPhone is free. **Remote Access** is an optional subscription i
 | | |
 |---|---|
 | What it gives | your paired Macs can be reached from any network, through the publisher's relay |
-| Price | US$0.99 a month, or your App Store's equivalent, shown before you buy |
-| Free trial | 7 days for new subscribers, then the monthly price |
-| Renewal | every month until you cancel; cancel at least a day before the period ends |
+| Price | US$0.99 a month or US$9.99 a year, or your App Store's equivalent, shown before you buy |
+| Free trial | 7 days for new subscribers on the monthly plan, then the monthly price; none on the yearly plan |
+| Renewal | every month or every year, as chosen, until you cancel; cancel at least a day before the period ends |
 | Cancel | iPhone Settings > your name > Subscriptions, or **Manage subscription** in the app |
 | Refunds | by Apple, under its rules |
 | Without it | the same Wi-Fi and Tailscale keep working, and a relay of your own with an app you build with its address |
