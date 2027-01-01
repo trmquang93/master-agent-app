@@ -25,6 +25,16 @@ fn refusal(e: NotesError) -> String {
     e.message
 }
 
+/// What the window does when it opens a master in `project`: make the notes folder and `config.json` for a project that is not
+/// a git repository (Claude and Codex masters alike; a git repo or worktree is left as before, MASTER_AGENT_NOTES is the skill's
+/// explicit folder). The home folder and "/" come back as the refusal to show the user.
+pub fn ensure_for_master(project: &Path) -> Result<(), String> {
+    if std::env::var("MASTER_AGENT_NOTES").ok().is_some_and(|s| !s.is_empty()) {
+        return Ok(());
+    }
+    ma_notes::Notes::ensure_for_master(project).map(|_| ()).map_err(refusal)
+}
+
 impl NotesAdapter {
     /// `project`: the folder whose repository holds the notes (the daemon's working directory).
     pub fn new(m: Arc<Manager>, project: impl Into<PathBuf>) -> NotesAdapter {

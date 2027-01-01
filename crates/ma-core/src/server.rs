@@ -428,6 +428,12 @@ fn fail(id: &Value, e: ApiErr) -> Value {
 /// The UI takes over this connection: the reply holds every pane's snapshot, then frames stream until it closes.
 fn attach_session(m: &Arc<Manager>, id: &Value, terminal: Option<&str>, out: &mut UnixStream) {
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    // a window may connect while the daemon is still opening its master pane (the notes folder, the profile of a Codex master):
+    // wait for it, so the reply names the master and carries its snapshot
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while m.master.load(std::sync::atomic::Ordering::SeqCst) == 0 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let (tap, rx) = Tap::new(8192);
     if let Some(t) = terminal.and_then(crate::desktop::Terminal::known) {
         let _ = tap.terminal.set(t);
@@ -442,7 +448,7 @@ fn attach_session(m: &Arc<Manager>, id: &Value, terminal: Option<&str>, out: &mu
             i
         })
         .collect();
-    let reply = ok(id, json!({"proto": PROTO, "panes": panes, "master": m.master.load(std::sync::atomic::Ordering::SeqCst), "ask_master": m.ask_master.load(std::sync::atomic::Ordering::SeqCst), "update": m.update_status(), "items": serde_json::to_value(m.board_items()).unwrap_or_default()}));
+    let reply = ok(id, json!({"proto": PROTO, "panes": panes, "master": m.master.load(std::sync::atomic::Ordering::SeqCst), "ask_master": m.ask_master.load(std::sync::atomic::Ordering::SeqCst), "notes_refusal": m.notes_refusal.lock().unwrap().clone(), "update": m.update_status(), "items": serde_json::to_value(m.board_items()).unwrap_or_default()}));
     if writeln!(out, "{reply}").is_err() {
         m.detach(&tap);
         return;

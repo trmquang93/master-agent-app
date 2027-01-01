@@ -70,7 +70,7 @@ impl G {
         self.a = assembled(&self.m, &self.repo, cfg);
     }
 
-    /// A project folder with NO .git: only its `.claude/session-bridge-notes/config.json`; the daemon runs in that folder.
+    /// A fresh project folder with NO .git and NO notes folder yet; the daemon runs in that folder.
     pub fn no_git() -> G {
         G::build(true, None)
     }
@@ -90,9 +90,6 @@ impl G {
         let repo = root.join("repo");
         if no_git {
             std::fs::create_dir_all(&repo).unwrap();
-            let notes = repo.join(".claude/session-bridge-notes");
-            std::fs::create_dir_all(&notes).unwrap();
-            std::fs::write(notes.join("config.json"), json!({"repo": repo}).to_string()).unwrap();
         } else {
             git_init(&repo);
         }

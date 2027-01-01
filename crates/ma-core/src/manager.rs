@@ -92,6 +92,8 @@ pub struct Manager {
     pub master: AtomicU32,
     /// daemon: the master pane starts at the "type the claude command" prompt (the UI labels it "no claude" until claude shows)
     pub ask_master: AtomicBool,
+    /// The project notes were refused when the master pane opened (the home folder or "/"): why and what to do, for the window to show.
+    pub notes_refusal: Mutex<Option<String>>,
     /// daemon: the CLAUDE_CONFIG_DIR of the master's claude ('' = default), read from the process of its last tool call: a worker runs under it
     pub master_account: Mutex<Option<String>>,
     /// The master's Claude account and session as its hooks last said them; None: no hook told one (yet).
@@ -180,6 +182,7 @@ impl Manager {
             next_rid: AtomicU64::new(1),
             master: AtomicU32::new(0),
             ask_master: AtomicBool::new(false),
+            notes_refusal: Mutex::new(None),
             master_account: Mutex::new(None),
             master_seen: Mutex::new(None),
             shutdown: AtomicBool::new(false),

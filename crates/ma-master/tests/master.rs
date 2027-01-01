@@ -262,14 +262,22 @@ fn the_router_answers_every_tool_but_the_two_of_lane_d_and_the_hooks_reach_the_l
     assert_ne!(before, after, "the Stop hook wrote a heartbeat");
 }
 
-/// A project folder with no .git (its notes folder was made with `--notes`): the whole master flow works.
+/// A fresh project folder with no .git and no notes folder yet: read-only looks create nothing, master_start makes the notes
+/// folder and config.json, and the whole master flow (memory, worker_start) works there.
 #[test]
 fn a_project_with_no_git_runs_the_whole_master_flow() {
     let g = G::no_git();
     assert!(!g.repo.join(".git").exists());
+    assert!(!g.notes_dir().exists());
+    assert!(g.a.notes.notes_existing().is_none(), "a read-only look (timers) refuses and creates nothing");
+    assert!(!g.notes_dir().exists(), "the read-only look made no notes folder");
     let l = g.ok("master_status", json!({}));
     assert!(tabs(&l, "LAYERS")[0][1].starts_with("notes=ok:"), "{l:?}");
+    assert!(!g.notes_dir().exists(), "master_status alone made no notes folder");
     g.ok("master_start", json!({"title": "Probe work"}));
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(g.notes_dir().join("config.json")).unwrap()).unwrap();
+    assert_eq!(cfg["repo"], std::fs::canonicalize(&g.repo).unwrap().display().to_string(), "config.json names the project folder");
+    assert!(g.a.notes.notes_existing().is_some(), "timers read the notes once a master made them");
     assert!(g.ok("memory", json!({"action": "add", "text": "decision: no git here"}))[0].contains("] decision: no git here"));
     assert!(g.ok("memory", json!({"action": "read"})).iter().any(|x| x.contains("decision: no git here")));
     let l = g.ok("worker_start", json!({"name": "api", "cwd": g.repo, "brief": "say hi"}));

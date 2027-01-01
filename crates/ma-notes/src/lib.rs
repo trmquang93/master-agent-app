@@ -207,6 +207,17 @@ impl Notes {
         Ok(Notes::make(start::notes_dir(None, cwd, create)?))
     }
 
+    /// What the window does when it opens a master in `project`: a project folder that is not a git repository gets its notes
+    /// folder and `config.json` made here (Claude and Codex masters alike). A git repo or worktree is left as it was (nothing
+    /// made until a master starts), and the home folder or "/" refuses with the text to show the user. Returns the notes folder.
+    pub fn ensure_for_master(project: &Path) -> Result<PathBuf> {
+        let notes = Notes::for_project(project, true)?;
+        if start::repo_root(project).is_none() && !notes.root.join("config.json").is_file() {
+            notes.ensure_config()?;
+        }
+        Ok(notes.root)
+    }
+
     pub fn with_clock(mut self, clock: Clock) -> Notes {
         self.clock = clock;
         self

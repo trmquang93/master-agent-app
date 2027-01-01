@@ -4,8 +4,9 @@ mod scenarios;
 
 use common::*;
 use ma_notes::json::Value as Nv;
-use ma_notes::{lock, pyjson, Notes};
+use ma_notes::{lock, pyjson, start, Notes};
 use serde_json::Value;
+use std::path::Path;
 
 fn golden_tree() -> std::collections::BTreeMap<String, String> {
     let g: Value =
@@ -368,11 +369,70 @@ fn no_git_folder_without_its_own_configured_notes_still_refuses() {
             panic!("{cwd:?} must not resolve to a notes folder")
         };
         assert!(
-            e.message.starts_with("not inside a git repository: pass --notes"),
+            e.message.starts_with("not inside a git repository and no notes folder here"),
             "{}",
             e.message
         );
     }
+}
+
+/// A project folder with no .git: a read-only look refuses and creates nothing; the window's opening of a master makes the
+/// notes folder and config.json, and from then on a read-only look finds them (timers read what a master made).
+#[test]
+fn no_git_project_folder_gets_its_notes_made_by_the_window() {
+    let sb = Sandbox::new();
+    let proj = sb.root.join("fresh");
+    std::fs::create_dir_all(&proj).unwrap();
+    let e = Notes::for_project(&proj, false).err().expect("read-only look refuses before any master ran");
+    assert!(e.message.starts_with("not inside a git repository and no notes folder here"), "{}", e.message);
+    assert!(!proj.join(".claude").exists(), "a read-only look created the notes folder");
+    assert_eq!(Notes::for_project(&proj, true).unwrap().root, std::fs::canonicalize(&proj).unwrap().join(NOTES_REL), "a master can open here: the notes folder is <cwd>/.claude/session-bridge-notes");
+    let root = Notes::ensure_for_master(&proj).unwrap();
+    let real = std::fs::canonicalize(&proj).unwrap();
+    assert_eq!(root, real.join(NOTES_REL));
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(root.join("config.json")).unwrap()).unwrap();
+    assert_eq!(cfg["repo"], real.display().to_string(), "config.json names the project folder");
+    assert_eq!(Notes::for_project(&proj, false).unwrap().root, root, "timers read the notes the window made");
+    // a subfolder is its own project folder (no parent search): read-only refuses, opening a master accepts it
+    let sub = proj.join("a/b");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert!(Notes::for_project(&sub, false).is_err());
+    assert_eq!(Notes::for_project(&sub, true).unwrap().root, std::fs::canonicalize(&sub).unwrap().join(NOTES_REL));
+    // a git repo still resolves to its root and creates nothing until a master starts
+    let repo = sb.root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&repo).status().unwrap().success());
+    assert_eq!(Notes::ensure_for_master(&repo).unwrap(), std::fs::canonicalize(&repo).unwrap().join(NOTES_REL));
+    assert!(!repo.join(".claude").exists(), "a git repository behaves as before: nothing made at open");
+}
+
+/// The home folder and "/" are refused with the reason and what to do (no bridge.py), wherever the path leads by symlinks.
+#[test]
+fn home_folder_and_root_refuse_with_reason_and_what_to_do() {
+    let sb = Sandbox::new();
+    let home = sb.root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let r = start::refused_folder(&home, Some(&home)).expect("home refused");
+    for want in [
+        "keeps a project's notes in a folder inside the project",
+        ".claude/session-bridge-notes",
+        "will not put them in the home folder",
+        "Open master-agent in a project folder instead",
+        "mkdir ~/my-project && cd ~/my-project && master-agent",
+    ] {
+        assert!(r.contains(want), "{want:?} missing from: {r}");
+    }
+    assert!(!r.contains("bridge.py"), "the refusal names no skill script: {r}");
+    let link = sb.root.join("link-to-home");
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+    assert_eq!(start::refused_folder(&link, Some(&home)).as_deref(), Some(r.as_str()), "a symlink to home is refused too");
+    assert!(start::refused_folder(&home.join("project"), Some(&home)).is_none(), "a project folder inside home is fine");
+    let root = start::refused_folder(Path::new("/"), Some(&home)).expect("root refused");
+    assert!(root.contains("will not put them in \"/\" (the root of the disk)") && root.contains("Open master-agent in a project folder instead") && !root.contains("bridge.py"), "{root}");
+    // notes_dir applies the root refusal itself (no HOME override needed) and makes nothing there
+    let e = Notes::for_project(Path::new("/"), true).err().expect("/ refused");
+    assert!(e.message.contains("the root of the disk") && !e.message.contains("bridge.py"), "{}", e.message);
+    assert!(!Path::new("/.claude").exists(), "nothing created in /");
 }
 
 /// A git repo keeps resolving to its own notes folder, even when a parent folder above it also has one.

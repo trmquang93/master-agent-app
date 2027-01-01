@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Opening a master in a folder that is not a git repository no longer refuses there: the window makes the project's notes folder (`.claude/session-bridge-notes`) and its `config.json` itself when a master opens, for Claude and Codex masters, so `master_start` and `worker_start` work in a new folder. The home folder and `/` still refuse, now in a pop-up the user sees in the window that says why (master-agent keeps a project's notes inside its folder) and what to do (open master-agent in a project folder, e.g. `mkdir ~/my-project && cd ~/my-project && master-agent`). Git repositories and worktrees are unchanged, and read-only paths (timers, `notes_existing`) create nothing. Needs a window restart.
+- A window attaching to a daemon that was still opening its master pane got a reply without the master pane's id, so its keys did nothing (the home screen ignored Enter) until it was reopened: an attach now waits for the master pane before answering.
+
 ## [0.19.2] - 2026-12-31
 
 ### Fixed
