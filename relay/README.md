@@ -13,7 +13,7 @@ A Cloudflare Worker for a Mac's [hub](../docs/hub/README.md). Two jobs:
 |---|---|
 | Relay, Apple, Google | a device token, a time, a length, "A master needs you" (Google: no words), and when a silent "remove notifications" goes out |
 | Relay only | the Mac's IP address, in memory, for the rate limit |
-| Relay, with remote access | both IP addresses, the room id, the time and size of each message; in memory only. A subscriber's signed App Store transaction, checked and not kept |
+| Relay, with remote access | both IP addresses, the room id, the time and size of each message; in memory only. A subscriber's proof (the App Store's signed transaction on iPhone and iPad, or the Google Play purchase token on Android), checked and not kept |
 | Nobody in between | project, worker, question, answer, code |
 
 It stores nothing and logs nothing: the rooms write nothing to their storage, no `console` call, observability and logpush off. Cloudflare's dashboard still counts requests.
@@ -42,9 +42,10 @@ Subscription, only for a relay that charges for remote access (unset: any paired
 ```sh
 openssl rand -base64 32 | npx wrangler@4 secret put PASS_KEY   # signs the passes; under 32 characters /v1/pass refuses to work
 echo 1 | npx wrangler@4 secret put REQUIRE_PASS                # paired phones now need a pass
+npx wrangler@4 secret put PLAY_SERVICE_ACCOUNT < <path to the service account json>   # Android: checks Google Play purchases
 ```
 
-`/v1/pass` takes a StoreKit 2 transaction of `TOPIC`'s app signed by Apple, and answers a pass that runs out with the period paid for. The free plan is enough for one person; past its daily quota rooms and notifications stop together.
+`/v1/pass` takes a StoreKit 2 transaction of `TOPIC`'s app signed by Apple (`{"jws"}`), or a Google Play purchase token (`{"token","product"}`), and answers a pass that runs out with the period paid for. The Android check asks the Play Developer API (`purchases.subscriptionsv2.get`) with `PLAY_SERVICE_ACCOUNT`: the JSON key of a Google service account in the Play Console's users with **View financial data** on the app, for the `androidpublisher` scope. The package is `PLAY_PACKAGE` (in `wrangler.jsonc`; unset: `TOPIC`). Test purchases (Play licence testers) are marked as sandbox and last a day at most. Do not commit the key. The free plan is enough for one person; past its daily quota rooms and notifications stop together.
 
 Key ids, team and bundle id are in `wrangler.jsonc`: a fork with its own app changes them.
 

@@ -56,8 +56,8 @@ Master Agent only manages sessions. How you plan, approve and verify work stays 
 
 | | |
 | --- | --- |
-| **Free** | the Mac app (MIT), the iPhone and iPad app, notifications, and the phone on the same Wi-Fi, over Tailscale or through [your own relay](relay/README.md) with an app [you build](mobile/README.md#your-own-relay) |
-| **Paid** | **Remote Access** in the app, to reach your Mac from any other network through the publisher's relay: $0.99 a month or $9.99 a year, 7 days free for new subscribers |
+| **Free** | the Mac app (MIT), the iPhone, iPad and Android app, notifications, and the phone on the same Wi-Fi, over Tailscale or through [your own relay](relay/README.md) with an app [you build](mobile/README.md#your-own-relay) |
+| **Paid** | **Remote Access** in the app (App Store on iPhone and iPad, Google Play on Android), to reach your Mac from any other network through the publisher's relay: $0.99 a month or $9.99 a year, 7 days free for new subscribers |
 | **Not included** | Claude Code itself: every session uses your own Claude account, and a team uses more of it than one session |
 
 While Remote Access is on and the Mac is plugged in, it is kept from sleeping.
@@ -408,7 +408,7 @@ Answer it in the pane or from your phone. On the dashboard the worker is under *
 | [Dashboard](docs/dashboard/README.md) · [Grid](docs/grid/README.md) · [Home screen](docs/home/README.md) | the window, its layouts, keys and mouse |
 | [Restart](docs/restart/README.md) · [Update](docs/update/README.md) | how sessions come back, how releases are checked |
 | [Worker rules](docs/worker-rules.md) | workers.toml: pick a worker's account, model, args and agent by task type, time, date or folder |
-| [Hub](docs/hub/README.md) · [Phone app](mobile/README.md) | one pairing for every window, its [protocol](docs/hub/protocol.md), the iPhone and iPad app |
+| [Hub](docs/hub/README.md) · [Phone app](mobile/README.md) | one pairing for every window, its [protocol](docs/hub/protocol.md), the iPhone, iPad and Android app |
 | [Relay](relay/README.md) · [Security](SECURITY.md) | what passes outside your network, release signing |
 | [MCP tools](docs/p6/tools.md) · [Master's instructions](instructions.md) | what the master and the workers can call, and what the master is told |
 | [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) | Linux, Windows and other agents; what changed |

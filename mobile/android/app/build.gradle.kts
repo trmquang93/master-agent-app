@@ -74,6 +74,8 @@ dependencies {
     implementation("com.google.firebase:firebase-analytics")
     // the store's own rating prompt (ReviewPlugin.kt)
     implementation("com.google.android.play:review:2.0.2")
+    // Google Play Billing: the Remote Access subscription (RemotePlugin.kt)
+    implementation("com.android.billingclient:billing:9.2.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // UniFFI-generated Kotlin talks to the Rust .so through JNA (5.17: 16 KB pages).
     implementation("net.java.dev.jna:jna:5.17.0@aar")

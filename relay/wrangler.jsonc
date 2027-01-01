@@ -9,7 +9,7 @@
   "observability": { "enabled": false, "logs": { "enabled": false, "invocation_logs": false }, "traces": { "enabled": false } },
   "logpush": false,
   "upload_source_maps": false,
-  "vars": { "TEAM_ID": "WVYA86B7LC", "TOPIC": "com.quangtran.masteragent", "KID_SANDBOX": "F362U3BP2H", "KID_PRODUCTION": "9N22RAMCD2" },
+  "vars": { "TEAM_ID": "WVYA86B7LC", "TOPIC": "com.quangtran.masteragent", "PLAY_PACKAGE": "com.quangtran.masteragent", "KID_SANDBOX": "F362U3BP2H", "KID_PRODUCTION": "9N22RAMCD2" },
   // one room per Mac (src/room.js). SQLite-backed because the free plan has no other kind; the room stores nothing.
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],

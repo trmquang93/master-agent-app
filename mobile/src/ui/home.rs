@@ -75,7 +75,7 @@ pub fn masters(app: &Phone, p: &mut P, r: Rect, bottom: f32, selected: Option<(&
             if mac.can_unlock() {
                 y += unlock_button(p, x, y, w, mac);
             }
-            let offered = anywhere::offered(mac) && !app.android;
+            let offered = anywhere::offered(mac);
             if offered {
                 y += anywhere::card(app, p, x, y, w);
                 y += if mac.saved.masters.is_empty() { 0.0 } else { 8.0 };

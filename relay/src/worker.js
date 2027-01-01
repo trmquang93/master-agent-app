@@ -9,7 +9,7 @@
 
 import { connect, ROUTE } from './rooms.js';
 import { pass } from './pass.js';
-import { utf8, b64u, unb64, hash, answer, readJson } from './util.js';
+import { utf8, b64u, unb64, hash, answer, readJson, cached, jwt, googleToken } from './util.js';
 export { Room } from './room.js';
 
 const APNS = {
@@ -26,7 +26,6 @@ export const MAX_SEALED = 3000;
 export const ALERT = 'A master needs you';
 export const WELCOME = 'Notifications are on';
 
-const pkcs8 = pem => unb64(pem.replace(/-----[^-]+-----|\s/g, ''));
 const now = () => Math.floor(Date.now() / 1000);
 
 // ---- tickets ------------------------------------------------------------------------------------------------------
@@ -55,21 +54,6 @@ async function openTicket(env, ticket) {
 
 // ---- Apple --------------------------------------------------------------------------------------------------------
 
-// Kept in the isolate's memory only: Apple refuses a provider token renewed too often, Google's lasts an hour.
-const cache = new Map();
-async function cached(name, seconds, make) {
-  const hit = cache.get(name);
-  if (hit && hit.until > now()) return hit.value;
-  const value = await make();
-  cache.set(name, { value, until: now() + seconds });
-  return value;
-}
-
-async function jwt(pem, header, claims, algorithm, sign = algorithm) {
-  const key = await crypto.subtle.importKey('pkcs8', pkcs8(pem), algorithm, false, ['sign']);
-  const signed = b64u(utf8(JSON.stringify(header))) + '.' + b64u(utf8(JSON.stringify(claims)));
-  return signed + '.' + b64u(await crypto.subtle.sign(sign, key, utf8(signed)));
-}
 
 async function apns(env, service, token, message) {
   const { host, key, kid } = APNS[service];
@@ -106,27 +90,11 @@ async function apns(env, service, token, message) {
 
 // ---- Google -------------------------------------------------------------------------------------------------------
 
-async function googleToken(account) {
-  const iat = now();
-  const assertion = await jwt(
-    account.private_key,
-    { alg: 'RS256', typ: 'JWT' },
-    { iss: account.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: account.token_uri, iat, exp: iat + 3600 },
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' });
-  const r = await fetch(account.token_uri, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }).toString(),
-  });
-  const token = r.ok && (await r.json()).access_token;
-  if (!token) throw new Error('google auth');
-  return token;
-}
 
 async function fcm(env, token, message) {
   if (!env.FCM_SERVICE_ACCOUNT) return answer(501, 'not_configured');
   const account = JSON.parse(env.FCM_SERVICE_ACCOUNT);
-  const bearer = await cached('fcm', 3000, () => googleToken(account));
+  const bearer = await googleToken(account, 'https://www.googleapis.com/auth/firebase.messaging', 'fcm');
   // data only: the app opens the seal and words the notification itself
   const data = message.ticket !== undefined ? { ma_ticket: message.ticket } : message.clear !== undefined ? { ma_clear: message.clear } : { ma: message.sealed };
   const r = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {

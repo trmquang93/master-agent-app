@@ -557,7 +557,7 @@ enum PayFlow {
 }
 
 pub struct Phone {
-    /// Which platform's words the screens use, and whether remote access is sold here (the App Store only).
+    /// Which platform's words the screens use (and which store sells remote access).
     pub android: bool,
     mailbox: Mailbox,
     store: Store,
@@ -3854,7 +3854,8 @@ impl Phone {
 
     // ---- remote access --------------------------------------------------------------------------------------------------------------
 
-    /// The relay of this Mac refused the phone for want of a pass: asks it for one, with the subscription's signed transaction.
+    /// The relay of this Mac refused the phone for want of a pass: asks it for one, with the subscription's proof (App Store signed transaction or
+    /// Google Play purchase token).
     fn need_pass(&mut self, id: &str) {
         if !self.mac(id).is_some_and(|m| self.ours(m.saved.remote.as_ref().map(|r| r.url.as_str()))) {
             return;
@@ -3862,14 +3863,19 @@ impl Phone {
         let Some(url) = self.relay.clone() else { return };
         // the one there was did not open the door
         self.pass = None;
-        if self.sub.jws.is_empty() {
+        if !self.sub.has_proof() {
             if let Some(m) = self.mac_mut(id) {
                 m.pass_needed = true;
             }
             return;
         }
         if !std::mem::replace(&mut self.fetching, true) {
-            let (body, mailbox) = (json!({ "jws": self.sub.jws }).to_string(), self.mailbox.clone());
+            let body = if !self.sub.token.is_empty() {
+                json!({ "token": self.sub.token, "product": self.sub.product }).to_string()
+            } else {
+                json!({ "jws": self.sub.jws }).to_string()
+            };
+            let mailbox = self.mailbox.clone();
             std::thread::spawn(move || {
                 let got = native::native().fetch(format!("{url}/v1/pass"), body);
                 let pass = serde_json::from_str::<Value>(&got.body).ok().and_then(|v| v["pass"].as_str().map(String::from));
@@ -3908,7 +3914,7 @@ impl Phone {
     fn remote_event(&mut self, e: remote::Event, cx: &mut Cx) {
         match e {
             remote::Event::State(sub) => {
-                let new = sub.active && sub.jws != self.sub.jws;
+                let new = sub.active && (sub.jws != self.sub.jws || sub.token != self.sub.token);
                 let bought = new && matches!(self.sheet, Some(Sheet::Subscribe));
                 let redeemed = sub.active && !self.sub.active && std::mem::take(&mut self.redeeming);
                 let active = sub.active;

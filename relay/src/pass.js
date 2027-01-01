@@ -1,7 +1,8 @@
 // A subscription, checked once and turned into a pass the relay can check on every connect without asking anybody and without keeping
-// anything: StoreKit's signed transaction in, a short HMAC of its own out. docs/hub/protocol.md, "Subscription".
+// anything: Apple's StoreKit signed transaction (JWS) or Google Play's purchase token in, checked with Apple's signature or the Play
+// Developer API, and a short HMAC of its own out. docs/hub/protocol.md, "Subscription".
 import { X509Certificate } from 'node:crypto';
-import { b64u, unb64, hash, answer, utf8, readJson } from './util.js';
+import { b64u, unb64, hash, answer, utf8, readJson, googleToken } from './util.js';
 
 /** What is trusted. Apple Root CA - G3 (https://www.apple.com/certificateauthority/), by its SHA-256. The tests add a root of their own to
  * this set, which nothing outside the process can do. */
@@ -60,12 +61,55 @@ export async function openPass(env, pass) {
   }
 }
 
-export async function pass(req, env) {
-  if (!usable(env)) return answer(501, 'not_configured');
-  if (!(await env.PER_IP.limit({ key: 'pass:' + (req.headers.get('cf-connecting-ip') || '?') })).success) return answer(429, 'slow_down');
-  const v = await readJson(req, MAX_BODY);
-  if (typeof v?.jws !== 'string') return answer(400, 'bad_request');
-  const t = await openTransaction(v.jws);
+const PLAY_LIVE = new Set(['SUBSCRIPTION_STATE_ACTIVE', 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD', 'SUBSCRIPTION_STATE_CANCELED']);
+const PLAY_API = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications';
+export const PLAY_SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
+
+/** A Google Play subscription: the purchase token is checked with the Play Developer API, never trusted as sent. */
+async function playPass(env, v) {
+  if (typeof env.PLAY_SERVICE_ACCOUNT !== 'string' || !env.PLAY_SERVICE_ACCOUNT) return answer(501, 'not_configured');
+  if (v.product !== undefined && (typeof v.product !== 'string' || !PRODUCTS.has(v.product))) return answer(403, 'invalid');
+  if (v.token.length > 4096) return answer(403, 'invalid');
+  let account;
+  try {
+    account = JSON.parse(env.PLAY_SERVICE_ACCOUNT);
+  } catch {
+    return answer(501, 'not_configured');
+  }
+  let bearer;
+  try {
+    bearer = await googleToken(account, PLAY_SCOPE, 'play');
+  } catch {
+    return answer(501, 'not_configured');
+  }
+  const pkg = env.PLAY_PACKAGE || env.TOPIC;
+  const url = `${PLAY_API}/${encodeURIComponent(pkg)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(v.token)}`;
+  const r = await fetch(url, { headers: { authorization: 'Bearer ' + bearer } });
+  // the relay's own service account cannot read purchases (or is not allowed to): not the caller's fault, and not a token's
+  if (r.status === 401 || r.status === 403) return answer(501, 'not_configured');
+  if (r.status === 400 || r.status === 404) return answer(403, 'invalid');
+  if (!r.ok) return answer(502, 'upstream');
+  const purchase = await r.json().catch(() => null);
+  if (!purchase || typeof purchase !== 'object' || !Array.isArray(purchase.lineItems)) return answer(403, 'invalid');
+  const items = purchase.lineItems.filter(li => li && PRODUCTS.has(li.productId) && (v.product === undefined || li.productId === v.product));
+  let expires = 0;
+  for (const item of items) {
+    const at = typeof item.expiryTime === 'string' ? Date.parse(item.expiryTime) : NaN;
+    if (Number.isFinite(at)) expires = Math.max(expires, at);
+  }
+  if (!expires) return answer(403, 'invalid');
+  const now = Math.floor(Date.now() / 1000);
+  const sandbox = purchase.testPurchase !== undefined;
+  const until = Math.floor(expires / 1000) + GRACE_S;
+  if (until <= now) return answer(402, 'expired');
+  if (!PLAY_LIVE.has(purchase.subscriptionState)) return answer(403, 'invalid');
+  const claims = { s: await hash('play:' + v.token), e: sandbox ? Math.min(until, now + SANDBOX_S) : until };
+  if (sandbox) claims.t = 1;
+  return Response.json({ pass: await makePass(env, claims), expires: claims.e });
+}
+
+async function applePass(env, jws) {
+  const t = await openTransaction(jws);
   if (!t || t.bundleId !== env.TOPIC || !PRODUCTS.has(t.productId) || !['Production', 'Sandbox'].includes(t.environment)
     || typeof t.originalTransactionId !== 'string' || typeof t.expiresDate !== 'number' || t.revocationDate !== undefined) return answer(403, 'invalid');
   const now = Math.floor(Date.now() / 1000);
@@ -75,4 +119,13 @@ export async function pass(req, env) {
   const claims = { s: await hash(t.originalTransactionId), e: sandbox ? Math.min(until, now + SANDBOX_S) : until };
   if (sandbox) claims.t = 1;
   return Response.json({ pass: await makePass(env, claims), expires: claims.e });
+}
+
+export async function pass(req, env) {
+  if (!usable(env)) return answer(501, 'not_configured');
+  if (!(await env.PER_IP.limit({ key: 'pass:' + (req.headers.get('cf-connecting-ip') || '?') })).success) return answer(429, 'slow_down');
+  const v = await readJson(req, MAX_BODY);
+  if (typeof v?.jws === 'string') return applePass(env, v.jws);
+  if (typeof v?.token === 'string') return playPass(env, v);
+  return answer(400, 'bad_request');
 }

@@ -373,14 +373,16 @@ Messages are text. Keepalive is by WebSocket pings (the relay's runtime answers 
 A relay with `REQUIRE_PASS` set lets a paired phone in only with a pass. The official one has it; a self-hosted one need not.
 
 ```
-app ── StoreKit 2 signed transaction (JWS) ──> POST /v1/pass {"jws"} ──> {"pass","expires"}
+iPhone, iPad ── StoreKit 2 signed transaction (JWS) ──> POST /v1/pass {"jws"} ──> {"pass","expires"}
+Android ── Google Play purchase token ──> POST /v1/pass {"token","product"} ──> {"pass","expires"}
 ```
 
 | | |
 |---|---|
-| Checked | ES256 over the JWS; the certificate chain ends at Apple Root CA G3 and carries Apple's marker extensions; `bundleId`, `productId` (`remote.monthly` or `remote.yearly`), `expiresDate`, no `revocationDate`; `environment` `Production` or `Sandbox` |
-| Refused | 400 `bad_request`, 403 `invalid`, 402 `expired` |
-| Pass | base64url(`{"s":<hash of originalTransactionId>,"e":<unix seconds>,"t":1 if sandbox}`) `.` base64url(HMAC-SHA256(PASS_KEY, the first part)) |
+| Checked (App Store) | ES256 over the JWS; the certificate chain ends at Apple Root CA G3 and carries Apple's marker extensions; `bundleId`, `productId` (`remote.monthly` or `remote.yearly`), `expiresDate`, no `revocationDate`; `environment` `Production` or `Sandbox` |
+| Checked (Google Play) | `purchases.subscriptionsv2.get` with the relay's service account (`PLAY_SERVICE_ACCOUNT`): package `PLAY_PACKAGE` (default `TOPIC`), a line item for `remote.monthly` or `remote.yearly` (and the product the app named), state `ACTIVE`, `IN_GRACE_PERIOD` or `CANCELED`, `expiryTime`; `testPurchase` marks a test purchase |
+| Refused | 400 `bad_request`, 403 `invalid`, 402 `expired` (501 `not_configured` when the relay lacks `PASS_KEY` or a working `PLAY_SERVICE_ACCOUNT`) |
+| Pass | base64url(`{"s":<hash of originalTransactionId or purchase token>,"e":<unix seconds>,"t":1 if sandbox}`) `.` base64url(HMAC-SHA256(PASS_KEY, the first part)) |
 | Ends | 3 days after the period; a sandbox one after a day at most |
 | Stored | nothing |
 
