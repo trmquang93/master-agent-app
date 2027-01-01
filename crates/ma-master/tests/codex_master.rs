@@ -7,6 +7,7 @@ use ev::*;
 use ma_guard::PromptLedger;
 use ma_proto::tool::ToolLayer;
 use ma_master::events::HEADER;
+use ma_master::worker_hints::CODEX_END_TURN;
 use ma_master::worker_transcript::codex_typed_by_user;
 use mcommon::G;
 use serde_json::{json, Value};
@@ -30,6 +31,26 @@ fn an_event_reaches_an_idle_codex_master_as_a_typed_envelope() {
     assert_eq!(e.events.pending_count(), 0, "delivered: never typed again");
     e.until("the Codex master is idle again", || e.master_state()["ui"] == "idle");
     assert_eq!(e.master_got().len(), 1, "nothing more typed after the turn: {:?}", e.master_got());
+}
+
+#[test]
+fn worker_start_and_every_message_to_the_codex_master_tell_it_to_end_its_turn_instead_of_sleeping() {
+    let e = E::codex_master(&[], &[], fast_cfg());
+    e.events.start();
+    let started = e.start("api", "do the thing");
+    assert!(started.contains(CODEX_END_TURN), "worker_start's reply tells a Codex master to end its turn: {started}");
+    e.until("the envelope was typed into the Codex master", || !envelopes(&e).is_empty());
+    let got = envelopes(&e);
+    assert!(got[0].contains(CODEX_END_TURN), "the typed event message tells a Codex master to end its turn: {}", got[0]);
+    // the events tool, pulled by a Codex master, says it too
+    let pulled = e.events.call(&e.mctx(), "events", &json!({"since": 0}));
+    assert!(!pulled.is_error && pulled.text.contains(CODEX_END_TURN), "{}", pulled.text);
+    // urgent events riding PostToolUse say it too
+    e.events.push("NEEDS_USER", &["api".into(), "permission: run make".into()]);
+    let r = e.events.on_hook(&e.mctx(), "PostToolUse", &json!({"agent": "codex", "tool_name": "Bash"})).expect("a reply");
+    let v: Value = serde_json::from_str(r.stdout.as_deref().unwrap()).unwrap();
+    let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(ctx.contains("NEEDS_USER\tapi") && ctx.contains(CODEX_END_TURN), "{ctx}");
 }
 
 #[test]
@@ -64,7 +85,13 @@ fn a_codex_session_start_gets_the_manual_and_the_rules_without_initial_user_mess
     assert_eq!(keys, ["additionalContext", "hookEventName"], "Codex's SessionStart output has additionalProperties false; {v}");
     let ctx = h["additionalContext"].as_str().unwrap();
     assert!(ctx.contains("# master-agent: managing worker sessions") && ctx.contains("worker_start"), "the manual is there: {ctx}");
+    assert!(ctx.contains("## Ending your turn (Codex)") && ctx.contains(CODEX_END_TURN), "Codex is told to end its turn instead of sleeping: {ctx}");
     assert!(ctx.contains("RULES_SOURCE\t"), "the rules statement is there: {ctx}");
+    // a Claude master's manual is not changed by Codex's note
+    let r = e.events.on_hook(&e.mctx(), "SessionStart", &json!({"source": "resume", "session_id": "msid-codex"})).expect("a reply");
+    let v: Value = serde_json::from_str(r.stdout.as_deref().unwrap()).unwrap();
+    let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(ctx.contains("RULES_SOURCE\t") && !ctx.contains("Ending your turn (Codex)") && !ctx.contains("Never call `sleep`"), "{ctx}");
     // a compaction keeps the rules and adds no first message
     let r = e.events.on_hook(&e.mctx(), "SessionStart", &json!({"agent": "codex", "source": "compact"})).expect("a reply");
     let v: Value = serde_json::from_str(r.stdout.as_deref().unwrap()).unwrap();

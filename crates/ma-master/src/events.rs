@@ -17,7 +17,7 @@ use crate::master_notes::NotesAdapter;
 use crate::master_tools::PendingEvents;
 use crate::worker::WorkerEvents;
 use crate::worker_files::{folder, load_json, local_stamp, meta_path, unix_now, FileLock};
-use crate::worker_hints::{with_do, Words};
+use crate::worker_hints::{with_do, Words, CODEX_END_TURN};
 use crate::worker_notes::WorkerNotes;
 use crate::worker_redact::redact;
 use crate::worker_text::{echo_hash, one_line, py_strip};
@@ -367,6 +367,11 @@ impl EventBus {
 }
 
 // -- the message --------------------------------------------------------------------------------------------------------
+/// The master pane runs Codex (not Claude).
+fn is_codex(pane: Option<&Arc<Pane>>) -> bool {
+    pane.is_some_and(|p| p.agent() == ma_proto::AgentKind::Codex)
+}
+
 /// What the model is told about each tag (the harness facts only: no workflow).
 fn hint(tag: &str) -> Option<String> {
     let h = match tag {
@@ -1110,7 +1115,11 @@ impl Inner {
         if bus.zip(pend.first()).is_some_and(|(b, e)| e.seq <= b.cursor()) {
             return; // a hook of the master took them meanwhile
         }
-        let text = envelope(&shown);
+        let mut text = envelope(&shown);
+        if is_codex(Some(&p)) {
+            text.push_str("\n\n");
+            text.push_str(CODEX_END_TURN);
+        }
         if let Some(l) = self.ledger.get() {
             l.record_tui_text(master, &text);
         }
@@ -1544,7 +1553,7 @@ impl Inner {
         let rules = self.rules_context(ctx);
         // Codex's SessionStart output has no initialUserMessage (additionalProperties false): the manual and the rules go in additionalContext
         let mut said = if codex {
-            json!({"hookEventName": "SessionStart", "additionalContext": format!("{MASTER_INSTRUCTIONS}\n\n{rules}")})
+            json!({"hookEventName": "SessionStart", "additionalContext": format!("{MASTER_INSTRUCTIONS}\n\n## Ending your turn (Codex)\n{CODEX_END_TURN}\n\n{rules}")})
         } else {
             json!({"hookEventName": "SessionStart", "additionalContext": rules})
         };
@@ -1614,7 +1623,9 @@ impl Inner {
         if payload["agent_id"].is_string() {
             return None;
         }
-        let text = self.take_pending("tools", |p| p.iter().any(|e| e.tag == URGENT))?;
+        let mut text = self.take_pending("tools", |p| p.iter().any(|e| e.tag == URGENT))?;
+        text.push_str("\n\n");
+        text.push_str(CODEX_END_TURN);
         let out = json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}});
         Some(HookReply { stdout: Some(out.to_string()), ..Default::default() })
     }
@@ -1831,7 +1842,7 @@ impl PendingEvents for EventsLayer {
 }
 
 impl ToolLayer for EventsLayer {
-    fn call(&self, _ctx: &CallCtx, name: &str, args: &Value) -> ToolOut {
+    fn call(&self, ctx: &CallCtx, name: &str, args: &Value) -> ToolOut {
         let i = &self.0;
         match name {
             "events" => {
@@ -1861,6 +1872,9 @@ impl ToolLayer for EventsLayer {
                     if let Some(h) = hint(&t) {
                         lines.push(format!("do {t}: {h}"));
                     }
+                }
+                if is_codex(i.m.pane(ctx.pane).ok().as_ref()) {
+                    lines.push(CODEX_END_TURN.into());
                 }
                 ToolOut::ok(lines.join("
 "))

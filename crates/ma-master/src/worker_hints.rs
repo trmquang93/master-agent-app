@@ -60,6 +60,11 @@ const HINTS: &[(&str, &str, &str)] = &[
     ("ERROR", "a script failed: read the line; if it repeats, tell the user", ""),
 ];
 
+/// What a Codex master is told (after the manual, at the end of every message or event it is given, and on `worker_start`'s
+/// reply) so it ends its turn instead of waiting inside it with `clock.sleep`. Codex has no background hook that wakes a
+/// sleeping turn: the window types `[master-agent events` only into an idle pane, so a turn held open holds the event back.
+pub const CODEX_END_TURN: &str = "Ending a turn: after `worker_start`, and after acting on an event, end your turn now. Never call `sleep` (clock), `wait` or any timer/background tool to wait for a worker or its event: the window types `[master-agent events` only while this pane is idle, so a turn kept open waiting holds the event back until it ends. The next event starts a new turn for you.";
+
 /// The lines, then one `do <TAG>: …` line per tag present, in order of first appearance (bridge_common.with_do).
 pub fn with_do(lines: &[String], words: Words) -> Vec<String> {
     let mut tags: Vec<&str> = vec![];
