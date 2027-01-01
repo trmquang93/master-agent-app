@@ -45,6 +45,8 @@ pub struct UiOpts {
     pub restore_ui: Option<serde_json::Value>,
     /// a line that stays on the status bar until the first key (attach: the window restarted and the panes kept running; the daemon is of another version)
     pub notice: Option<String>,
+    /// why the project notes were refused when the master opened (the home folder or "/"): shown as a pop-up at once, not only to the model
+    pub refusal: Option<String>,
     /// the hub the phone app and the browser pair with (every window has one, attached or not)
     pub hub: Option<Arc<dyn HubCtl>>,
     /// notifications outside the window: `prefix b` shows, tests and switches them (the switch is kept in `arrange_file`, ui.toml)
@@ -163,6 +165,8 @@ enum Mode {
     Account(account::View),
     /// `t` on the empty board: start the demo's two workers? Only y runs it
     Demo,
+    /// the notes folder was refused when the master opened (home folder or "/"): why and what to do, until a key closes it
+    Refusal(String),
 }
 
 /// What a restart's layout still has to put back, by pane name (the ids are new).
@@ -1354,7 +1358,7 @@ impl App {
         let rect = |r: Rect| serde_json::json!({"x": r.x, "y": r.y, "w": r.width, "h": r.height});
         *self.info_json.lock().unwrap() = serde_json::json!({
             "cols": area.width, "rows": area.height, "focus": self.focus, "zoom": self.lopts.zoom, "column": self.lopts.column,
-            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Demo => "demo", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended", Mode::Remote(_) => "remote", Mode::Notify => "notify", Mode::Account(_) => "account" },
+            "tabbed": self.layout.tabbed, "master_hidden": self.layout.master_hidden(), "scroll": self.scroll.iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect::<serde_json::Map<_, _>>(), "mode": match self.mode { Mode::Normal => "normal", Mode::Copy(..) => "copy", Mode::Transcript(..) => "transcript", Mode::Help => "help", Mode::Quit => "quit", Mode::Demo => "demo", Mode::Restart => "restart", Mode::Update => "update", Mode::RestartWait(_) => "restart_wait", Mode::Item(_) => "item", Mode::Ended(_) => "ended", Mode::Remote(_) => "remote", Mode::Notify => "notify", Mode::Account(_) => "account", Mode::Refusal(_) => "refusal" },
             "panes": self.layout.panes.iter().map(|p| serde_json::json!({"pane": p.id, "header": rect(p.header), "content": rect(p.content), "button": self.button_rect(p.header).map_or(serde_json::Value::Null, rect)})).collect::<Vec<_>>(),
             "master_at": self.lopts.master_at.name(), "divider": self.layout.divider.map_or(serde_json::Value::Null, rect),
             "arrange": arrange_name(self.lopts.arrange), "grid": [self.layout.grid.0, self.layout.grid.1], "more": self.layout.more,
@@ -1616,6 +1620,13 @@ impl App {
                 Some(render::popup(buf, body, "account", &l.iter().map(String::as_str).collect::<Vec<_>>()))
             }
             Mode::Demo => Some(render::popup(buf, body, onboard::CONFIRM_TITLE, &onboard::CONFIRM)),
+            Mode::Refusal(msg) => {
+                let width = (body.width as usize).saturating_sub(6).clamp(20, 88);
+                let mut l = infobox::wrap(msg, width);
+                l.push(String::new());
+                l.push("press any key to close".to_string());
+                Some(render::popup(buf, body, "cannot open master here", &l.iter().map(String::as_str).collect::<Vec<_>>()))
+            }
             Mode::Quit => {
                 let n = self.workers().len();
                 let mut l = vec![format!("Ends the master and {n} worker(s) now.")];
@@ -2319,7 +2330,7 @@ impl App {
                 }
                 return;
             }
-            Mode::Help => {
+            Mode::Help | Mode::Refusal(_) => {
                 self.mode = Mode::Normal;
                 return;
             }
@@ -3653,6 +3664,9 @@ fn run_loop(terminal: &mut DefaultTerminal, m: Arc<Manager>, opts: UiOpts) -> an
     if let Some(n) = opts.notice {
         app.banner = Some((n, Instant::now()));
         app.sticky = true;
+    }
+    if let Some(msg) = opts.refusal {
+        app.mode = Mode::Refusal(msg);
     }
     let started = Instant::now();
     let test_panic = std::env::var_os("MASTER_AGENT_TEST_PANIC").is_some(); // test hook: proves the terminal is restored after a panic

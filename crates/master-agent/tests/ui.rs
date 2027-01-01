@@ -982,6 +982,11 @@ fn ui_dialog_status_and_help() {
     let t = o.wait("dialog flagged in the header", |t| t.contains("! ana  trust"));
     assert!(t.contains("Quick safety check"), "the dialog is visible in the pane for the user: {t}");
     assert!(raw_of(&o, "ana").is_empty(), "nothing was typed into the dialog");
+    // (the project folder gets its notes folder when the master opens, so the trust dialog raises the needs-you banner for a few seconds:
+    // the snapshot is of the bar at rest)
+    o.wait("the trust banner", |t| t.contains("ana needs you (trust)"));
+    o.wait("the trust banner ends", |t| bar(t).contains("prefix: "));
+    o.wait("the event reaches the master", |t| t.contains("answered 1 lines"));
     o.send(PREFIX);
     o.send(b"?");
     o.wait_for("master-agent keys");
@@ -4003,6 +4008,10 @@ fn ui_dashboard_small_window_hides_the_master_and_its_keys_bring_it_up_and_back(
     c.worker("ana", "idle", &[]);
     c.worker("bob", "trust", &[]);
     o.wait("workers up", |t| t.contains("ana") && t.contains("bob"));
+    // (the project folder gets its notes folder when the master opens, so the trust dialog raises the needs-you banner for a few seconds;
+    // the bar checked below is the one at rest)
+    o.wait("the trust banner", |t| t.contains("bob needs you (trust)"));
+    o.wait("the trust banner ends", |t| bar(t).contains("prefix: "));
     c.call(json!({"op": "layout", "action": "arrange_dashboard"}));
     let i = wait_info(&mut c, "the board, master hidden", |i| i["master_hidden"] == json!(true));
     o.wait("the board with its hint", |t| t.contains("● Workers") && t.contains("master hidden: prefix 1"));
@@ -8744,4 +8753,111 @@ fn ui_try_it_asks_once_sends_the_brief_and_its_workers_go_working_needs_you_done
     }
     wait_info(&mut c, "both done", |i| lane_counts(i).iter().any(|(n, k)| n == "Done" && *k == 2));
     assert!(!o.text().contains("No workers yet"), "not a first run any more: {}", o.text());
+}
+
+// ---- notes folder of a folder that is not a git repository (and the refusals) ----------------------------------------------------------
+
+fn close_window(mut o: Outer) {
+    let _ = o.child.kill();
+    let _ = o.child.wait();
+}
+
+/// Pass: opening a master (Claude, here) in a fresh folder that is not a git repository makes `.claude/session-bridge-notes`
+/// and its `config.json` at once — before any master_start — naming the project folder, and the master session is untouched.
+#[test]
+fn ui_opening_a_claude_master_in_a_fresh_non_git_folder_makes_its_notes_folder_and_config() {
+    let o = Outer::launch_with("notesclaude", 120, 36, &[], true);
+    o.wait_for("○ master");
+    let notes = o.dir.join(".claude/session-bridge-notes");
+    let real = std::fs::canonicalize(&o.dir).unwrap();
+    let cfg_path = notes.join("config.json");
+    until("the window made the notes folder and config", 30, || cfg_path.is_file());
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert_eq!(cfg["repo"], real.display().to_string(), "config.json names the project folder");
+    assert!(!o.dir.join(".git").exists(), "still no git repository: nothing was turned into one");
+    close_window(o);
+    let _ = std::fs::remove_dir_all(format!("/tmp/ma-ui-{}-notesclaude", std::process::id()));
+}
+
+/// Pass: the same for a Codex master: the window makes the folder and config itself, whatever the master agent is.
+#[test]
+fn ui_opening_a_codex_master_in_a_fresh_non_git_folder_makes_its_notes_folder_and_config() {
+    let name = "notescodex";
+    let dir = PathBuf::from(format!("/tmp/ma-ui-{}-{name}-files", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let codex = dir.join("codex");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ma-master/tests/fake_codex.py").canonicalize().unwrap();
+    std::fs::write(&codex, format!("#!/bin/sh\nexec python3 -I {} \"$@\"\n", fake.display())).unwrap();
+    std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (cmdline, homedir, logpath) = (codex.display().to_string(), home.display().to_string(), dir.join("master.log").display().to_string());
+    let o = Outer::launch_with(name, 120, 40, &[("MA_TEST_MASTER_CMD", &cmdline), ("HOME", &homedir), ("FAKE_LOG", &logpath)], true);
+    let mut c = o.ctl();
+    let end = Instant::now() + WAIT;
+    loop {
+        let l = c.call(json!({"op": "list"}));
+        let p = &l["panes"][0];
+        if p["name"] == "master" && p["ui"] == "idle" && p["agent"] == "codex" {
+            break;
+        }
+        assert!(Instant::now() < end, "the Codex master never came up: {l}\nscreen:\n{}", o.text());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let notes = o.dir.join(".claude/session-bridge-notes");
+    let cfg_path = notes.join("config.json");
+    until("the window made the notes folder and config for Codex", 30, || cfg_path.is_file());
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert_eq!(cfg["repo"], std::fs::canonicalize(&o.dir).unwrap().display().to_string());
+    assert!(!o.dir.join(".git").exists());
+    close_window(o);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(format!("/tmp/ma-ui-{}-{name}", std::process::id()));
+}
+
+/// Pass: opening a master in the home folder (temporary HOME) refuses: the window itself shows why and what to do (a pop-up
+/// the user sees, not only a tool error), creates nothing there, and the master's tool refusal says the same (no bridge.py).
+#[test]
+fn ui_opening_a_master_in_the_home_folder_refuses_visibly_and_creates_nothing() {
+    let base = PathBuf::from(format!("/tmp/ma-ui-{}-notes-home", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (home, ma) = (base.join("home"), base.join("ma"));
+    std::fs::create_dir_all(&home).unwrap();
+    let (homedir, madir) = (home.display().to_string(), ma.display().to_string());
+    let mut o = Outer::launch_with("noteshome", 120, 36, &[("HOME", &homedir), ("MA_TEST_CWD", &homedir), ("MASTER_AGENT_DIR", &madir)], true);
+    let t = o.wait_for("keeps a project's notes");
+    for want in [
+        "cannot open master here",
+        "will not put them in the home folder",
+        "in a project folder instead",
+        "mkdir ~/my-project",
+        "~/my-project && master-agent",
+        "press any key to close",
+    ] {
+        assert!(t.contains(want), "{want:?} missing from the refusal the user sees:\n{t}");
+    }
+    if let Ok(dir) = std::env::var("MA_NOTES_EVIDENCE") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(Path::new(&dir).join("home-folder-refusal.txt"), o.text() + "\n").unwrap();
+    }
+    let mut c = o.ctl();
+    wait_info(&mut c, "the refusal pop-up", |i| i["mode"] == json!("refusal"));
+    assert!(!home.join(".claude").exists(), "nothing was created in the home folder");
+    // the master's own tool refusal says the same to the model, without naming any skill script
+    wait_master_sid(&mut c);
+    let r = c.call(json!({"op": "tool", "name": "master_start", "args": {"title": "x"}}));
+    assert_eq!((r["ok"].clone(), r["is_error"].clone()), (json!(true), json!(true)), "{r}");
+    let msg = r["text"].as_str().unwrap();
+    for want in ["keeps a project's notes", "will not put them in the home folder", "Open master-agent in a project folder instead", "mkdir ~/my-project"] {
+        assert!(msg.contains(want), "{want:?} missing from the tool refusal: {msg}");
+    }
+    assert!(!msg.contains("bridge.py"), "the refusal mentions no skill script: {msg}");
+    assert!(!home.join(".claude").exists(), "the tool refusal created nothing in the home folder");
+    // any key closes the pop-up and the window is still usable
+    o.send(b" ");
+    wait_info(&mut c, "the pop-up closed", |i| i["mode"] == json!("normal"));
+    close_window(o);
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(format!("/tmp/ma-ui-{}-noteshome", std::process::id()));
 }

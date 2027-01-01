@@ -40,21 +40,56 @@ fn notes_in_cwd(cwd: &Path) -> Option<PathBuf> {
     notes.join("config.json").is_file().then_some(notes)
 }
 
+/// Why notes may not be kept in `cwd` when it is the home folder or the root of the disk: what is wrong and what to do.
+/// `home` is the home folder to compare with (None: only "/" is refused). Resolution is by real path, so symlinks do not fool it.
+pub fn refused_folder(cwd: &Path, home: Option<&Path>) -> Option<String> {
+    let real = realpath(&cwd.to_string_lossy());
+    let what = if real == Path::new("/") {
+        "\"/\" (the root of the disk)".to_string()
+    } else if home.is_some_and(|h| realpath(&h.to_string_lossy()) == real) {
+        "the home folder".to_string()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "master-agent keeps a project's notes in a folder inside the project ({NOTES_TAIL}) and will not put them in {what}. Open master-agent in a project folder instead, for example: mkdir ~/my-project && cd ~/my-project && master-agent"
+    ))
+}
+
+/// `refused_folder` against this process's HOME.
+pub fn refused_here(cwd: &Path) -> Option<String> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    refused_folder(cwd, home.as_deref())
+}
+
 /// The skill's `notes_dir(arg, create)`: absolute, real. A folder that is not a notes folder yet is
-/// accepted only with `create`, and only at `<repo>/.claude/session-bridge-notes`.
+/// accepted only with `create`, and only at `<repo>/.claude/session-bridge-notes` (a folder with no git:
+/// `<cwd>/.claude/session-bridge-notes`, never the home folder or "/").
 pub fn notes_dir(arg: Option<&str>, cwd: &Path, create: bool) -> Result<PathBuf> {
     let arg = match arg.filter(|a| !a.is_empty()) {
         Some(a) => a.to_string(),
         None => match repo_root(cwd) {
             Some(root) => format!("{}/{NOTES_TAIL}", root.to_string_lossy()),
-            None => match notes_in_cwd(cwd) {
-                Some(notes) => notes.to_string_lossy().into_owned(),
-                None => {
-                    return err(format!(
-                        "not inside a git repository: pass --notes <project>/{NOTES_TAIL} (absolute; for a project with no .git too). `bridge.py start --notes <that path>` creates it"
-                    ))
+            None => {
+                if let Some(why) = refused_here(cwd) {
+                    return err(why);
                 }
-            },
+                match notes_in_cwd(cwd) {
+                    Some(notes) => notes.to_string_lossy().into_owned(),
+                    None if create => {
+                        let real = realpath(&cwd.to_string_lossy());
+                        if !real.is_dir() {
+                            return err(format!("no such folder: {}", cwd.display()));
+                        }
+                        real.join(NOTES_TAIL).to_string_lossy().into_owned()
+                    }
+                    None => {
+                        return err(format!(
+                            "not inside a git repository and no notes folder here: pass --notes <project>/{NOTES_TAIL} (absolute), or open master-agent in this project folder to make one"
+                        ))
+                    }
+                }
+            }
         },
     };
     let home = std::env::var_os("HOME")
@@ -81,11 +116,11 @@ pub fn notes_dir(arg: Option<&str>, cwd: &Path, create: bool) -> Result<PathBuf>
     }
     if create {
         return err(format!(
-            "NOT_ATTACHED: not a notes folder (no config.json): {shown}. A new notes folder is only created at {form} (the project folder must exist): run `bridge.py start --notes {form}`"
+            "NOT_ATTACHED: not a notes folder (no config.json): {shown}. A new notes folder is only created at {form} (the project folder must exist): open master-agent in that project folder"
         ));
     }
     err(format!(
-        "NOT_ATTACHED: not a notes folder yet (no config.json): {shown}. Run `bridge.py start` from the project (or `bridge.py start --notes {form}`) first"
+        "NOT_ATTACHED: not a notes folder yet (no config.json): {shown}. Open master-agent in the project folder (or pass --notes {form}) first"
     ))
 }
 

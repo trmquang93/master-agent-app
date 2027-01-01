@@ -104,6 +104,8 @@ pub struct Attached {
     pub manager: Arc<Manager>,
     pub master: u32,
     pub ask_master: bool,
+    /// why the project notes were refused when the master opened (home folder or "/"), for the window to show: None when they were fine
+    pub notes_refusal: Option<String>,
     /// the daemon's binary version from its hello (None: a daemon that does not report one)
     pub daemon_version: Option<String>,
 }
@@ -173,6 +175,7 @@ pub fn attach(sock: &Path, token: &str, cfg: Config) -> Result<Attached, String>
     }
     let master = reply["master"].as_u64().unwrap_or(0) as u32;
     let ask_master = reply["ask_master"].as_bool().unwrap_or(false);
+    let notes_refusal = reply["notes_refusal"].as_str().filter(|s| !s.is_empty()).map(String::from);
     let m2 = m.clone();
     std::thread::spawn(move || {
         let tx = m2.event_sender();
@@ -254,7 +257,7 @@ pub fn attach(sock: &Path, token: &str, cfg: Config) -> Result<Attached, String>
         }
         let _ = tx.send(UiEvent::Detached(why));
     });
-    Ok(Attached { manager: m, master, ask_master, daemon_version })
+    Ok(Attached { manager: m, master, ask_master, notes_refusal, daemon_version })
 }
 
 #[cfg(test)]

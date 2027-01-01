@@ -678,7 +678,11 @@ fn spawn_master(m: &std::sync::Arc<Manager>, claude: &[String], size: (u16, u16)
         env.insert("PATH".into(), format!("{}:{}", shim.display(), env.get("PATH").cloned().unwrap_or_else(|| "/usr/bin:/bin".into())));
         env.insert("MASTER_AGENT_SETTINGS".into(), m.master_hook_settings());
     }
-    let cwd = std::env::current_dir()?.display().to_string();
+    // a project folder with no git gets its notes folder and config when the master opens here (Claude and Codex alike);
+    // the home folder and "/" refuse, and the window shows the user why and what to do
+    let cwd_path = std::env::current_dir()?;
+    *m.notes_refusal.lock().unwrap() = ma_master::master_notes::ensure_for_master(&cwd_path).err();
+    let cwd = cwd_path.display().to_string();
     let agent = if is_codex { ma_proto::AgentKind::Codex } else { ma_proto::AgentKind::Claude };
     let pane = m
         .spawn(ma_proto::SpawnReq { name: "master".into(), argv, cwd, env, rows: Some(size.0), cols: Some(size.1), on_exit: None, agent, session, ..Default::default() })
@@ -740,7 +744,7 @@ fn ui(cli: Cli) -> Result<()> {
     let notifier = notifier(m.clone());
     let panel = hub::panel::Panel::new();
     let (r, ui_file) = loop {
-        let r = ma_ui::run(m.clone(), ma_ui::UiOpts { prefix, master, caps: caps.clone(), col_pct: cli.master_pct.clamp(20, 80), ask_master: ask, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui: restore_ui.take(), notice: notice.take(), hub: Some(panel.clone()), notifier: Some(notifier.clone()), first_run });
+        let r = ma_ui::run(m.clone(), ma_ui::UiOpts { prefix, master, caps: caps.clone(), col_pct: cli.master_pct.clamp(20, 80), ask_master: ask, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui: restore_ui.take(), notice: notice.take(), refusal: m.notes_refusal.lock().unwrap().clone(), hub: Some(panel.clone()), notifier: Some(notifier.clone()), first_run });
         let window = matches!(r, Ok(ma_ui::Exit::RestartWindow));
         let layout = if window { m.ui_state.lock().unwrap().clone() } else { None };
         let ui_file = if window || matches!(r, Ok(ma_ui::Exit::Restart)) { save_ui_state(&m) } else { None };
@@ -1026,7 +1030,7 @@ fn attach_cmd(prefix: String, master_pct: u16, claude: Vec<String>, no_update: b
     let notice = ma_core::mirror::version_skew(a.daemon_version.as_deref(), ma_core::mirror::VERSION)
         .or(handed)
         .or_else(|| window_restarted.then(|| format!("window restarted; the daemon and every pane kept running (daemon {})", a.daemon_version.as_deref().unwrap_or("?"))));
-    let opts = ma_ui::UiOpts { prefix, master: a.master, caps, col_pct: master_pct.clamp(20, 80), ask_master: a.ask_master, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice, hub: Some(hub::panel::Panel::new()), notifier: Some(notifier(a.manager.clone())), first_run: false };
+    let opts = ma_ui::UiOpts { prefix, master: a.master, caps, col_pct: master_pct.clamp(20, 80), ask_master: a.ask_master, can_restart: Some(std::sync::Arc::new(restart::preflight)), arrange_file: Some(ui_prefs_file()), restore_ui, notice, refusal: a.notes_refusal, hub: Some(hub::panel::Panel::new()), notifier: Some(notifier(a.manager.clone())), first_run: false };
     let mgr = a.manager.clone();
     let exit = ma_ui::run(a.manager, opts)?;
     if ma_ui::outertty::gone() {

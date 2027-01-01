@@ -7,8 +7,8 @@ expression: snap(&o)
 ▝▜██████▀  Sonnet 5.5 with high effort                                                  │ Accessing workspace:
  ▝▝   ▝▝   <dir>                                                                        │
                                                                                         │ <dir>
-                            ╭─ master-agent keys ──────────────────────────────────────────────────────────────────────────────────╮
-                            │ prefix (default Ctrl-]) then:                                                                        │created or one you trust?
+⏺ master-agent events       ╭─ master-agent keys ──────────────────────────────────────────────────────────────────────────────────╮
+⏺ answered 1 lines          │ prefix (default Ctrl-]) then:                                                                        │created or one you trust?
                             │   Tab / o     next pane (dashboard: next card)   1-9  pane by number (1 = master)                    │
                             │   z           fullscreen the focused pane / the card's worker / the quick look (again: back)         │execute files here.
                             │   l / s       grid of panes / dashboard board (or click the chip) · master: left, right, top, bottom │
