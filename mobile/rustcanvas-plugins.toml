@@ -80,3 +80,10 @@ ns = "stt"
 swift_import = "Foundation"
 swift_class = "SttPlugin"
 kotlin_class = "com.quangtran.masteragent.SttPlugin"
+
+# the app's own: coarse product analytics, Firebase Analytics (ios/App/AnalyticsPlugin.swift; Android half in AnalyticsPlugin.kt)
+[[plugin]]
+ns = "analytics"
+swift_import = "Foundation"
+swift_class = "AnalyticsPlugin"
+kotlin_class = "com.quangtran.masteragent.AnalyticsPlugin"

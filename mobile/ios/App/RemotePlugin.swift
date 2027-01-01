@@ -55,7 +55,7 @@ final class RemotePlugin: RustCanvasPlugin {
             Task { await buy() }
         case "restore":
             Task {
-                do { try await AppStore.sync() } catch StoreKitError.userCancelled { return } catch { await say("The App Store did not answer. Try again.") }
+                do { try await AppStore.sync() } catch StoreKitError.userCancelled { await MainActor.run { self.tell("outcome", ["result": "cancelled"]) }; return } catch { await say("The App Store did not answer. Try again.") }
                 await report()
             }
         case "redeem":
@@ -86,6 +86,7 @@ final class RemotePlugin: RustCanvasPlugin {
             }
             try await AppStore.presentOfferCodeRedeemSheet(in: scene)
         } catch StoreKitError.userCancelled {
+            tell("outcome", ["result": "cancelled"])
             return
         } catch {
             say("The code could not be redeemed here. Try again, or redeem it in the App Store.")
@@ -102,9 +103,11 @@ final class RemotePlugin: RustCanvasPlugin {
                 await transaction.finish()
                 await report(bought: signed)
             case .pending:
+                // the result first, so the toast after it is not taken for a failure
+                await MainActor.run { self.tell("outcome", ["result": "pending"]) }
                 await say("Waiting for approval. Remote access starts when it is given.")
             case .userCancelled:
-                break
+                await MainActor.run { self.tell("outcome", ["result": "cancelled"]) }
             @unknown default:
                 break
             }

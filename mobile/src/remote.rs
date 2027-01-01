@@ -26,6 +26,8 @@ pub enum Event {
     State(Subscription),
     /// in words
     Failed(String),
+    /// the store's sheet ended without a subscription: `pending` (waiting for approval) or `cancelled`
+    Outcome(String),
     /// the phone changed networks
     Path,
 }
@@ -60,6 +62,7 @@ pub fn parse(ev: &PluginEvent) -> Option<Event> {
     Some(match ev.name.as_str() {
         "state" => Event::State(Subscription { price: text("price"), trial: flag("trial"), active: flag("active"), until: v["until"].as_u64().unwrap_or(0), renews: flag("renews"), jws: text("jws") }),
         "failed" => Event::Failed(text("why")),
+        "outcome" => Event::Outcome(text("result")),
         "path" => Event::Path,
         _ => return None,
     })

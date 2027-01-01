@@ -4,6 +4,7 @@ vendor/
 ios/*.xcodeproj/
 ios/App/Generated/
 ios/App/Info.plist
+ios/App/GoogleService-Info.plist
 ios/NotificationService/Info.plist
 ios/Widget/Info.plist
 ios/App/RustCanvasPlugins.swift

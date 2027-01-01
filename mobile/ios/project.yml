@@ -23,6 +23,10 @@ packages:
     path: ../vendor/rustcanvas/plugins/biometric
   RustCanvasPush:
     path: ../vendor/rustcanvas/plugins/push
+  # analytics only: FirebaseAnalyticsCore has no advertising identifier
+  FirebaseAnalyticsCore:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    from: "12.5.0"
 # a separate target, so the Rust build is done before the app links the library
 aggregateTargets:
   RustCore:
@@ -62,6 +66,8 @@ targets:
       - package: RustCanvasSecure
       - package: RustCanvasBiometric
       - package: RustCanvasPush
+      - package: FirebaseAnalyticsCore
+        product: FirebaseAnalyticsCore
     info:
       path: App/Info.plist
       properties:
@@ -80,6 +86,10 @@ targets:
         NSPhotoLibraryAddUsageDescription: Save a picture you are looking at to your photo library
         # only the system's ciphers (CryptoKit)
         ITSAppUsesNonExemptEncryption: false
+        # Analytics: coarse product events only (src/analytics.rs); no IDFV, no ad personalisation, no tracking or ATT
+        FIREBASE_ANALYTICS_COLLECTION_ENABLED: true
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS: false
+        GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED: false
         RustCanvasKeychainGroup: $(AppIdentifierPrefix)com.quangtran.masteragent.shared
     entitlements:
       path: App/App.entitlements

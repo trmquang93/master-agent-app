@@ -14,7 +14,8 @@ PRIVATE BY DESIGN
 • End-to-end encrypted between your phone and your Mac
 • Notifications are sealed on your Mac: the services that carry them cannot read them
 • Sessions can be locked behind your screen lock or fingerprint
-• No account, no ads, no analytics
+• No account, no ads, no advertising id and no tracking
+• Analytics counts only screens and features used, never your chats, code or file paths
 
 HOW IT CONNECTS
 The phone reaches your Mac on the same Wi-Fi, over Tailscale, or, in an app you build from source, through a relay you run yourself. The Mac must be awake.

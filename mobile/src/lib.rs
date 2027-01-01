@@ -1,5 +1,6 @@
 //! Master Agent: the phone app. Every screen, rule and byte of the hub's protocol lives here in Rust; the hosts (ios/) draw the frames and
 //! give the platform: camera, Keychain, Face ID, push, CryptoKit.
+pub mod analytics;
 pub mod events;
 pub mod fuzzy;
 mod link;
@@ -545,6 +546,14 @@ struct PushState {
     waiting: bool,
 }
 
+/// The Remote Access step the person asked for, until the store answers (`analytics::paywall_result`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PayFlow {
+    Buy,
+    Restore,
+    Redeem,
+}
+
 pub struct Phone {
     /// Which platform's words the screens use, and whether remote access is sold here (the App Store only).
     pub android: bool,
@@ -560,6 +569,10 @@ pub struct Phone {
     pub review: review::Record,
     /// the code sheet was opened: say so when the subscription comes on
     redeeming: bool,
+    /// the purchase, restore or redemption asked for, until the store answers
+    pay_flow: Option<PayFlow>,
+    /// the coarse screen last sent to analytics
+    screen_logged: Option<analytics::View>,
     tickets: BTreeMap<String, Ticket>,
     pub nav: Nav<Screen>,
     pub tab: Tab,
@@ -719,6 +732,8 @@ impl App for Phone {
             consent_asked: state.consent_asked,
             review: state.review,
             redeeming: false,
+            pay_flow: None,
+            screen_logged: None,
             tickets: state.tickets,
             nav: Nav::new(Screen::Home),
             tab: Tab::Masters,
@@ -868,6 +883,7 @@ impl App for Phone {
         if self.now == 0 {
             self.start(cx);
             self.arm_idle();
+            self.track(cx);
         }
         self.now = now.max(1);
         if self.stt.phase != stt::Phase::Idle {
@@ -1032,6 +1048,7 @@ impl App for Phone {
             .with(secret::SecretInput::default())
             .with(remote::Remote::default())
             .with(review::Review::default())
+            .with(analytics::Analytics::new())
             .with(unlock::Unlock::default())
             .with(widget::Widget::default())
     }
@@ -1355,6 +1372,7 @@ impl Phone {
     /// At the first frame: the keys from the Keychain, then the links.
     fn start(&mut self, cx: &mut Cx) {
         remote::status(cx);
+        analytics::app_open(cx);
         // a ticket is good at the relay that made it, and an update may have been built with another
         let relay = self.relay.clone();
         self.tickets.retain(|url, _| Some(url) == relay.as_ref());
@@ -1873,6 +1891,7 @@ impl Phone {
                 }
             }
             Action::OpenLink(to) => {
+                self.feature(analytics::Feature::OpenLink, cx);
                 if links::web(&to) {
                     cx.open_url(&to);
                 } else if !self.open_file_link(&to, cx) && !self.open_picture_link(&to, cx) {
@@ -2006,6 +2025,7 @@ impl Phone {
                 if self.composer_key().as_ref() != Some(&key) || !self.pane(&key).is_some_and(|(_, _, p)| p.busy()) || self.stopping(&key) || self.locked() {
                     return;
                 }
+                self.feature(analytics::Feature::StopTurn, cx);
                 self.stopped = Some((key.clone(), self.now));
                 self.deed(Deed::Keys { key, ask: None, keys: vec!["Esc".into()] }, cx);
             }
@@ -2024,6 +2044,7 @@ impl Phone {
                 self.stt_cancel(cx);
                 cx.dismiss_keyboard();
                 self.sheet = Some(Sheet::Add);
+                self.feature(analytics::Feature::Attach, cx);
             }
             Action::Mic => self.mic(cx),
             Action::Pick(n) => {
@@ -2068,6 +2089,7 @@ impl Phone {
             Action::Usage(mac, master) => {
                 cx.dismiss_keyboard();
                 self.sheet = Some(Sheet::Usage { mac: mac.clone(), master: master.clone() });
+                self.feature(analytics::Feature::Usage, cx);
                 self.ask_usage(mac, master, usage::ON_OPEN_MS, false, cx);
             }
             Action::RefreshUsage => {
@@ -2116,10 +2138,12 @@ impl Phone {
             }
             Action::AddPhoto => {
                 self.sheet = None;
+                self.feature(analytics::Feature::Photo, cx);
                 self.pick_photos(cx);
             }
             Action::AddFile => {
                 self.sheet = None;
+                self.feature(analytics::Feature::File, cx);
                 self.pick_files(cx);
             }
             Action::DropFile(n) => {
@@ -2235,6 +2259,7 @@ impl Phone {
                 if yes {
                     self.settings.notify = true;
                     rustcanvas_plugin_push::register(cx, false);
+                    self.feature(analytics::Feature::Notifications, cx);
                 }
                 self.save();
                 self.nav.pop(cx);
@@ -2245,21 +2270,42 @@ impl Phone {
             Action::Subscribe => {
                 self.sheet = Some(Sheet::Subscribe);
                 remote::status(cx);
+                if self.sample.is_none() {
+                    analytics::paywall_view(cx);
+                }
             }
-            Action::Buy => remote::buy(cx),
-            Action::Restore => remote::restore(cx),
+            Action::Buy => {
+                if self.sample.is_none() {
+                    self.pay_flow = Some(PayFlow::Buy);
+                    analytics::paywall_start(cx);
+                }
+                remote::buy(cx);
+            }
+            Action::Restore => {
+                if self.sample.is_none() {
+                    self.pay_flow = Some(PayFlow::Restore);
+                }
+                remote::restore(cx);
+            }
             Action::ManageSubscription => remote::manage(cx),
             Action::Redeem => {
+                if self.sample.is_none() {
+                    self.pay_flow = Some(PayFlow::Redeem);
+                }
                 self.redeeming = true;
                 remote::redeem(cx);
             }
-            Action::Rate => cx.open_url(if self.android { PLAY_REVIEW_URL } else { APP_STORE_REVIEW_URL }),
+            Action::Rate => {
+                self.feature(analytics::Feature::ReviewStore, cx);
+                cx.open_url(if self.android { PLAY_REVIEW_URL } else { APP_STORE_REVIEW_URL });
+            }
             Action::CopyInstall => {
                 cx.copy(ui::INSTALL);
                 self.say("Command copied. Paste it in a terminal on your Mac.", cx);
             }
             Action::ShareInstall => cx.share(&ui::share_text()),
             Action::Diagnostics => {
+                self.feature(analytics::Feature::Diagnostics, cx);
                 cx.copy(&self.diagnostics());
                 self.say("Diagnostics copied. They hold no chat content.", cx);
             }
@@ -2268,6 +2314,7 @@ impl Phone {
                 if !self.mac(&id).is_some_and(|m| m.can_unlock() && !m.unlocking) || self.unlock_calls.values().any(|m| *m == id) {
                     return;
                 }
+                self.feature(analytics::Feature::UnlockMac, cx);
                 self.ask_password(&id, cx);
             }
             Action::ForgetPassword(id) => {
@@ -2297,6 +2344,7 @@ impl Phone {
         }
         match self.stt.phase {
             stt::Phase::Idle => {
+                self.feature(analytics::Feature::Dictation, cx);
                 if self.stt.models != stt::Models::Ready {
                     // the models are not on the phone yet: offer their download (or show where it is)
                     self.stt.queued = Some(key);
@@ -2924,6 +2972,26 @@ impl Phone {
         self.tidy_notes(cx);
         self.want_usage(cx);
         self.sync_front(cx);
+        self.track(cx);
+    }
+
+    /// One coarse feature, only outside the made-up demo.
+    fn feature(&mut self, feature: analytics::Feature, cx: &mut Cx) {
+        if self.sample.is_none() {
+            analytics::feature(cx, feature);
+        }
+    }
+
+    /// The coarse screen on top, sent when it changes; the demo is left out of the reports.
+    fn track(&mut self, cx: &mut Cx) {
+        if self.sample.is_some() {
+            return;
+        }
+        let shown = analytics::View::of(self.nav.top(), self.tab);
+        if self.screen_logged != Some(shown) {
+            self.screen_logged = Some(shown);
+            analytics::screen(cx, shown);
+        }
     }
 
     /// What is being read goes to the Swift half: a notification about it shows no banner while the app is open.
@@ -3114,6 +3182,12 @@ impl Phone {
         if !self.mac(&key.mac).is_some_and(Mac::can_control) {
             return self.say(&crate::native::worded("This phone can only view. Change it on the Mac."), cx);
         }
+        match &what {
+            Deed::Answer { .. } => self.feature(analytics::Feature::AnswerQuestion, cx),
+            Deed::Keys { ask: Some(_), .. } => self.feature(analytics::Feature::AnswerQuestion, cx),
+            Deed::Send { .. } => self.feature(analytics::Feature::SendMessage, cx),
+            Deed::Keys { ask: None, .. } => {}
+        }
         cx.haptic(Haptic::Light);
         match what {
             Deed::Answer { key, ask, choice, text } => {
@@ -3210,6 +3284,7 @@ impl Phone {
         let id = key.mac.clone();
         let req = json!({"op": "models", "master": key.master, "pane": key.pane});
         self.sheet = Some(Sheet::Model(ModelSheet { key: key.clone(), list: None, error: None, pick: 0, effort: None, more: false }));
+        self.feature(analytics::Feature::ModelPicker, cx);
         self.request(&id, req, Pending::Models(key), cx);
     }
 
@@ -3241,6 +3316,7 @@ impl Phone {
         let waiting = account.waiting.is_some();
         cx.dismiss_keyboard();
         self.sheet = Some(Sheet::Account(AccountSheet { key: key.clone(), list: None, error: None, pick: None, busy: Vec::new(), sending: false }));
+        self.feature(analytics::Feature::AccountSwitch, cx);
         if !waiting {
             let req = json!({"op": "accounts", "master": key.master, "pane": key.pane});
             self.request(&key.mac.clone(), req, Pending::Accounts(key), cx);
@@ -3301,6 +3377,7 @@ impl Phone {
                 if self.settings.notify {
                     self.consent_asked = true;
                     rustcanvas_plugin_push::register(cx, false);
+                    self.feature(analytics::Feature::Notifications, cx);
                 } else {
                     let ids: Vec<String> = self.macs.iter().filter(|m| m.net == Net::Online && !m.sample).map(|m| m.saved.id.clone()).collect();
                     for id in ids {
@@ -3817,7 +3894,18 @@ impl Phone {
                 let new = sub.active && sub.jws != self.sub.jws;
                 let bought = new && matches!(self.sheet, Some(Sheet::Subscribe));
                 let redeemed = sub.active && !self.sub.active && std::mem::take(&mut self.redeeming);
+                let active = sub.active;
                 self.sub = sub;
+                if let Some(flow) = self.pay_flow.take().filter(|_| self.sample.is_none()) {
+                    let result = match flow {
+                        PayFlow::Buy => if active { analytics::PayResult::Purchased } else { analytics::PayResult::Failed },
+                        PayFlow::Restore => if active { analytics::PayResult::Restored } else { analytics::PayResult::Failed },
+                        PayFlow::Redeem => if active { analytics::PayResult::Redeemed } else { analytics::PayResult::Failed },
+                    };
+                    analytics::paywall_result(cx, result);
+                } else if redeemed && self.sample.is_none() {
+                    analytics::paywall_result(cx, analytics::PayResult::Redeemed);
+                }
                 if bought {
                     self.sheet = None;
                 }
@@ -3832,7 +3920,21 @@ impl Phone {
                     }
                 }
             }
-            remote::Event::Failed(why) => self.say(&why, cx),
+            remote::Event::Failed(why) => {
+                if self.pay_flow.take().is_some() && self.sample.is_none() {
+                    analytics::paywall_result(cx, analytics::PayResult::Failed);
+                }
+                self.say(&why, cx)
+            }
+            remote::Event::Outcome(what) => {
+                if self.pay_flow.take().is_some() && self.sample.is_none() {
+                    match what.as_str() {
+                        "pending" => analytics::paywall_result(cx, analytics::PayResult::Pending),
+                        "cancelled" => analytics::paywall_result(cx, analytics::PayResult::Cancelled),
+                        _ => {}
+                    }
+                }
+            }
             remote::Event::Path => {
                 for l in self.macs.iter().filter_map(|m| m.link.as_ref()) {
                     l.send(Cmd::Probe);
@@ -3883,6 +3985,7 @@ impl Phone {
         self.macs.retain(|m| m.saved.id != id);
         let mut mac = Mac { saved: SavedMac { id: id.clone(), addrs: pairing.addrs, device: w["device"].as_str().unwrap_or("").to_string(), ..SavedMac::default() }, net: Net::Online, ..Mac::default() };
         apply_welcome(&mut mac, w);
+        analytics::pairing_done(cx, &mac.saved.mode);
         mac.via = v["via"].as_str().map(String::from);
         rustcanvas_plugin_secure::set(cx, &format!("device.{id}"), &B64.encode(&key), Scope::App);
         mac.key = Some(key);
