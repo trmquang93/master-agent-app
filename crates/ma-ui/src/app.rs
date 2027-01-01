@@ -1470,7 +1470,10 @@ impl App {
                     self.projects.insert(cwd, (Instant::now(), at.clone()));
                     at
                 });
-                Some(i.worker(*id, at))
+                let mut w = i.worker(*id, at);
+                // (the state was read at info_at, a record's age below is taken now: without this two sessions that ended close together swap places)
+                w.ended_ms = w.ended_ms.map(|ms| ms + self.info_at.elapsed().as_millis() as u64);
+                Some(w)
             })
             .collect();
         self.last_lines.retain(|id, _| ws.contains(id));

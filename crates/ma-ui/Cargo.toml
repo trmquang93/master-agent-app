@@ -25,3 +25,8 @@ unicode-width = "0.2.3"
 [dev-dependencies]
 insta = "1.49.0"
 tempfile = "3.27.0"
+
+# Linux: read the keyboard with poll(2). crossterm's default (mio, edge-triggered epoll) returns after one read with more still in the tty and is
+# never woken for it: after a big paste the window stops taking keys for good.
+[target.'cfg(target_os = "linux")'.dependencies]
+crossterm = { version = "0.29", features = ["use-dev-tty"] }

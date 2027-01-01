@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Linux: a restart after an update failed to start the new binary (`/proc/self/exe` reads `… (deleted)` once the file is replaced), so did the other places that run the program again.
+- Linux: after a large paste the window could stop taking keys (the keyboard is now read with `poll(2)`).
+- Two sessions that ended within a second of each other could keep swapping places in the Done column.
+
 ## [0.21.0] - 2027-01-01
 
 ### Fixed
