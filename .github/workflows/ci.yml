@@ -1,7 +1,7 @@
 name: CI
 
 # The suite (job test) is not run on pull requests or pushes: it takes ~11 minutes on a macOS runner and development should not wait for it.
-# The release workflow (release.yml) runs this same suite on every v* tag before it builds anything.
+# The release workflow (release.yml) does not run it: a release is gated by the local run (scripts/release.sh).
 # Run it by hand on any branch or PR:  gh workflow run CI --ref <branch>
 # The security job (secrets in the history, advisories of the dependencies) is cheap: it also runs on every pull request and weekly.
 # Nothing here uses a secret, and the token is read-only, so a pull request from a fork has nothing to take. Keep it that way:
@@ -62,7 +62,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --locked
       - name: Test
-        # the same command as scripts/release.sh and the Release workflow (docs/release): one full run, each failed test rerun alone once
+        # the same command as scripts/release.sh (docs/release): one full run, each failed test rerun alone once
         env:
           MA_TEST_SKIP: scripts/ci-skip.txt # tests that fail on runners; the local run before a release has them (docs/release)
         run: scripts/test.sh "$RUNNER_TEMP/test-logs"

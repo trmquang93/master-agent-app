@@ -4,7 +4,7 @@
 #   scripts/sign-release.sh vX.Y.Z                    build the tag here, sign, upload to the draft release, publish
 #   scripts/sign-release.sh --build-only REF DIR      a rehearsal: build and sign REF into DIR; asks and changes nothing on GitHub
 #
-# What is published is built on this Mac from the local tag, never taken from GitHub: CI is the test gate and its draft archives are
+# What is published is built on this Mac from the local tag, never taken from GitHub: CI checks that the tag builds and its draft archives are
 # overwritten. The updater installs only what this key signed, so a taken-over GitHub account cannot ship a binary.
 # Refuses: a tag that differs on origin, a Release run that did not succeed for that commit, a release that is not a draft, a key whose
 # public half is not the one compiled into the updater.

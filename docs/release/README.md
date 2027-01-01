@@ -6,7 +6,7 @@ One command makes the version commit and proves it; a person pushes, tags and wa
 | --- | --- | --- |
 | 1 | `scripts/release.sh X.Y.Z` | from a clean `development`: the "Version X.Y.Z" edits, release build, `--version` check, the suite (`scripts/test.sh`), then the commit |
 | 2 | you | run the three commands it prints: push `development`, tag `vX.Y.Z`, push the tag; nothing is pushed or tagged by the script |
-| 3 | Release workflow (`.github/workflows/release.yml`) | tag = crate version, the suite again on a runner with the same command (`scripts/test.sh`, less `scripts/ci-skip.txt`), then the arm64 and x86_64 archives (`scripts/package-release.sh`) in one macOS job, and a **draft** release, on `macos-26-intel` (one runner to wait for, started in seconds where `macos-latest` queued for minutes to hours; `gh workflow run Release --ref <branch>` is a dry run that publishes nothing); no `gh run rerun`: a flaky test is already rerun inside the job |
+| 3 | Release workflow (`.github/workflows/release.yml`) | tag = crate version, then (no tests: step 1 is the gate) the arm64 and x86_64 archives (`scripts/package-release.sh`) in one macOS job, and a **draft** release, on `macos-26-intel` (one runner to wait for, started in seconds where `macos-latest` queued for minutes to hours; `gh workflow run Release --ref <branch>` is a dry run that publishes nothing) |
 | 4 | you, on the maintainer's Mac | `scripts/sign-release.sh vX.Y.Z`: builds both targets from the local tag, signs them with the release key, replaces the draft's assets and publishes ([below](#signing-scriptssign-releasesh-vxyz)) |
 | 5 | you, after 4 succeeded | fast-forward `main` to the released commit (`git push origin vX.Y.Z^{commit}:refs/heads/main`), then install from the archive with `install -m 755`, never `cp`; `main` never moves before this |
 | - | optional | `scripts/ship-check.sh`, when step 1's verdict says RECOMMENDED |
@@ -64,12 +64,12 @@ The hub's notifications go through a relay whose address is kept out of git ([hu
 
 ## scripts/test.sh: the suite, one command for every gate
 
-`scripts/release.sh`, the Release workflow (on the tag) and the CI workflow (by hand) all run `scripts/test.sh [LOGDIR]`, so a release cannot pass on the Mac
-and fail on the runner for a reason of the gate's own. One full run (`cargo test --workspace --locked --no-fail-fast`), then each test that failed in it is
+`scripts/release.sh` and the CI workflow (by hand) run `scripts/test.sh [LOGDIR]`. The Release workflow runs no tests: **the run on the maintainer's Mac is the
+gate** of a release. One full run (`cargo test --workspace --locked --no-fail-fast`), then each test that failed in it is
 rerun alone, once.
 
-The CI and Release workflows leave out the tests named in [`scripts/ci-skip.txt`](../../scripts/ci-skip.txt) (`MA_TEST_SKIP`): they failed or
-flaked on GitHub runners. `scripts/release.sh` and a plain `scripts/test.sh` run them all, so **the local run is their only gate**: do not
+The CI workflow leaves out the tests named in [`scripts/ci-skip.txt`](../../scripts/ci-skip.txt) (`MA_TEST_SKIP`): they failed or
+flaked on GitHub runners. `scripts/release.sh` and a plain `scripts/test.sh` run them all: do not
 publish a release without it.
 
 Results:
@@ -81,14 +81,12 @@ Results:
 | failed twice | 1 | red: a broken test or a broken build. The release stops (no archive, no release) |
 | cargo failed with no failing test | 1 | red: a build error or a crash |
 
-The Release and CI workflows keep the logs as the `test-logs` artifact of the run (`test.log`, `failed.txt`, `flaky.txt`, `broken.txt`, `rerun-<n>.log`).
+The CI workflow keeps the logs as the `test-logs` artifact of the run (`test.log`, `failed.txt`, `flaky.txt`, `broken.txt`, `rerun-<n>.log`).
 
-### When the tag run fails
+### When the local run fails
 
-- **FLAKY only**: nothing to do for this release (it was published). Open a PR that makes the test independent of time and load (below).
-- **Failed twice**: read `test-logs` (`gh run download <run id> -n test-logs`), run `scripts/test.sh` on the release commit to see whether it fails on the Mac too,
-  fix it in a PR to `development`, then release the next patch version with `scripts/release.sh`. The tag that failed stays as it is: it has no GitHub
-  release, so no installed copy ever sees it. Do not rerun the job hoping for green: a test that fails twice in one job is not luck.
+- **FLAKY only**: the release goes on. Open a PR that makes the test independent of time and load (below).
+- **Failed twice**: run the test alone on the last released tag to see whether the release brings the failure. A new one is fixed before releasing.
 
 ### Tests that depend on time
 

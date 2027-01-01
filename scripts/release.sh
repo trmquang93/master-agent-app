@@ -116,7 +116,7 @@ if [ "$RUN_TESTS" = 1 ]; then
   [ "$GOT" = "master-agent $NEW" ] || die "the release binary says '$GOT', not 'master-agent $NEW'"
   say "release binary says: $GOT"
 
-  # the same command as the Release and CI workflows (scripts/test.sh): one full run, each failed test rerun alone once, FLAKY ones listed
+  # the gate of the release (the Release workflow runs no tests): one full run, each failed test rerun alone once, FLAKY ones listed
   MA_TEST_SKIP= scripts/test.sh "$LOG" || die "the suite is red (edits left in the tree; $LOG/test.log). If the machine is busy, rerun on a quiet one before suspecting the code"
 else
   say "--no-test: the release build and the tests were skipped"
@@ -142,7 +142,7 @@ cat <<EOF
 release: nothing was pushed or tagged. When you are ready:
     git push origin development
     git tag -a v$NEW -m "Version $NEW"
-    git push origin v$NEW        # the Release workflow runs the suite, then publishes
+    git push origin v$NEW        # the Release workflow builds and leaves a draft
 
 AFTER the Release workflow succeeded (it leaves a draft release), sign and publish from this Mac:
     scripts/sign-release.sh v$NEW

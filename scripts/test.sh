@@ -1,10 +1,9 @@
 #!/bin/sh
-# The suite the way every gate runs it: scripts/release.sh, the Release workflow (on a v* tag) and the CI workflow (by hand). One command, so they
-# cannot disagree:
+# The suite the way every gate runs it: scripts/release.sh (the gate of a release) and the CI workflow (by hand):
 #
 #   scripts/test.sh [LOGDIR]
 #
-# MA_TEST_SKIP=FILE leaves out the tests the file names (the CI and Release workflows set it to scripts/ci-skip.txt; unset runs everything).
+# MA_TEST_SKIP=FILE leaves out the tests the file names (the CI workflow sets it to scripts/ci-skip.txt; unset runs everything).
 #
 # One full run (cargo test --workspace --locked --no-fail-fast), then each test that failed in it is rerun alone, once. A test that passes alone is
 # FLAKY: it is listed (on GitHub Actions also as a warning and in the job summary) and does not fail the run; it still needs a fix. A test that fails

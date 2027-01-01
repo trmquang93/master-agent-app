@@ -13,13 +13,13 @@ cargo test --workspace --locked
 
 Needs macOS, a Rust toolchain and, for the opt-in end-to-end tests only, a logged-in `claude` CLI. Everything else runs against the fake claude in `tests/` and `crates/*/tests/`.
 
-`scripts/test.sh` runs the suite the way the release does: a test that fails is rerun alone once and reported FLAKY if it then passes. A FLAKY test is a bug in the test (it depends on timing or load); see [docs/release](docs/release/README.md#tests-that-depend-on-time).
+`scripts/test.sh` runs the suite the way a release does: a test that fails is rerun alone once and reported FLAKY if it then passes. A FLAKY test is a bug in the test (it depends on timing or load); see [docs/release](docs/release/README.md#tests-that-depend-on-time).
 
 Some tests compare against the original Python implementation and skip themselves unless `MA_ORACLE_DIR` / `MA_SKILL_DIR` point at it. You do not need it.
 
 ## Before you open a PR
 
-- `cargo build --workspace` and `cargo test --workspace --locked` pass **on your machine**. GitHub Actions does not test pull requests or pushes to `main` (the suite is slow on a macOS runner); it runs the full suite only when a `v*` tag is pushed, before anything is published. A maintainer can run it on a branch by hand: `gh workflow run CI --ref <branch>`.
+- `cargo build --workspace` and `cargo test --workspace --locked` pass **on your machine**. GitHub Actions does not test pull requests or pushes to `main` (the suite is slow on a macOS runner); the suite that gates a release is run on the maintainer's Mac (`scripts/release.sh`). A maintainer can run it on a branch by hand: `gh workflow run CI --ref <branch>`.
 - A bug fix comes with a test that fails without the fix. A UI change comes with a snapshot test (`crates/master-agent/tests/snapshots/`).
 - Keep the change small and in the style of the code around it. No drive-by refactors.
 - `instructions.md` is the text the master receives and has a size limit (3 KB); `docs/p6/tools.md` is generated from the code, `ma-docs` tests check both.

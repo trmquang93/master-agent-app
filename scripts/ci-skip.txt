@@ -1,4 +1,4 @@
-# Tests the CI and Release workflows leave out: each failed, or passed only on its rerun, on a GitHub runner. scripts/test.sh still runs
+# Tests the CI workflow leaves out: each failed, or passed only on its rerun, on a GitHub runner. scripts/test.sh still runs
 # every one of them on a developer's Mac (release.sh too), and a release needs that local run to pass.
 # One exact test name a line; "#" starts a comment. Take a line out when the test no longer depends on the machine's speed.
 #

@@ -4,7 +4,7 @@ on:
   push:
     tags: ["v*"]
   # A green tag run makes a DRAFT release, which no updater sees. It is published, signed, from the maintainer's Mac: scripts/sign-release.sh.
-  # A dry run: `gh workflow run Release --ref <branch> [-f runner=macos-26-intel]`. Same steps as a tag run (suite, both archives, artifacts) but nothing is published:
+  # A dry run: `gh workflow run Release --ref <branch> [-f runner=macos-26-intel]`. Same steps as a tag run (build, both archives, artifacts) but nothing is published:
   # the publish job runs only for a tag, and the archives are named for the crate version.
   workflow_dispatch:
     inputs:
@@ -21,12 +21,12 @@ env:
   CARGO_TERM_COLOR: always
 
 # The archives are made by scripts/package-release.sh, the same script sign-release.sh runs for what is published.
-# One macOS job does everything (tag check, suite, both archives): a macOS runner is the scarce resource, and one job waits for one runner where three jobs
-# (test, then each target) waited three times. Both targets are built with the other one's rustup target added (the arm64 binary is cross-built, not run, here).
+# One macOS job does everything (tag check, build, both archives): a macOS runner is the scarce resource, and one job waits for one runner where
+# separate jobs would each wait. Both targets are built with the other one's rustup target added (the arm64 binary is cross-built, not run, here).
 # The label is macos-26-intel (a standard runner, free for public repos, 4 CPU / 14 GB): the arm64 pool (macos-latest, 3 CPU) queued 5 to 70 minutes and sometimes
 # never started a job, the Intel pool started it in seconds (dry runs of this workflow, docs/release). macos-15-intel is retired on 2027-11-29; macos-26-intel has no date yet.
 # If the Intel pool ever queues, run with another label: `gh workflow run Release -f runner=macos-latest` for a dry run, or change this default.
-# The suite runs first in that job and gates everything: a red suite means no archive is built and no release is published (the tag stays; see docs/release).
+# The suite is not run here: the gate is the local run on the maintainer's Mac before the tag (scripts/release.sh, docs/release).
 # timeout-minutes limits the run, not the wait for a runner: a job queued with no runner stays "queued" until GitHub gives up (24 h).
 # Not covered here: the real-claude ship check (scripts/ship-check.sh) needs a logged-in claude and a person. It is optional: scripts/ship-needed.sh says whether to run it before tagging (docs/release).
 jobs:
@@ -43,7 +43,7 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin && rustup default stable
       - name: The tag is the crate version
-        # first and cheap: a wrong tag fails in seconds, before the suite
+        # first and cheap: a wrong tag fails in seconds, before the build
         run: |
           set -eu
           crate="$(cargo pkgid -p master-agent | sed 's/.*[#@]//')"
@@ -54,19 +54,6 @@ jobs:
           echo "VERSION_TAG=v$crate" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --workspace --locked
-      - name: Test
-        # the same command as scripts/release.sh and the CI workflow: one full run, each failed test rerun alone once; a test that passes
-        # alone is a FLAKY warning (in the summary, it needs a fix) and does not stop the release; a test that fails twice does (docs/release)
-        env:
-          MA_TEST_SKIP: scripts/ci-skip.txt # tests that fail on runners; the local run before a release has them (docs/release)
-        run: scripts/test.sh "$RUNNER_TEMP/test-logs"
-      - name: Keep the test logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-logs
-          path: ${{ runner.temp }}/test-logs
-          if-no-files-found: ignore
       - name: Archives for both targets
         run: scripts/package-release.sh "$VERSION_TAG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
