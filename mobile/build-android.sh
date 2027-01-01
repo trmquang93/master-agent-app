@@ -31,14 +31,17 @@ esac
 JNI="$ROOT/android/app/src/main/jniLibs"
 rm -rf "$JNI"   # a release must not carry what an earlier dev build left, nor the reverse
 for t in "${TARGETS[@]}"; do
+  TF=""
   case "$t" in
     aarch64-linux-android) ABI=arm64-v8a; CLANG="aarch64-linux-android$API-clang" ;;
-    armv7-linux-androideabi) ABI=armeabi-v7a; CLANG="armv7a-linux-androideabi$API-clang" ;;
+    # armeabi-v7a needs NEON (Android requires it; tinyasr's ARMv7 kernels are NEON assembly); rustc leaves it off unless asked.
+    # RUSTFLAGS, not CARGO_TARGET_..._RUSTFLAGS: remap-paths.sh (release) sets CARGO_ENCODED_RUSTFLAGS, which drops the target-specific ones.
+    armv7-linux-androideabi) ABI=armeabi-v7a; CLANG="armv7a-linux-androideabi$API-clang"; TF="RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+neon" ;;
     x86_64-linux-android) ABI=x86_64; CLANG="x86_64-linux-android$API-clang" ;;
   esac
   upper="$(echo "$t" | tr 'a-z-' 'A-Z_')"
   # --no-default-features: the headless renderer (the `render` feature, for reflex) stays out of the app.
-  env "CARGO_TARGET_${upper}_LINKER=$TC/bin/$CLANG" "CC_${t//-/_}=$TC/bin/$CLANG" "AR_${t//-/_}=$TC/bin/llvm-ar" \
+  env "CARGO_TARGET_${upper}_LINKER=$TC/bin/$CLANG" "CC_${t//-/_}=$TC/bin/$CLANG" "AR_${t//-/_}=$TC/bin/llvm-ar" ${TF:+"$TF"} \
     "$WRAP" cargo build --lib --no-default-features --features android $PROFILE_FLAG --target "$t"
   mkdir -p "$JNI/$ABI"
   cp "target/$t/$PROFILE_DIR/lib$CRATE.so" "$JNI/$ABI/"
