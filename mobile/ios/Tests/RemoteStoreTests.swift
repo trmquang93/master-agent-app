@@ -35,10 +35,11 @@ final class RemoteStoreTests: XCTestCase {
     func testTheOfferABuyAFreshLookAndAPeriodThatEnded() async throws {
         var now = try await state("offered") { $0["trial"] as? Bool == true && $0["active"] as? Bool == false }
         XCTAssertEqual(now["price"] as? String, "$0.99")
+        XCTAssertEqual(now["yearly"] as? String, "$9.99")
         XCTAssertEqual(now["jws"] as? String, "")
 
         // (the payment sheet itself cannot be answered from a unit test: the stand-in's buyer buys)
-        try await store.buyProduct(identifier: RemotePlugin.product)
+        try await store.buyProduct(identifier: RemotePlugin.monthly)
         now = try await state("subscribed") { $0["active"] as? Bool == true }
         XCTAssertEqual(now["renews"] as? Bool, true)
         // what the relay is shown: a signed transaction, three parts
@@ -50,10 +51,37 @@ final class RemoteStoreTests: XCTestCase {
         let again = await RemotePlugin.state()
         XCTAssertEqual(again["jws"] as? String, jws)
 
-        try store.expireSubscription(productIdentifier: RemotePlugin.product)
+        try store.expireSubscription(productIdentifier: RemotePlugin.monthly)
         // (whether the free week is offered again is Apple's answer, and the stand-in is late with it: not asserted)
         now = try await state("over") { $0["active"] as? Bool == false }
         XCTAssertEqual(now["jws"] as? String, "")
+    }
+
+    /// The yearly plan is sold beside the monthly one with the same free week, and bought, starts it. Named to run last.
+    func testTheYearlyPlanIsOfferedAndBought() async throws {
+        var now = await RemotePlugin.state()
+        XCTAssertEqual(now["price"] as? String, "$0.99")
+        XCTAssertEqual(now["yearly"] as? String, "$9.99")
+        XCTAssertEqual(now["trial"] as? Bool, true)
+        XCTAssertEqual(now["active"] as? Bool, false)
+
+        try await store.buyProduct(identifier: RemotePlugin.yearly)
+        now = try await state("yearly subscribed") { $0["active"] as? Bool == true }
+        XCTAssertEqual(now["plan"] as? String, "yearly")
+        XCTAssertEqual(now["renews"] as? Bool, true)
+        let jws = now["jws"] as? String ?? ""
+        XCTAssertEqual(jws.split(separator: ".").count, 3)
+        // the free week is what starts: the current period ends in about a week, not in a year
+        let week = UInt64((Date().timeIntervalSince1970 + 6 * 24 * 3600) * 1000)
+        let inEightDays = UInt64((Date().timeIntervalSince1970 + 8 * 24 * 3600) * 1000)
+        let until = now["until"] as? UInt64 ?? 0
+        XCTAssertGreaterThan(until, week)
+        XCTAssertLessThan(until, inEightDays)
+
+        try store.expireSubscription(productIdentifier: RemotePlugin.yearly)
+        now = try await state("yearly over") { $0["active"] as? Bool == false }
+        XCTAssertEqual(now["jws"] as? String, "")
+        XCTAssertEqual(now["plan"] as? String, "monthly")
     }
 
     /// A code redeemed in the App Store's sheet arrives as a transaction nothing in the app asked for: the running app must hear of
@@ -69,7 +97,7 @@ final class RemoteStoreTests: XCTestCase {
         plugin.listen()
         // the listener is a task of its own: a moment for it to be listening before the store's stand-in makes the purchase
         try await Task.sleep(for: .seconds(1))
-        _ = try await store.buyProduct(identifier: RemotePlugin.product, options: [.codeOffer(referenceName: "free-month")])
+        _ = try await store.buyProduct(identifier: RemotePlugin.monthly, options: [.codeOffer(referenceName: "free-month")])
         await fulfillment(of: [heard], timeout: 60)
         // the listener holds the plugin weakly, as in the app
         withExtendedLifetime(plugin) {}

@@ -6,7 +6,9 @@ import UIKit
 /// Swift half of the app's `remote` plugin (src/remote.rs): the subscription that opens the relay (StoreKit 2) and the news that the phone
 /// changed networks. Nothing of a purchase is stored here: the App Store is asked each time.
 final class RemotePlugin: RustCanvasPlugin {
-    static let product = "remote.monthly"
+    static let monthly = "remote.monthly"
+    static let yearly = "remote.yearly"
+    static let products = [monthly, yearly]
     let ns = "remote"
     let api: UInt32 = 1
     private var ctx: RustCanvasContext?
@@ -52,7 +54,8 @@ final class RemotePlugin: RustCanvasPlugin {
             #endif
             Task { await report() }
         case "buy":
-            Task { await buy() }
+            let plan = call.args["plan"] as? String ?? "monthly"
+            Task { await buy(plan) }
         case "restore":
             Task {
                 do { try await AppStore.sync() } catch StoreKitError.userCancelled { return } catch { await say("The App Store did not answer. Try again.") }
@@ -93,8 +96,9 @@ final class RemotePlugin: RustCanvasPlugin {
         await report()
     }
 
-    private func buy() async {
-        guard let product = try? await Product.products(for: [Self.product]).first else { return await say("The App Store did not answer. Try again.") }
+    private func buy(_ plan: String) async {
+        let wanted = plan == "yearly" ? Self.yearly : Self.monthly
+        guard let product = try? await Product.products(for: [wanted]).first else { return await say("The App Store did not answer. Try again.") }
         do {
             switch try await product.purchase() {
             case .success(let signed):
@@ -124,31 +128,46 @@ final class RemotePlugin: RustCanvasPlugin {
         await MainActor.run { self.tell("state", now) }
     }
 
+    private static func ours(_ productID: String) -> Bool {
+        products.contains(productID)
+    }
+
     /// An update may also be the news of a refund or of another product.
     private static func runs(_ transaction: Transaction) -> Bool {
-        transaction.productID == product && transaction.revocationDate == nil && (transaction.expirationDate ?? .distantPast) > Date()
+        ours(transaction.productID) && transaction.revocationDate == nil && (transaction.expirationDate ?? .distantPast) > Date()
     }
 
     private static func running(_ transaction: Transaction, _ jws: String) -> [String: Any] {
-        ["active": true, "jws": jws, "renews": true, "until": UInt64(max(0, (transaction.expirationDate?.timeIntervalSince1970 ?? 0) * 1000))]
+        ["active": true, "jws": jws, "renews": true, "plan": transaction.productID == yearly ? "yearly" : "monthly",
+         "until": UInt64(max(0, (transaction.expirationDate?.timeIntervalSince1970 ?? 0) * 1000))]
     }
 
     /// What is for sale and what this Apple ID has, as src/remote.rs reads it.
     static func state() async -> [String: Any] {
-        var state: [String: Any] = ["price": "", "trial": false, "active": false, "until": 0, "renews": false, "jws": ""]
-        let product = try? await Product.products(for: [product]).first
-        if let product, let subscription = product.subscription {
-            state["price"] = product.displayPrice
+        var state: [String: Any] = ["price": "", "yearly": "", "plan": "monthly", "trial": false, "active": false, "until": 0, "renews": false, "jws": ""]
+        let found = (try? await Product.products(for: products)) ?? []
+        let monthly = found.first { $0.id == Self.monthly }
+        let yearly = found.first { $0.id == Self.yearly }
+        if let monthly { state["price"] = monthly.displayPrice }
+        if let yearly { state["yearly"] = yearly.displayPrice }
+        let offers = [monthly, yearly].compactMap { $0?.subscription }
+        if let subscription = offers.first {
             let eligible = await subscription.isEligibleForIntroOffer
-            state["trial"] = eligible && subscription.introductoryOffer?.paymentMode == .freeTrial
+            let freeWeek = offers.allSatisfy { $0.introductoryOffer?.paymentMode == .freeTrial }
+            state["trial"] = eligible && freeWeek
         }
+        var running: (Transaction, String)?
         for await entitlement in Transaction.currentEntitlements {
-            guard case .verified(let transaction) = entitlement, transaction.productID == Self.product, transaction.revocationDate == nil else { continue }
-            state.merge(running(transaction, entitlement.jwsRepresentation)) { _, new in new }
+            guard case .verified(let transaction) = entitlement, Self.ours(transaction.productID), transaction.revocationDate == nil else { continue }
+            if let current = running, (current.0.expirationDate ?? .distantPast) >= (transaction.expirationDate ?? .distantPast) { continue }
+            running = (transaction, entitlement.jwsRepresentation)
         }
-        if let statuses = try? await product?.subscription?.status {
+        if let (transaction, jws) = running {
+            state.merge(Self.running(transaction, jws)) { _, new in new }
+        }
+        if let product = found.first(where: { $0.subscription != nil }), let statuses = try? await product.subscription?.status {
             for status in statuses {
-                if case .verified(let renewal) = status.renewalInfo, renewal.currentProductID == Self.product { state["renews"] = renewal.willAutoRenew }
+                if case .verified(let renewal) = status.renewalInfo, let id = running?.0.productID, renewal.currentProductID == id { state["renews"] = renewal.willAutoRenew }
             }
         }
         return state

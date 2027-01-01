@@ -9,7 +9,7 @@ export const ROOTS = new Set(['63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7
 // Apple's marker extensions, as the certificates carry their names: 1.2.840.113635.100.6.11.1 (a receipt's signer) and .6.2.1 (its issuer)
 const LEAF_MARK = '060a2a864886f76364060b01';
 const ISSUER_MARK = '060a2a864886f76364060201';
-export const PRODUCT = 'remote.monthly';
+export const PRODUCTS = new Set(['remote.monthly', 'remote.yearly']);
 export const GRACE_S = 3 * 24 * 3600;
 /** A sandbox subscription renews by the day: its pass lasts no longer. */
 export const SANDBOX_S = 24 * 3600;
@@ -66,7 +66,7 @@ export async function pass(req, env) {
   const v = await readJson(req, MAX_BODY);
   if (typeof v?.jws !== 'string') return answer(400, 'bad_request');
   const t = await openTransaction(v.jws);
-  if (!t || t.bundleId !== env.TOPIC || t.productId !== PRODUCT || !['Production', 'Sandbox'].includes(t.environment)
+  if (!t || t.bundleId !== env.TOPIC || !PRODUCTS.has(t.productId) || !['Production', 'Sandbox'].includes(t.environment)
     || typeof t.originalTransactionId !== 'string' || typeof t.expiresDate !== 'number' || t.revocationDate !== undefined) return answer(403, 'invalid');
   const now = Math.floor(Date.now() / 1000);
   const sandbox = t.environment === 'Sandbox';

@@ -44,6 +44,32 @@
           "referenceName": "Remote monthly",
           "subscriptionGroupID": "22752740",
           "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "9.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "6854996395",
+          "introductoryOffer": {
+            "internalID": "6854996396",
+            "numberOfPeriods": 1,
+            "paymentMode": "free",
+            "subscriptionPeriod": "P1W"
+          },
+          "localizations": [
+            {
+              "description": "Reach your Mac from any network.",
+              "displayName": "Remote access",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "remote.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Remote yearly",
+          "subscriptionGroupID": "22752740",
+          "type": "RecurringSubscription"
         }
       ]
     }

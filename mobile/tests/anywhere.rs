@@ -169,18 +169,29 @@ fn away_from_the_mac_pairing_is_free_and_the_subscription_opens_the_way() {
     assert!(seen.contains("away from its Wi-Fi") && seen.contains("Get remote access"), "{seen}");
     assert_eq!(app.rt.app.macs[0].via, None);
 
-    // the sheet says the price the store says, the trial, how to stop and the two documents
+    // the sheet says both plans with the price of each period, the trial, how to stop and the two documents
     app.cmd("plugin remote calls");
     app.tap("subscribe");
-    app.cmd(&format!("plugin remote state {}", serde_json::json!({ "price": "$0.99", "trial": true })));
+    app.cmd(&format!("plugin remote state {}", serde_json::json!({ "price": "$0.99", "yearly": "$9.99", "trial": true })));
     let sheet = app.see();
-    for words in ["Try 7 days free", "Restore purchases", "Terms of Use", "Privacy Policy"] {
+    for words in ["Try 7 days free", "Monthly", "Yearly", "$0.99 /month", "$9.99 /year", "Renews every month", "Restore purchases", "Terms of Use", "Privacy Policy"] {
         assert!(sheet.contains(words), "{words} is not on the sheet: {sheet}");
     }
+    // the yearly plan is chosen: the same free week, its own renewal terms are said, and the buy names it
+    app.tap("plan:yearly");
+    let yearly = app.see();
+    assert!(yearly.contains("7 days free, then $9.99 a year.") && yearly.contains("Renews every year") && yearly.contains("Try 7 days free") && yearly.contains("time in the App Store."), "{yearly}");
     app.tap("buy");
     app.tap("restore");
     let calls = app.cmd("plugin remote calls");
-    assert!(calls.contains("\"buy\"") && calls.contains("\"restore\""), "{calls}");
+    assert!(calls.contains("\"buy:yearly\"") && calls.contains("\"restore\""), "{calls}");
+    // and back to monthly: its trial terms, and a plain buy
+    app.tap("plan:monthly");
+    let monthly = app.see();
+    assert!(monthly.contains("7 days free, then $0.99 a month.") && monthly.contains("Renews every month") && monthly.contains("Try 7 days free"), "{monthly}");
+    app.tap("buy");
+    let calls = app.cmd("plugin remote calls");
+    assert!(calls.contains("\"buy\"") && !calls.contains("\"buy:yearly\""), "{calls}");
 
     // a period that is over opens nothing: the offer stays
     app.cmd("plugin remote calls");
@@ -378,4 +389,35 @@ fn away_from_the_mac_the_app_unlocks_it_and_the_relay_sees_only_ciphertext() {
             assert!(!text.contains("\"op\"") && !text.contains("demo"), "a message that is not sealed: {line}");
         }
     }
+}
+
+/// The sheet with nothing bought, and the settings when the yearly plan is the one running.
+#[test]
+fn both_plans_are_offered_and_the_yearly_one_is_shown_when_it_runs() {
+    let mut app = start("yearly-sheet");
+    app.rt.app.relay = Some("https://relay.example".into());
+    app.cmd("do tab:settings");
+    app.tap("subscribe");
+    app.cmd(&format!("plugin remote state {}", serde_json::json!({ "price": "$0.99", "yearly": "$9.99", "trial": false })));
+    let sheet = app.see();
+    for words in ["Monthly", "Yearly", "$0.99 /month", "$9.99 /year", "Renews every month at $0.99", "time in the App Store.", "Subscribe", "Terms of Use", "Privacy Policy"] {
+        assert!(sheet.contains(words), "{words} is not on the sheet: {sheet}");
+    }
+    // the yearly plan without a free week: its own terms and a plain Subscribe
+    app.tap("plan:yearly");
+    let plain = app.see();
+    assert!(plain.contains("Renews every year at $9.99") && plain.contains("Subscribe") && !plain.contains("7 days free") && !plain.contains("Try 7 days free"), "{plain}");
+    // the store has not answered yet: both plans still stand, with an ellipsis for the prices
+    app.tap("close");
+    app.tap("subscribe");
+    app.cmd("plugin remote state {}");
+    let loading = app.see();
+    assert!(loading.contains("Monthly") && loading.contains("Yearly") && loading.contains("… /month") && loading.contains("… /year"), "{loading}");
+
+    // a yearly subscription that runs: settings name its period and its price
+    let until = ma_mobile::now_ms() + 30 * 24 * 3600 * 1000;
+    app.cmd(&format!("plugin remote state {}", serde_json::json!({ "price": "$0.99", "yearly": "$9.99", "plan": "yearly", "active": true, "until": until, "renews": true, "jws": "a.b.c" })));
+    app.settle();
+    let seen = app.see();
+    assert!(seen.contains("Subscribed") && seen.contains("$9.99 a year") && seen.contains("Manage subscription"), "{seen}");
 }
