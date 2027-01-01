@@ -33,6 +33,7 @@ fn a_worker_stop_is_one_envelope_typed_when_the_master_is_idle() {
     assert_eq!((f[1], f[4]), ("api", "all done"));
     assert!(f[2].starts_with("cli_") && f[3].contains('T'), "{stop:?}");
     assert!(got[0].contains("\ndo STOPPED: "), "{}", got[0]);
+    assert!(!got[0].contains("Never call `sleep`"), "a Claude master is not told Codex's turn rule: {}", got[0]);
     assert_eq!(e.events.bus().cursor(), e.events.bus().last(), "delivered is recorded");
     assert!(e.events_file().contains("\"delivered\""));
 }
@@ -260,6 +261,7 @@ fn the_events_tool_pulls_what_was_not_typed_and_notify_user_shows_a_banner() {
     assert!(!o.is_error);
     let l: Vec<&str> = o.text.lines().collect();
     assert_eq!((l[0], l[1], l[2], l[3]), (HEADER, "DUE\ti1\tx", "MEMORY\t-\tnotes\ta fact", "CURSOR\t2"), "{}", o.text);
+    assert!(!o.text.contains("Never call `sleep`"), "a Claude master's events tool reply is not changed: {}", o.text);
     assert!(l[4].starts_with("do DUE: ") && l[5].starts_with("do MEMORY: "));
     assert_eq!(e.events.pending_count(), 0, "pulled = delivered");
     assert_eq!(e.events.call(&e.mctx(), "events", &json!({})).text, "CURSOR\t2");

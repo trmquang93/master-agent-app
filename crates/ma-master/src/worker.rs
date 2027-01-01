@@ -3,7 +3,7 @@
 //! side (focus records, claims) sits behind [`WorkerNotes`], the user's-own-words gate behind [`QuoteGate`], and what lane D wants
 //! to hear (a pane that ended, a job's report) behind [`WorkerEvents`].
 use crate::worker_files::BErr;
-use crate::worker_hints::{with_do, word_line, Words};
+use crate::worker_hints::{with_do, word_line, Words, CODEX_END_TURN};
 use crate::worker_notes::WorkerNotes;
 use ma_core::Manager;
 use ma_proto::tool::{CallCtx, HookReply, ToolLayer, ToolOut};
@@ -259,7 +259,13 @@ impl ToolLayer for WorkerLayer {
             "focus" => i.focus(ctx, args, &mut o),
             other => Err(BErr(format!("{other}: not a worker tool"))),
         };
-        o.finish(r.err())
+        let mut out = o.finish(r.err());
+        // a Codex master sleeps to wait for the worker unless it is told to end its turn (its events arrive only when idle)
+        if name == "worker_start" && ctx.role == ma_proto::tool::Role::Master && self.0.m.pane(ctx.pane).is_ok_and(|p| p.agent() == ma_proto::AgentKind::Codex) {
+            out.text.push_str("\n\n");
+            out.text.push_str(CODEX_END_TURN);
+        }
+        out
     }
 
     /// A worker's Stop ends a `job`: its report goes to the events lane and its pane is stopped (unless it was started with keep).

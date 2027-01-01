@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- A Codex master slept inside its turn (`clock.sleep` 60s) after `worker_start` or an event instead of ending the turn, so the next event waited until the sleep was over (about a minute late). Its manual now has a Codex-only ending-a-turn rule, and every event message, the `events` tool reply and `worker_start`'s reply tell it to end its turn and not wait with `sleep` or any timer; a Claude master's texts are unchanged. Needs a window restart.
+
 ## [0.19.2] - 2026-12-31
 
 ### Fixed
