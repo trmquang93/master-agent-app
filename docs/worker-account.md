@@ -2,6 +2,22 @@
 
 `worker_start account=<saved command>` runs one Claude worker on the account that saved start command of the home screen is signed in to.
 
+## How the master's own account is found
+
+A worker with no `account` runs under the master's `CLAUDE_CONFIG_DIR`. An alias sets it for claude only, so the window does not have it: on every master tool call the window reads it from the environment of the process that called (the `master-agent mcp` server claude started, which inherits claude's). macOS reads it with `sysctl`, Linux from `/proc/<pid>/environ`.
+
+**When that environment cannot be read, nothing fails and nothing is said.** The window keeps the account it read last; if it never read one, the worker starts under the window's own `CLAUDE_CONFIG_DIR` (`~/.claude` when it has none), which may not be the master's account. A worker started that way records that folder and resumes under it.
+
+On Linux (checked on kernel 6.18):
+
+| Hardening | Effect on the master's environment |
+| --- | --- |
+| `hidepid=1` / `hidepid=2` on `/proc` | none: it hides other users' processes only |
+| `kernel.yama.ptrace_scope` 1 to 3 | none: reading `environ` is a `PTRACE_MODE_READ` access, Yama restricts `PTRACE_MODE_ATTACH` only (from the kernel source; the test machine had no Yama) |
+| the MCP server is not dumpable (`prctl(PR_SET_DUMPABLE, 0)`; also a `master-agent` binary its user may execute but not read, or one with file capabilities) | unreadable (`EACCES`), unless the window has `CAP_SYS_PTRACE` or `CAP_PERFMON` |
+
+A normal install is none of the last row. Elsewhere an unreadable environment counts as follows: a caller is not taken for a process outside every window, and the hub treats it as a pane (it may not manage paired devices).
+
 ## Consent
 
 A `worker_start` that names an `account` needs `user_quote`. Without it nothing changes: no record, no claim, no command asked. Two things are accepted:
