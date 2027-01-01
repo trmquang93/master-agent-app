@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.21.1] - 2027-01-02
+
 ### Fixed
 - A cloud worker (`worker_start` with `cloud`) could never be started while the matching `workers.toml` rule set an `account` or `args`. Those are now left out for a cloud worker (it runs on the master's account) and the reply says so; passed in the call itself they are still refused. The rule's `model` now reaches the cloud session (it was dropped), the worker's status and pane tag name the rule, and resuming a cloud worker with another `account` is refused instead of ignored. Needs a window restart.
 - Linux: text copied from the window was lost when the terminal closed (`xclip`, `xsel` and `wl-copy` now run in their own process group), and `wl-copy` is told the text is UTF-8. (#101)
@@ -478,6 +480,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.21.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.21.1
 [0.21.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.21.0
 [0.20.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.20.1
 [0.20.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.20.0
