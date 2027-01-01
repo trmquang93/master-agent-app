@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-01
+
 ### Added
 - Worker rules: `workers.toml` (next to `commands.toml`, or `$MASTER_AGENT_CONFIG`'s folder / `$XDG_CONFIG_HOME/master-agent/`) lets the user decide a worker's account, model, args and agent. `[types]` names task types with descriptions; each `[[rule]]` matches on `when` (type, days, hours including windows across midnight, skip_dates, folder) and sets `use` (account, model, args, agent); first match wins. `worker_start` takes an optional `type` (required when any rule uses types); the master labels the type only, and an account/model/args/agent that differs from the rule is refused unless the user's own words allow it. A rule's account counts as the user's consent for it; the reply, `master_status` and the pane tag name the rule; a resume keeps what it started with; a bad file is a clear error. New `worker_rules` tool shows the rules or sets the file (setting needs `user_quote`). See [docs/worker-rules.md](docs/worker-rules.md). Needs a window restart.
 
@@ -452,6 +454,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.20.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.20.0
 [0.19.2]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.2
 [0.19.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.1
 [0.19.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.19.0
