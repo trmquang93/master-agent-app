@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Phone app: a dialog no hook announces, like Claude Code 2.1.358's "Plugin recommendation" (it opens after a turn stops and no hook fires for it), was dumped on the card as the terminal's text with Up/Down/Enter/Esc, and Up/Down showed no change because the highlight marker was stripped from the text that was sent. Such a dialog is now read off the screen into a title, the box's text and its numbered choices as buttons, each answering the choice it names. Any dialog whose choices cannot be read out keeps the screen's `❯` marker in `body`, so Up/Down visibly move the highlight and Enter answers (the card's id stays the same while it moves). MCP elicitations are known from the new `Elicitation`/`ElicitationResult` hooks (the server's message is the title; the field rows plus Accept/Decline are buttons; field values are typed on the Mac), and Codex's `request_user_input` takes its wording and option descriptions from its `PreToolUse` hook. Needs a new app build and a window restart (new hook entries in the panes' settings).
+
 ## [0.20.0] - 2027-01-01
 
 ### Added

@@ -202,7 +202,10 @@ impl Ask {
         let mut h = DefaultHasher::new();
         (&self.kind, &self.title).hash(&mut h);
         for l in still(&self.body) {
-            l.trim_start_matches(['⏺', '●', ' ']).hash(&mut h);
+            // which line the highlight stands on is drawn, not what the card says: a key that moves it keeps the card where it is
+            let l = l.trim_start_matches(['⏺', '●', ' ']);
+            let l = l.strip_prefix('❯').map_or(l.to_string(), |rest| format!(" {rest}"));
+            l.hash(&mut h);
         }
         h.finish()
     }

@@ -129,6 +129,16 @@ form: {"tabs":[{"h","done"}], "at":<index of the question shown; tabs.length: th
 
 Another question of the call: `keys` `Left`/`Right` with the `ask` id. They do nothing while the highlight is on the `other` or `next` row: send `Up` until it is on a `choice` first.
 
+### Dialogs read off the screen
+
+A dialog no hook and no known title names (claude's "Plugin recommendation", 2.1.358: it opens after the turn stopped and no hook fires for it) is read off the screen: a rule opens the box, the box says a heading and a question, a numbered (or short unnumbered) list of choices has one highlighted, and a footer says how it is answered (`enter to confirm · esc to cancel`). `title` is the question (the last line ending in `?`, else the heading), `body` the heading and what the box says before it, `options` the choices. Its `id` is over the words, not the highlight: moving the highlight is the same question. A footer that saves or exits (`enter to save`, `enter to continue`) is a menu or notice, not a question.
+
+When the choices cannot be read out (or the dialog is `blind`), `options` is empty and the device offers plain keys (`Up`, `Down`, `Enter`, `Esc`). `body` then still holds the screen's own lines with the highlight marker (`❯`) kept on the choice it is on: a key that moves the highlight leaves `id` the same and changes `body`, so the device shows where it went.
+
+An MCP server's elicitation is known from the `Elicitation` hook (the server's message is `title`; its schema names fields the screen does not draw) and ends at `ElicitationResult`, the tool's end or the turn's end. The screen holds the field rows and `Accept`/`Decline`; `options` are the rows the highlight can stand on in screen order (the fields, then `Accept`, `Decline`), so `answer` moves the highlight there and presses Enter: `Accept` submits, `Decline` declines. A field's value is typed on the Mac, not on the device.
+
+A Codex question (`request_user_input`, Plan mode) takes its question and option descriptions (`Label: description`) from the `PreToolUse` hook of that call; the highlight and the order of the choices are the screen's.
+
 ## Requests (device → hub)
 
 `{"op":..., "rid":<any>, ...}` → `{"ev":"reply","rid":...,"ok":true|false,"code","error",...}`. Events may arrive before the reply.

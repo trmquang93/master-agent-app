@@ -1,0 +1,31 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   /private/tmp/ma-hp/pluginhint/proj
+
+
+❯ Use the Bash tool to run exactly: unity --version . Do not use any other tool.
+
+⏺ Bash(unity --version)
+  ⎿
+     Unity 6000.0.1f1
+
+⏺ Unity 6000.0.1f1
+
+✻ Crunched for 4s · done 9:54 AM
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Plugin recommendation
+
+  The unity command suggests installing a plugin.
+
+  Plugin: Unity
+  Marketplace: claude-plugins-official
+  Description: Unity's official plugin for Claude Code, with curated skills for game development, monetizat…
+
+  Plugins can run code on your computer, with access to your files and shell.
+  Would you like to install it?
+  ❯ 1. No
+    2. Yes, install
+    3. No, and don't show plugin installation hints again
+
+  enter to confirm · esc to cancel
