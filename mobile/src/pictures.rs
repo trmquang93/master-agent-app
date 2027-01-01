@@ -187,7 +187,7 @@ pub struct Viewer {
     pub slide: Option<(f32, u64)>,
     /// the strip is to bring the picture to its middle
     pub follow: Cell<bool>,
-    /// the part of the screen the picture is fitted in: all of it, less the strip
+    /// the size of the part of the screen the picture is fitted in: the safe area, less the strip
     pub area: Cell<(f32, f32)>,
 }
 
@@ -242,7 +242,7 @@ impl Viewer {
         self.slide.map(|(_, since)| since + SLIDE_MS)
     }
 
-    /// Where a picture of `size` pixels sits on a screen of `screen` points.
+    /// Where a picture of `size` pixels sits in a room of `screen` points, from that room's corner.
     pub fn rect(&self, size: (u32, u32), screen: (f32, f32)) -> (f32, f32, f32, f32) {
         let fit = (screen.0 / size.0.max(1) as f32).min(screen.1 / size.1.max(1) as f32);
         let (w, h) = (size.0 as f32 * fit * self.zoom, size.1 as f32 * fit * self.zoom);
