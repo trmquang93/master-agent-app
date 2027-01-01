@@ -67,10 +67,23 @@ fn toast(app: &App) -> String {
     app.rt.app.toast.as_ref().map(|(t, _)| t.clone()).unwrap_or_default()
 }
 
+/// Tests that need the dictation base URL built into the app (`MA_STT_BASE` at compile time): skipped in a build
+/// made without it.
+fn needs_base() -> bool {
+    if !stt::available() {
+        eprintln!("skipped: this build has no dictation base URL (MA_STT_BASE)");
+        return false;
+    }
+    true
+}
+
 // ---- the microphone -------------------------------------------------------------------------------------
 
 #[test]
 fn the_microphone_listens_stops_and_puts_what_was_said_in_the_message_box() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = shop("dict-basic");
     let seen = app.see();
     assert!(seen.contains("\"dictate\""), "the microphone is on the message box: {seen}");
@@ -100,6 +113,9 @@ fn the_microphone_listens_stops_and_puts_what_was_said_in_the_message_box() {
 
 #[test]
 fn a_dictation_is_added_after_what_was_already_typed_and_can_be_sent() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = shop("dict-append");
     app.cmd(&format!("focus composer:{}/{}/{}", key.mac, key.master, key.pane));
     app.cmd("type Nhớ ");
@@ -116,6 +132,9 @@ fn a_dictation_is_added_after_what_was_already_typed_and_can_be_sent() {
 
 #[test]
 fn sending_cancels_a_dictation_still_listening() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = shop("dict-send");
     app.rt.app.drafts.insert(key.clone(), "gửi luôn".into());
     app.settle();
@@ -132,6 +151,9 @@ fn sending_cancels_a_dictation_still_listening() {
 
 #[test]
 fn leaving_the_chat_or_the_app_drops_the_dictation() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, _) = shop("dict-gone");
     app.tap("dictate");
     app.rt.deliver(vec![PluginEvent::new("lifecycle", "Background", &json!({}))]);
@@ -151,6 +173,9 @@ fn leaving_the_chat_or_the_app_drops_the_dictation() {
 
 #[test]
 fn a_refused_microphone_says_why_and_leaves_the_box_alone() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = shop("dict-denied");
     app.rt.app.drafts.insert(key.clone(), "giữ nguyên".into());
     app.settle();
@@ -165,6 +190,9 @@ fn a_refused_microphone_says_why_and_leaves_the_box_alone() {
 
 #[test]
 fn no_speech_or_no_microphone_says_so() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = shop("dict-nospeech");
     app.tap("dictate");
     app.tap("dictate");
@@ -201,6 +229,9 @@ fn no_speech_or_no_microphone_says_so() {
 
 #[test]
 fn dictation_without_the_models_on_disk_offers_the_download_again() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, _key) = shop("dict-gone-models");
     app.tap("dictate");
     app.tap("dictate");
@@ -234,6 +265,9 @@ fn the_samples_are_little_endian_floats_and_a_whole_recording_is_usable() {
 
 #[test]
 fn the_first_microphone_tap_offers_the_download_with_its_real_size() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = fresh("dl-offer");
     app.tap("dictate");
     let seen = app.see();
@@ -247,6 +281,9 @@ fn the_first_microphone_tap_offers_the_download_with_its_real_size() {
 
 #[test]
 fn download_shows_progress_and_cancel_keeps_the_part_for_a_resume() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, _key) = fresh("dl-progress");
     app.tap("dictate");
     app.tap("dictation-download");
@@ -254,8 +291,8 @@ fn download_shows_progress_and_cancel_keeps_the_part_for_a_resume() {
     assert_eq!(dl.len(), 1);
     let (dir, name, url, gen) = dl[0].clone();
     assert_eq!(name, stt::MODELS[0].gz, "the smallest pack first");
-    assert_eq!(url, format!("{}/{}", stt::BASE, stt::MODELS[0].gz));
-    assert!(url.contains(stt::REVISION), "the pinned upstream revision: {url}");
+    let base = stt::base().expect("the build has a base URL");
+    assert_eq!(url, format!("{base}/{}", stt::MODELS[0].gz));
     assert!(dir.ends_with("/stt"), "into the app's models folder: {dir}");
     assert_eq!(app.rt.app.stt.models, Models::Downloading { file: 0, got: 0 });
     assert!(app.see().contains("Downloading dictation"), "{}", app.see());
@@ -299,6 +336,9 @@ fn download_shows_progress_and_cancel_keeps_the_part_for_a_resume() {
 
 #[test]
 fn a_failed_download_says_so_and_try_again_resumes_the_same_pack() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, _key) = fresh("dl-fail");
     app.tap("dictate");
     app.tap("dictation-download");
@@ -325,6 +365,9 @@ fn a_failed_download_says_so_and_try_again_resumes_the_same_pack() {
 
 #[test]
 fn a_finished_pack_that_fails_its_size_or_sha256_check_is_dropped() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, _key) = fresh("dl-bad");
     app.tap("dictate");
     app.tap("dictation-download");
@@ -352,6 +395,9 @@ fn a_finished_pack_that_fails_its_size_or_sha256_check_is_dropped() {
 
 #[test]
 fn settings_and_the_microphone_share_the_download_state() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = fresh("dl-settings");
     app.act(Action::Tab(Tab::Settings));
     let seen = app.see();
@@ -403,6 +449,9 @@ fn settings_and_the_microphone_share_the_download_state() {
 
 #[test]
 fn settings_shows_the_downloaded_models_and_can_delete_them() {
+    if !needs_base() {
+        return;
+    }
     let (mut app, key) = shop("dl-ready");
     assert_eq!(app.rt.app.stt.models, Models::Ready);
     app.act(Action::Tab(Tab::Settings));
@@ -428,10 +477,42 @@ fn settings_shows_the_downloaded_models_and_can_delete_them() {
 
 #[test]
 fn the_demo_offers_and_manages_the_download_like_a_paired_app() {
+    if !needs_base() {
+        return;
+    }
     let mut app = start("dl-demo");
     app.tap("sample");
     app.act(Action::Tab(Tab::Settings));
     assert!(app.see().contains("Dictation models") && app.see().contains("Download"), "{}", app.see());
     app.tap("dictation-download");
     assert!(matches!(app.rt.app.stt.models, Models::Downloading { .. }));
+}
+
+#[test]
+fn without_a_base_url_dictation_is_hidden_or_says_it_is_not_available() {
+    let (mut app, key) = fresh("dl-nobase");
+    let seen = app.see();
+    if stt::available() {
+        assert!(seen.contains("\"dictate\""), "the microphone is on the message box: {seen}");
+        app.act(Action::Tab(Tab::Settings));
+        assert!(app.see().contains("Dictation models"), "Settings has the Dictation section: {}", app.see());
+    } else {
+        assert!(!seen.contains("\"dictate\"") && !seen.contains("Dictate"), "no microphone without a base URL: {seen}");
+        app.cmd(&format!("focus composer:{}/{}/{}", key.mac, key.master, key.pane));
+        let out = app.cmd("type hello");
+        assert!(out.contains("\"ok\":true"), "the message box still works: {out}\n{}", app.see());
+        app.act(Action::Tab(Tab::Settings));
+        let seen = app.see();
+        assert!(!seen.contains("Dictation") && !seen.contains("dictation"), "no Dictation section without a base URL: {seen}");
+        // anything that still asks for dictation says so instead of fetching or recording
+        app.chat(&key);
+        app.rt.dispatch(Action::Mic);
+        assert_eq!(toast(&app), "Dictation isn't available in this build.");
+        app.settle();
+        assert_eq!(app.rt.plugin::<Stt>().unwrap().starts, 0, "the microphone never started");
+        app.rt.dispatch(Action::DictationDownload);
+        app.settle();
+        assert_eq!(app.rt.plugin::<Stt>().unwrap().downloads.len(), 0, "nothing is fetched");
+        assert_eq!(app.rt.app.stt.models, Models::Missing);
+    }
 }

@@ -3,9 +3,10 @@
 //! and sends them; the model runs here, on a worker thread, and the text goes into the message box. The audio
 //! never leaves the phone: nothing here opens a socket.
 //!
-//! The model packs are not in the app: the native half downloads them from the pinned upstream release
-//! (huggingface.co/TelegramMessenger/TinyASR) into the app's storage (left out of backups) when the person asks,
+//! The model packs are not in the app: the native half downloads them from the base URL configured at build time
+//! (`MA_STT_BASE`, see `stt-address.sh`) into the app's storage (left out of backups) when the person asks,
 //! and this module checks each pack's size and sha256 before using it. Dictation works offline afterwards.
+//! A build without that URL hides dictation and says it is not available.
 //!
 //! Wire (Rust calls the native half; `stt` events come back):
 //!   call `start`  -> record (debug build: replay `-sttAudio <file>` instead of the microphone)
@@ -24,10 +25,13 @@ use std::path::{Path, PathBuf};
 
 pub const NS: &str = "stt";
 
-/// The upstream release the model packs come from: a pinned commit of the public Apache-2.0 repository, so a changed
-/// `main` can never slip in a different file (each is checked again against its size and sha256).
+/// The base URL the model packs are fetched from, from `MA_STT_BASE` at build time (build-ios.sh,
+/// build-android.sh, stt-address.sh). The base is a pinned upstream release of the public Apache-2.0 repository, so a
+/// changed `main` can never slip in a different file (each is checked again against its size and sha256). None: this
+/// build has no dictation.
+const BUILT_STT_BASE: Option<&str> = option_env!("MA_STT_BASE");
+/// The upstream release the sizes and hashes pin: the commit of the public Apache-2.0 repository the packs come from.
 pub const REVISION: &str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239";
-pub const BASE: &str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models";
 
 const LID_GZ: &str = "tinylid.bin.gz";
 const LID_RAW: &str = "tinylid.bin";
@@ -224,22 +228,41 @@ pub fn size_words(bytes: u64) -> String {
     }
 }
 
-/// The base URL the packs are fetched from. A debug build (QA on the simulator) can point it elsewhere with
-/// `MA_STT_BASE`, to try a failing or resuming server; release builds always use the pinned upstream release.
-fn base() -> String {
-    #[cfg(debug_assertions)]
-    if let Some(b) = std::env::var_os("MA_STT_BASE") {
-        let b = b.to_string_lossy().trim_end_matches('/').to_string();
-        if !b.is_empty() {
-            return b;
-        }
+/// Whether `url` can be a base URL: https, or a local test server in a debug build.
+fn safe_base(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return url.len() > "https://".len();
     }
-    BASE.to_string()
+    cfg!(debug_assertions) && url.strip_prefix("http://127.0.0.1:").is_some_and(|rest| !rest.is_empty())
 }
 
-/// The URL of one pack at the pinned revision.
-pub fn model_url(m: &Model) -> String {
-    format!("{}/{}", base(), m.gz)
+fn built_base() -> Option<String> {
+    let b = BUILT_STT_BASE?.trim().trim_end_matches('/');
+    safe_base(b).then(|| b.to_string())
+}
+
+/// The base URL the packs are fetched from, or None in a build made without one. A debug build (QA on the simulator)
+/// can point it elsewhere at run time with `MA_STT_BASE`, to try a failing or resuming server; release builds always
+/// use the URL they were built with.
+pub fn base() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if let Some(b) = std::env::var_os("MA_STT_BASE") {
+        let b = b.to_string_lossy().trim().trim_end_matches('/').to_string();
+        if !b.is_empty() && safe_base(&b) {
+            return Some(b);
+        }
+    }
+    built_base()
+}
+
+/// Whether this build has dictation: the model packs have a base URL to be downloaded from.
+pub fn available() -> bool {
+    base().is_some()
+}
+
+/// The URL of one pack at the configured base, or None when this build has no base URL.
+pub fn model_url(m: &Model) -> Option<String> {
+    base().map(|b| format!("{b}/{}", m.gz))
 }
 
 /// The name of the downloaded (still compressed) pack.
@@ -299,12 +322,18 @@ pub fn check_file(path: &Path, m: &Model) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks the `.part` of pack `index`, then puts it in place as the finished pack.
+/// Checks the `.part` of pack `index`, then puts it in place as the finished pack, dropping any file unpacked from the
+/// pack it replaces.
 pub fn install_part(dir: &Path, index: usize) -> Result<(), String> {
     let m = &MODELS[index];
     let part = part_path(dir, m);
     check_file(&part, m)?;
-    std::fs::rename(&part, model_path(dir, m)).map_err(|e| format!("{}: {e}", m.gz))
+    std::fs::rename(&part, model_path(dir, m)).map_err(|e| format!("{}: {e}", m.gz))?;
+    match std::fs::remove_file(dir.join(m.raw)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", m.raw)),
+    }
 }
 
 /// Removes the downloaded packs, what was unpacked from them and any partial download.
@@ -317,9 +346,11 @@ pub fn delete_models(dir: &Path) -> Result<(), String> {
 }
 
 /// Asks the native half to download pack `index` into `dir`; events carry `gen` back so an old download's are ignored.
+/// Without a base URL nothing is fetched.
 pub fn fetch(cx: &mut Cx, dir: &str, gen: u64, index: usize) {
     let m = &MODELS[index];
-    cx.plugin(NS).call("download", json!({ "dir": dir, "gen": gen, "name": m.gz, "url": model_url(m), "bytes": m.bytes }));
+    let Some(url) = model_url(m) else { return };
+    cx.plugin(NS).call("download", json!({ "dir": dir, "gen": gen, "name": m.gz, "url": url, "bytes": m.bytes }));
 }
 
 /// Stops the download under way; what arrived is kept to resume.
@@ -371,6 +402,10 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// Whether this build has dictation (a base URL for the model packs).
+    pub fn available(&self) -> bool {
+        available()
+    }
     pub fn active(&self, key: &Key) -> bool {
         self.key.as_ref() == Some(key) && matches!(self.phase, Phase::Starting | Phase::Listening)
     }
@@ -603,13 +638,18 @@ impl Worker {
     }
 }
 
-/// Makes the uncompressed file of a downloaded `.gz` pack (once) and returns its path.
+/// Makes the uncompressed file of a downloaded `.gz` pack (once per pack) and returns its path. An unpacked file older
+/// than its `.gz` came from a pack that has since been replaced, so it is unpacked again.
 fn unpack(dir: &Path, gz: &str, raw: &str) -> Result<PathBuf, Fail> {
     let out = dir.join(raw);
-    if out.metadata().is_ok_and(|m| m.len() > 0) {
+    let src = dir.join(gz);
+    let fresh = match (out.metadata(), src.metadata()) {
+        (Ok(o), Ok(s)) => o.len() > 0 && o.modified().ok().zip(s.modified().ok()).is_none_or(|(o, s)| o >= s),
+        _ => false,
+    };
+    if fresh {
         return Ok(out);
     }
-    let src = dir.join(gz);
     let file = std::fs::File::open(&src).map_err(|_| Fail::models(format!("{gz} is missing")))?;
     let tmp = dir.join(format!(".{raw}.{}.tmp", std::process::id()));
     let done = (|| -> std::io::Result<()> {
@@ -668,6 +708,10 @@ fn channel() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Job>> {
                             Ok(()) => (true, String::new()),
                             Err(e) => (false, e),
                         };
+                        if ok {
+                            // a new pack replaces what was loaded before
+                            worker = None;
+                        }
                         let file = MODELS.get(index).map(|m| m.gz).unwrap_or("");
                         mailbox.post(PluginEvent::new(NS, "install", &json!({ "gen": gen, "file": file, "ok": ok, "error": error })));
                         continue;
@@ -756,4 +800,34 @@ fn tune_thread() -> usize {
 #[cfg(not(target_os = "ios"))]
 fn tune_thread() -> usize {
     std::thread::available_parallelism().map(|n| n.get().clamp(1, 4)).unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    fn gz(dir: &Path, name: &str, contents: &[u8]) {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        let mut enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        enc.write_all(contents).unwrap();
+        enc.finish().unwrap();
+    }
+
+    #[test]
+    fn unpack_replaces_an_unpacked_file_from_an_older_pack() {
+        let dir = std::env::temp_dir().join(format!("ma-stt-unpack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        gz(&dir, "m.gz", b"old model");
+        assert_eq!(std::fs::read(unpack(&dir, "m.gz", "m.raw").map_err(|e| e.message).unwrap()).unwrap(), b"old model");
+        // the same pack is not unpacked again
+        std::fs::write(dir.join("m.raw"), b"untouched").unwrap();
+        assert_eq!(std::fs::read(unpack(&dir, "m.gz", "m.raw").map_err(|e| e.message).unwrap()).unwrap(), b"untouched");
+        // a new pack arrives: the old unpacked copy must not be kept
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        gz(&dir, "m.gz", b"new model");
+        assert_eq!(std::fs::read(unpack(&dir, "m.gz", "m.raw").map_err(|e| e.message).unwrap()).unwrap(), b"new model");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

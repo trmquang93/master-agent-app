@@ -723,7 +723,7 @@ impl App for Phone {
         let fresh = store.fresh();
         let files_dir = std::path::Path::new(&env.data_dir).join("files");
         let _ = std::fs::remove_dir_all(&files_dir);
-        let stt_models = if stt::installed(&stt::models_dir(&env.data_dir)) { stt::Models::Ready } else { stt::Models::Missing };
+        let stt_models = if stt::available() && stt::installed(&stt::models_dir(&env.data_dir)) { stt::Models::Ready } else { stt::Models::Missing };
         let state = store.load();
         let macs = state.macs.into_iter().map(|saved| Mac { saved, ..Mac::default() }).collect();
         Phone {
@@ -2351,6 +2351,10 @@ impl Phone {
     // ---- dictation (src/stt.rs) --------------------------------------------------------------------------
 
     fn mic(&mut self, cx: &mut Cx) {
+        if !stt::available() {
+            self.say("Dictation isn't available in this build.", cx);
+            return;
+        }
         let Some(key) = self.composer_key() else { return };
         if self.locked() || ui::blocked(self, &key).is_some() {
             return;
@@ -2402,7 +2406,7 @@ impl Phone {
 
     /// Starts or resumes the download of the model packs, from the first one not on disk yet.
     fn stt_download(&mut self, cx: &mut Cx) {
-        if matches!(self.stt.models, stt::Models::Downloading { .. } | stt::Models::Ready) {
+        if !stt::available() || matches!(self.stt.models, stt::Models::Downloading { .. } | stt::Models::Ready) {
             return;
         }
         let dir = self.stt_dir();

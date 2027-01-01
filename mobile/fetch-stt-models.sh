@@ -4,7 +4,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-$ROOT/assets/stt}"
-base="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+. "$ROOT/stt-address.sh"
+base="$MA_STT_BASE"
+[ -n "$base" ] || { echo "error: MA_STT_BASE is not set (or ~/.config/master-agent/hub/stt.url is missing): no models to fetch" >&2; exit 1; }
 mkdir -p "$out"
 fetch() { # name sha256
   local name="$1" want="$2" f="$out/$1"
