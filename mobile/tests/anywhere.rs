@@ -177,11 +177,10 @@ fn away_from_the_mac_pairing_is_free_and_the_subscription_opens_the_way() {
     for words in ["Try 7 days free", "Monthly", "Yearly", "$0.99 /month", "$9.99 /year", "Renews every month", "Restore purchases", "Terms of Use", "Privacy Policy"] {
         assert!(sheet.contains(words), "{words} is not on the sheet: {sheet}");
     }
-    // the yearly plan is chosen, its own renewal terms are said, and the buy names it
+    // the yearly plan is chosen: the same free week, its own renewal terms are said, and the buy names it
     app.tap("plan:yearly");
     let yearly = app.see();
-    assert!(yearly.contains("Renews every year at $9.99") && yearly.contains("time in the App Store.") && yearly.contains("Subscribe"), "{yearly}");
-    assert!(!yearly.contains("7 days free, then"), "the yearly plan has no free week: {yearly}");
+    assert!(yearly.contains("7 days free, then $9.99 a year.") && yearly.contains("Renews every year") && yearly.contains("Try 7 days free") && yearly.contains("time in the App Store."), "{yearly}");
     app.tap("buy");
     app.tap("restore");
     let calls = app.cmd("plugin remote calls");
@@ -404,6 +403,10 @@ fn both_plans_are_offered_and_the_yearly_one_is_shown_when_it_runs() {
     for words in ["Monthly", "Yearly", "$0.99 /month", "$9.99 /year", "Renews every month at $0.99", "time in the App Store.", "Subscribe", "Terms of Use", "Privacy Policy"] {
         assert!(sheet.contains(words), "{words} is not on the sheet: {sheet}");
     }
+    // the yearly plan without a free week: its own terms and a plain Subscribe
+    app.tap("plan:yearly");
+    let plain = app.see();
+    assert!(plain.contains("Renews every year at $9.99") && plain.contains("Subscribe") && !plain.contains("7 days free") && !plain.contains("Try 7 days free"), "{plain}");
     // the store has not answered yet: both plans still stand, with an ellipsis for the prices
     app.tap("close");
     app.tap("subscribe");

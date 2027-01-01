@@ -128,6 +128,7 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
     let renews = match plan {
         Plan::Monthly if sub.trial => format!("7 days free, then {price} a month. Renews every month until cancelled. Cancel any time in the App Store."),
         Plan::Monthly => format!("Renews every month at {price} until cancelled. Cancel any time in the App Store."),
+        Plan::Yearly if sub.trial => format!("7 days free, then {yearly} a year. Renews every year until cancelled. Cancel any time in the App Store."),
         Plan::Yearly => format!("Renews every year at {yearly} until cancelled. Cancel any time in the App Store."),
     };
     let free = "Free without it: same Wi-Fi and Tailscale.";
@@ -141,9 +142,10 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
     p.t("Your Mac, from anywhere", left + 24.0, y, inner, 22.0, true, c.fg, L);
     y += 38.0;
     y += p.para(pitch, left + 24.0, y, inner, 15.0, false, c.dim, 5, L) + 16.0;
+    let note = if sub.trial { "All your Macs · 7 days free" } else { "All your Macs · iPhone and iPad" };
     let cards = [
-        (Plan::Monthly, "Monthly", "/month", price.as_str(), if sub.trial { "All your Macs · 7 days free" } else { "All your Macs · iPhone and iPad" }),
-        (Plan::Yearly, "Yearly", "/year", yearly.as_str(), "All your Macs · iPhone and iPad"),
+        (Plan::Monthly, "Monthly", "/month", price.as_str(), note),
+        (Plan::Yearly, "Yearly", "/year", yearly.as_str(), note),
     ];
     for (i, (which, name, unit, price, note)) in cards.into_iter().enumerate() {
         let top = y + i as f32 * 80.0;
@@ -161,7 +163,7 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
         p.hit(left + 24.0, top, inner, 70.0, &format!("Choose {name}"), Action::PickPlan(which));
     }
     y += plans_h + 16.0;
-    let cta = if plan == Plan::Monthly && sub.trial { "Try 7 days free" } else { "Subscribe" };
+    let cta = if sub.trial { "Try 7 days free" } else { "Subscribe" };
     p.button(cta, left + 24.0, y, inner, 52.0, true, Action::Buy);
     y += 52.0 + 4.0;
     p.t("Restore purchases", left + 24.0, y + 12.0, inner, 15.0, true, c.cyan, C);

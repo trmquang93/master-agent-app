@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Phone app: Remote Access offers a yearly plan (US$9.99 a year) beside the monthly one in the same App Store subscription group. The subscription sheet lists both plans with their price per period and the chosen plan's renewal terms, the app buys either one, and the relay accepts a pass from either product. Both plans start with a 7-day free trial for new subscribers. Needs a new app build and a relay deploy.
+
 ## [0.20.1] - 2027-01-01
 
 ### Fixed

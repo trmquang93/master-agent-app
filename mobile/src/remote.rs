@@ -32,7 +32,7 @@ pub struct Subscription {
     pub price: String,
     /// the yearly plan's price, e.g. `$9.99`; empty: the store did not say
     pub yearly: String,
-    /// this Apple ID may still have the free week (monthly plan)
+    /// this Apple ID may still have the free week (both plans offer it)
     pub trial: bool,
     pub active: bool,
     /// when the period ends, unix ms

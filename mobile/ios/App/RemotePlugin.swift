@@ -150,9 +150,11 @@ final class RemotePlugin: RustCanvasPlugin {
         let yearly = found.first { $0.id == Self.yearly }
         if let monthly { state["price"] = monthly.displayPrice }
         if let yearly { state["yearly"] = yearly.displayPrice }
-        if let subscription = monthly?.subscription {
+        let offers = [monthly, yearly].compactMap { $0?.subscription }
+        if let subscription = offers.first {
             let eligible = await subscription.isEligibleForIntroOffer
-            state["trial"] = eligible && subscription.introductoryOffer?.paymentMode == .freeTrial
+            let freeWeek = offers.allSatisfy { $0.introductoryOffer?.paymentMode == .freeTrial }
+            state["trial"] = eligible && freeWeek
         }
         var running: (Transaction, String)?
         for await entitlement in Transaction.currentEntitlements {

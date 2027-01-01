@@ -57,11 +57,12 @@ final class RemoteStoreTests: XCTestCase {
         XCTAssertEqual(now["jws"] as? String, "")
     }
 
-    /// The yearly plan is sold beside the monthly one and, bought, runs for a year. Named to run last.
+    /// The yearly plan is sold beside the monthly one with the same free week, and bought, starts it. Named to run last.
     func testTheYearlyPlanIsOfferedAndBought() async throws {
         var now = await RemotePlugin.state()
         XCTAssertEqual(now["price"] as? String, "$0.99")
         XCTAssertEqual(now["yearly"] as? String, "$9.99")
+        XCTAssertEqual(now["trial"] as? Bool, true)
         XCTAssertEqual(now["active"] as? Bool, false)
 
         try await store.buyProduct(identifier: RemotePlugin.yearly)
@@ -70,8 +71,12 @@ final class RemoteStoreTests: XCTestCase {
         XCTAssertEqual(now["renews"] as? Bool, true)
         let jws = now["jws"] as? String ?? ""
         XCTAssertEqual(jws.split(separator: ".").count, 3)
-        let inTenMonths = UInt64((Date().timeIntervalSince1970 + 300 * 24 * 3600) * 1000)
-        XCTAssertGreaterThan(now["until"] as? UInt64 ?? 0, inTenMonths)
+        // the free week is what starts: the current period ends in about a week, not in a year
+        let week = UInt64((Date().timeIntervalSince1970 + 6 * 24 * 3600) * 1000)
+        let inEightDays = UInt64((Date().timeIntervalSince1970 + 8 * 24 * 3600) * 1000)
+        let until = now["until"] as? UInt64 ?? 0
+        XCTAssertGreaterThan(until, week)
+        XCTAssertLessThan(until, inEightDays)
 
         try store.expireSubscription(productIdentifier: RemotePlugin.yearly)
         now = try await state("yearly over") { $0["active"] as? Bool == false }
