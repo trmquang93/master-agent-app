@@ -492,7 +492,7 @@ fn main() -> Result<()> {
         Some(Cmd::Ctl { json, sock }) => ctl(json, sock),
         Some(Cmd::Mcp) => std::process::exit(ma_mcp::stdio::run()),
         Some(Cmd::GuardBash) => std::process::exit(ma_guard::master_guard::hook_main()),
-        Some(Cmd::Doctor) => std::process::exit(ma_mcp::doctor::run(&std::env::current_exe()?)),
+        Some(Cmd::Doctor) => std::process::exit(ma_mcp::doctor::run(&ma_proto::exe_path()?)),
         Some(Cmd::Caps) => match ma_ui::caps::from_env() {
             Ok(c) => {
                 println!("CAPS depth={:?} mouse={} paste={} osc52={} ssh={} tmux={} profile={}", c.depth, c.mouse, c.paste, c.osc52, c.ssh, c.tmux, c.profile);
@@ -599,7 +599,7 @@ exec "$real" "$@"
 /// (ma_mcp::inject). Never fails to start claude: on any error it runs it with the arguments as given.
 fn claude_shim(real: &str, args: &[String]) -> ! {
     let hooks = std::env::var("MASTER_AGENT_SETTINGS").ok().filter(|s| !s.is_empty());
-    let args = match std::env::current_exe() {
+    let args = match ma_proto::exe_path() {
         Ok(exe) => {
             let args = ma_guard::finish_args(ma_mcp::inject::inject_args(args, hooks.as_deref(), &exe));
             // the master only: it is what reads the logs of cloud workers
@@ -975,7 +975,7 @@ fn ensure_daemon(claude: &[String], truecolor: bool, colors: &ma_core::palette::
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("daemon.log"))?;
-    let mut c = std::process::Command::new(std::env::current_exe()?);
+    let mut c = std::process::Command::new(ma_proto::exe_path()?);
     c.arg("serve");
     if let Some(s) = daemon_slot() {
         c.env(ENV_DAEMON_SLOT, s);

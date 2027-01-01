@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - A cloud worker (`worker_start` with `cloud`) could never be started while the matching `workers.toml` rule set an `account` or `args`. Those are now left out for a cloud worker (it runs on the master's account) and the reply says so; passed in the call itself they are still refused. The rule's `model` now reaches the cloud session (it was dropped), the worker's status and pane tag name the rule, and resuming a cloud worker with another `account` is refused instead of ignored. Needs a window restart.
+- Linux: text copied from the window was lost when the terminal closed (`xclip`, `xsel` and `wl-copy` now run in their own process group), and `wl-copy` is told the text is UTF-8. (#101)
+- Linux: a restart after an update failed to start the new binary (`/proc/self/exe` reads `… (deleted)` once the file is replaced), so did the other places that run the program again.
+- Linux: after a large paste the window could stop taking keys (the keyboard is now read with `poll(2)`).
+- Two sessions that ended within a second of each other could keep swapping places in the Done column.
 
 ## [0.21.0] - 2027-01-01
 

@@ -36,7 +36,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("master-agent")),
+            exe: ma_proto::exe_path().unwrap_or_else(|_| PathBuf::from("master-agent")),
             sock: None,
             token: None,
             truecolor: true,

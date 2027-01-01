@@ -5,7 +5,7 @@ expression: snap_popup(&o)
  ○ master  idle Ns              [ full ]│╭─────────────────╮ ╭─────────────────────────────────────╮ ╭─────────────────╮
  ▐▛███▛█   Claude Code v2.1.348 (fake)  ││ ● Open items  3 │ │ ● Workers                        4  │ │ ● Done       1  │
 ▝▜██████▀  Sonnet 5.5 with high effort  ││                 │ │                                     │ │                 │
- ▝▝   ▝▝   /private<dir>                ││  i3 01-01  ask  │ │ NEEDS YOU · 2 ───────────────────── │ │  ✓ fin      Ns  │
+ ▝▝   ▝▝   <dir>                        ││  i3 01-01  ask  │ │ NEEDS YOU · 2 ───────────────────── │ │  ✓ fin      Ns  │
                                         ││  reply to       │ │╭───────────────────────────────────╮│ │  ended (status  │
 ⏺ master-agent eve╭─ ana  idle Ns ────────────────────────────────────────────────── [ full ] [ x ] ─╮  0)             │
 ⏺ answered N lines│ ▐▛███▛█   Claude Code v2.1.348 (fake)                                            │                 │

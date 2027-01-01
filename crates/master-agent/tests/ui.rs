@@ -412,6 +412,8 @@ fn dir_placeholder(o: &Outer, text: String) -> String {
         (12..=cs.len()).rev().map(|n| cs[..n].iter().collect::<String>()).find(|p| t.contains(p.as_str())).map_or(t.clone(), |p| t.replace(&p, &pad(&p)))
     };
     let t = hide(hide(text, &private), &plain);
+    // macOS runs in /private/tmp, Linux in /tmp: the snapshots read "<dir>" on both
+    let t = t.replace("/private<dir>", "<dir>        ");
     // a board card names the worker's folder without its path, pid and all: the pid reads NNNNN whatever its digits, and the line gives back
     // the cells that adds before its next border (a style run has its columns in it, so the run with the folder's name is left out)
     let (name, pid) = (o.dir.file_name().unwrap().to_string_lossy().into_owned(), std::process::id().to_string());
@@ -7774,6 +7776,9 @@ fn a_daemon_that_is_late_still_reads_the_exit_status_of_a_child_that_ended() {
     until("the window removed the child once the status was read", 10, || proc_stat(late).is_empty());
 }
 
+/// Typed text enough to block the write into a pane that does not read (Linux takes far more into a pty than macOS).
+const FLOOD: usize = if cfg!(target_os = "macos") { 20_000 } else { 200_000 };
+
 /// A pane whose child stops reading its input, takes a flood of typed text (the window's keyboard thread is stuck in that write) and then asks the
 /// terminal something (its reader is stuck in the answer): the pane cannot be paused. `then`: what the child does once it reads again.
 fn slow_pane(o: &Outer, c: &mut Ctl, then: &str) -> u64 {
@@ -7801,7 +7806,7 @@ fn a_restart_that_cannot_pause_a_slow_pane_keeps_the_window_and_every_pane_and_s
     o.wait("ana idle", |t| t.contains("○ ana"));
     let slow = slow_pane(&o, &mut c, "sleep 600");
     std::thread::sleep(Duration::from_millis(300));
-    o.send(&vec![b'x'; 20000]);
+    o.send(&vec![b'x'; FLOOD]);
     std::thread::sleep(Duration::from_secs(4)); // the query came: the pane's reader sits in its answer
     let (before, win, starts) = (pane_pids(&mut c), o.child.process_id(), argv_starts(&o).len());
     o.send(PREFIX);
@@ -7847,7 +7852,7 @@ fn a_restart_waits_for_a_pane_that_catches_up_and_then_keeps_every_pane() {
     o.wait("ana idle", |t| t.contains("○ ana"));
     slow_pane(&o, &mut c, "sleep 7; cat > /dev/null; sleep 600");
     std::thread::sleep(Duration::from_millis(300));
-    o.send(&vec![b'x'; 20000]);
+    o.send(&vec![b'x'; FLOOD]);
     std::thread::sleep(Duration::from_secs(3));
     let (before, win) = (pane_pids(&mut c), o.child.process_id());
     o.send(PREFIX);

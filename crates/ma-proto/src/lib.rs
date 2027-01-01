@@ -8,6 +8,20 @@ pub mod tool;
 
 pub const PROTO: u32 = 1;
 
+/// The path of this program's file, to start it again. Linux reads it from /proc/self/exe, which gets " (deleted)" appended once the file
+/// was replaced (an update installed over it); macOS keeps the plain path. The plain path is the new file, which is what to run.
+pub fn exe_path() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    if !exe.exists() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        if let Some(plain) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+            return Ok(std::ffi::OsString::from_vec(plain.to_vec()).into());
+        }
+    }
+    Ok(exe)
+}
+
 /// Error codes (the "code" field of a failed reply). Python maps them to its ERROR texts.
 pub mod code {
     pub const BAD_REQUEST: &str = "bad_request";

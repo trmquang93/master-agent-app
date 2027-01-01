@@ -112,7 +112,7 @@ pub fn hand_over(m: &Arc<Manager>, w: &Window) -> Result<(u32, Vec<u32>, Option<
         }
         let (mine, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
         let log = std::fs::OpenOptions::new().create(true).append(true).open(server::socket_dir().join("daemon.log")).map_err(|e| format!("daemon.log: {e}"))?;
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = ma_proto::exe_path().map_err(|e| e.to_string())?;
         let mut c = std::process::Command::new(exe);
         let their_fd = theirs.as_raw_fd();
         c.arg("adopt").arg("--fd").arg(their_fd.to_string());

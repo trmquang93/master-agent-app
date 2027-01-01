@@ -365,7 +365,7 @@ fn may_autostart() -> bool {
 
 /// `master-agent hub run`, detached: its own session, so it outlives the MCP process that started it.
 fn spawn_hub() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = ma_proto::exe_path() else { return };
     let dir = ma_core::server::socket_dir();
     let _ = std::fs::create_dir_all(&dir);
     let log = || std::fs::OpenOptions::new().create(true).append(true).open(dir.join("hub.log")).map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);

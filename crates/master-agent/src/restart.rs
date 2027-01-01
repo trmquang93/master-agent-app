@@ -250,7 +250,7 @@ pub fn with_resume(argv: &[String], sid: Option<&str>) -> Vec<String> {
 pub fn preflight() -> Result<(), String> {
     let exe = match std::env::var_os("MASTER_AGENT_TEST_EXE") {
         Some(e) => PathBuf::from(e),
-        None => std::env::current_exe().map_err(|e| format!("cannot find the executable: {e}"))?,
+        None => ma_proto::exe_path().map_err(|e| format!("cannot find the executable: {e}"))?,
     };
     let mut c = std::process::Command::new(&exe).arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
     let end = Instant::now() + Duration::from_secs(3);
@@ -283,7 +283,7 @@ pub fn exec_window(ui: Option<&Path>) -> anyhow::Error {
 /// Standalone, prefix R, y: the panes live in a daemon now; this process becomes its window (`attach`, same pid and terminal). `note` is the
 /// banner, `reap` the pids of the children it keeps waiting for.
 pub fn exec_attach(ui: Option<&Path>, args: Vec<std::ffi::OsString>, note: &str, reap: &str, slot: Option<&str>) -> anyhow::Error {
-    let exe = match std::env::current_exe() {
+    let exe = match ma_proto::exe_path() {
         Ok(e) => e,
         Err(e) => return anyhow::anyhow!("the panes are in a daemon now, but this window cannot start again: cannot find the executable: {e}"),
     };
@@ -312,7 +312,7 @@ pub fn take_window_restart() -> bool {
 }
 
 fn exec_with(manifest: Option<&Path>, ui: Option<&Path>, window: bool) -> anyhow::Error {
-    let exe = match std::env::current_exe() {
+    let exe = match ma_proto::exe_path() {
         Ok(e) => e,
         Err(e) => return anyhow::anyhow!("restart failed: cannot find the executable: {e}"),
     };

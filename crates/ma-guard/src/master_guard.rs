@@ -74,7 +74,7 @@ pub fn apply_master_guard(settings: &mut Value, hook_command: &str) {
 /// The call site: `settings` as it leaves `merge_settings`; with the guard on (and this executable known) it carries the guard.
 /// Off, or no executable: `settings` unchanged.
 pub fn finish(settings: Value) -> Value {
-    finish_with(settings, enabled(), std::env::current_exe().ok().as_deref())
+    finish_with(settings, enabled(), ma_proto::exe_path().ok().as_deref())
 }
 
 pub fn finish_with(mut settings: Value, on: bool, exe: Option<&Path>) -> Value {
@@ -89,7 +89,7 @@ pub fn finish_with(mut settings: Value, on: bool, exe: Option<&Path>) -> Value {
 /// a worker is started. Off: the arguments unchanged. A `--settings` that is not inline JSON cannot be merged: the arguments stay
 /// as they are and the reason goes to stderr (the guard is then not active, and says so).
 pub fn finish_args(args: Vec<String>) -> Vec<String> {
-    finish_args_with(args, enabled(), std::env::current_exe().ok().as_deref())
+    finish_args_with(args, enabled(), ma_proto::exe_path().ok().as_deref())
 }
 
 pub fn finish_args_with(mut args: Vec<String>, on: bool, exe: Option<&Path>) -> Vec<String> {
