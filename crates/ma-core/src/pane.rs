@@ -766,6 +766,10 @@ impl Pane {
         if let Some(name) = st.spec.env.get(crate::account::PANE_ENV) {
             out["account"] = name.as_str().into();
         }
+        // the worker rule it was started by, when one matched
+        if let Some(rule) = st.spec.env.get(crate::account::RULE_ENV).filter(|r| !r.is_empty()) {
+            out["rule"] = rule.as_str().into();
+        }
         // (absent for Claude Code: what older readers have always seen)
         if !st.s1.agent.is_claude() {
             out["agent"] = st.s1.agent.as_str().into();

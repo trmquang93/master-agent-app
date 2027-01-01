@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The tools this layer answers (route them: `Router::new().route(WorkerLayer::TOOLS, Arc::new(layer))`).
-pub const TOOLS: &[&str] = &["worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "focus"];
+pub const TOOLS: &[&str] = &["worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "worker_rules", "focus"];
 
 /// Does the user's own typed text allow this? `quote` is what the model says the user wrote. Lane E (gates) checks it against
 /// the prompts the user really typed in the master pane; [`AnyQuote`] only demands that there is one.
@@ -256,6 +256,7 @@ impl ToolLayer for WorkerLayer {
             "worker_read" => i.read(ctx, args, &mut o),
             "worker_stop" => i.stop(ctx, args, &mut o),
             "worker_view" => i.view(ctx, args, &mut o),
+            "worker_rules" => i.worker_rules(ctx, args, &mut o),
             "focus" => i.focus(ctx, args, &mut o),
             other => Err(BErr(format!("{other}: not a worker tool"))),
         };

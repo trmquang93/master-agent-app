@@ -9,7 +9,7 @@ use crate::cloud_tools::is_cloud;
 use crate::worker::Inner;
 use crate::worker_files::*;
 use crate::worker_text::one_line;
-use crate::worker_tools::{flag, sarg, worker_env};
+use crate::worker_tools::{sarg, worker_env};
 use ma_core::account::{Status, Who};
 use ma_proto::tool::CallCtx;
 use serde_json::Value;
@@ -56,8 +56,9 @@ impl Inner {
         ma_core::account::run_status(c, Duration::from_secs(10))
     }
 
-    /// The user's consent to another account: words the gate accepts from this run, or the words of a rule of theirs that still stands.
-    fn need_account_words(&self, ctx: &CallCtx, a: &Value) -> R<()> {
+    /// The user's consent (their own words for `what`): words the gate accepts from this run, or the words of a rule of theirs that
+    /// still stands.
+    pub(crate) fn need_words(&self, ctx: &CallCtx, a: &Value, what: &str) -> R<()> {
         let root = self.notes.root();
         for words in crate::account_words::drop_revoked(&root) {
             self.gate.forget(&words);
@@ -66,16 +67,23 @@ impl Inner {
         if !quote.is_empty() && crate::account_words::in_a_rule(&root, &self.notes.rules(ctx), quote) {
             return Ok(());
         }
-        self.need_quote(ctx, a, "account").map_err(|e| BErr(format!("{} Their words saved as a rule count too: copy them from its RULE line.", e.0)))
+        self.need_quote(ctx, a, what).map_err(|e| BErr(format!("{} Their words saved as a rule count too: copy them from its RULE line.", e.0)))
     }
 
-    /// `worker_start`'s `account`, checked before anything changes; None: the call names none.
-    pub(crate) fn pick_account(&self, ctx: &CallCtx, a: &Value, cwd: &str) -> R<Option<Own>> {
-        let Some(name) = sarg(a, "account").map(str::trim).filter(|n| !n.is_empty()) else { return Ok(None) };
-        if sarg(a, "agent") == Some("codex") || flag(a, "cloud") {
+    /// The user's consent to another account: words the gate accepts from this run, or the words of a rule of theirs that still stands.
+    fn need_account_words(&self, ctx: &CallCtx, a: &Value) -> R<()> {
+        self.need_words(ctx, a, "account")
+    }
+
+    /// A worker on the saved command `name`: `need_words` false when the user's consent is already proved (a worker rule, or the
+    /// quote that let the master override one).
+    pub(crate) fn pick_own(&self, ctx: &CallCtx, a: &Value, name: &str, agent: &str, cloud: bool, cwd: &str, need_words: bool) -> R<Own> {
+        if agent == "codex" || cloud {
             return Err(BErr::new("account is for a Claude worker in this window: not with agent=codex or cloud"));
         }
-        self.need_account_words(ctx, a)?;
+        if need_words {
+            self.need_account_words(ctx, a)?;
+        }
         let saved = self.cfg.accounts.as_ref().ok_or_else(|| BErr::new("account: this window has no saved commands"))?;
         let status = saved(name).map_err(BErr)?;
         let Some(who) = status.who else {
@@ -95,7 +103,7 @@ impl Inner {
         }
         // the folder the user's own account trusts is trusted for the worker's account too (never fails the start)
         let _ = crate::trust::carry_folder_trust(&self.home(), &self.account(ctx), &dir, std::path::Path::new(cwd));
-        Ok(Some(Own { name: name.to_string(), dir, who }))
+        Ok(Own { name: name.to_string(), dir, who })
     }
 
     /// Before a worker with an account of its own is resumed: its folder still signs in to the account the session ran on.

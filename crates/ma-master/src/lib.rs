@@ -21,6 +21,7 @@ pub mod worker_notes;
 mod worker_prs;
 pub mod worker_redact;
 pub mod worker_restore;
+pub mod worker_rules;
 pub mod worker_text;
 mod account_words;
 mod worker_account;

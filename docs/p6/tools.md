@@ -14,6 +14,7 @@ The MCP server is `master`, so a tool is called `mcp__master__<name>`.
 | [`worker_read`](#worker_read) | master |
 | [`worker_stop`](#worker_stop) | master |
 | [`worker_view`](#worker_view) | master |
+| [`worker_rules`](#worker_rules) | master |
 | [`memory`](#memory) | master |
 | [`items`](#items) | master |
 | [`focus`](#focus) | master |
@@ -50,7 +51,7 @@ No parameters.
 
 ## worker_start
 
-Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent.
+Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent. Worker rules (worker_rules, workers.toml) pick account, model, args and agent by the task `type`; label the type only: account / model / args / agent given here that differ from the matching rule are refused unless the user's own words allow it. A resume keeps what the worker started with.
 
 Callable by: master.
 
@@ -70,6 +71,7 @@ Callable by: master.
 | `name` | string | yes | worker name, unique in the focus |
 | `permissions` | string | no | agent=codex: read-only, ask, auto or full; default: the user's setting. More than that setting needs user_quote |
 | `resume` | boolean | no | resume the worker's earlier session |
+| `type` | string | no | the task type: one of the names in workers.toml [types] (worker_rules shows them with their descriptions); required when any rule uses types. It selects the rule only: account, model, args and agent come from it |
 | `user_quote` | string | no | the user's own words that allow these permissions or ask for this account |
 
 ## worker_send
@@ -139,6 +141,18 @@ Callable by: master.
 | --- | --- | --- | --- |
 | `action` | one of `show`, `hide`, `zoom`, `focus`, `focused`, `rebalance`, `grid`, `dashboard` | yes | layout action |
 | `name` | string | no | worker for zoom / focus |
+
+## worker_rules
+
+The user's worker rules (workers.toml, next to commands.toml): show them (task types with descriptions, and each rule: when by type, days, hours, skip_dates, folder -> use account, model, args, agent; first match wins), or set the whole file. Setting needs user_quote (the user's own words).
+
+Callable by: master.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | one of `show`, `set` | no | show (default) the rules, or set the whole file |
+| `text` | string | no | set: the whole workers.toml content; checked before it replaces the file |
+| `user_quote` | string | no | set: the user's own words allowing these rules |
 
 ## memory
 

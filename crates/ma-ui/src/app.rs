@@ -240,13 +240,19 @@ struct Info {
 
 /// What a pane's state says about an agent that is not Claude, or about an account that is not the master's.
 fn agent_tag(state: &serde_json::Value) -> String {
-    if let Some(name) = state["account"].as_str() {
-        return format!("@{name}");
-    }
-    match (state["agent"].as_str(), state["mode"].as_str()) {
-        (Some(agent), Some(mode)) => format!("{agent} · {mode}"),
-        (Some(agent), None) => agent.to_string(),
-        _ => String::new(),
+    let base = if let Some(name) = state["account"].as_str() {
+        format!("@{name}")
+    } else {
+        match (state["agent"].as_str(), state["mode"].as_str()) {
+            (Some(agent), Some(mode)) => format!("{agent} · {mode}"),
+            (Some(agent), None) => agent.to_string(),
+            _ => String::new(),
+        }
+    };
+    match (base.is_empty(), state["rule"].as_str()) {
+        (_, None) => base,
+        (true, Some(rule)) => format!("rule {rule}"),
+        (false, Some(rule)) => format!("{base} · rule {rule}"),
     }
 }
 

@@ -42,7 +42,7 @@
       "name": "master_status"
     },
     {
-      "description": "Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent.",
+      "description": "Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent. Worker rules (worker_rules, workers.toml) pick account, model, args and agent by the task `type`; label the type only: account / model / args / agent given here that differ from the matching rule are refused unless the user's own words allow it. A resume keeps what the worker started with.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -107,6 +107,10 @@
           "resume": {
             "description": "resume the worker's earlier session",
             "type": "boolean"
+          },
+          "type": {
+            "description": "the task type: one of the names in workers.toml [types] (worker_rules shows them with their descriptions); required when any rule uses types. It selects the rule only: account, model, args and agent come from it",
+            "type": "string"
           },
           "user_quote": {
             "description": "the user's own words that allow these permissions or ask for this account",
@@ -299,6 +303,33 @@
         "type": "object"
       },
       "name": "worker_view"
+    },
+    {
+      "description": "The user's worker rules (workers.toml, next to commands.toml): show them (task types with descriptions, and each rule: when by type, days, hours, skip_dates, folder -> use account, model, args, agent; first match wins), or set the whole file. Setting needs user_quote (the user's own words).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "show (default) the rules, or set the whole file",
+            "enum": [
+              "show",
+              "set"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "description": "set: the whole workers.toml content; checked before it replaces the file",
+            "type": "string"
+          },
+          "user_quote": {
+            "description": "set: the user's own words allowing these rules",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "worker_rules"
     },
     {
       "description": "The master's plain-text notes of the project: add a line, read them, or edit (replace old by new). Rules kept here are for managing workers: workers never see them. For a rule about the project, suggest saving it in the project's CLAUDE.md (if it has one) or AGENTS.md; write that file only after the user's yes.",

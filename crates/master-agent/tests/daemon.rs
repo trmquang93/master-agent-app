@@ -2498,3 +2498,35 @@ fn a_restart_on_another_account_asks_first() {
     c.until("both forks", |_| fork_of(&w, &sid).is_some() && fork_of(&w, &cy).is_some());
     c.until("the ACCOUNT message", |_| !account_messages(&w).is_empty());
 }
+
+/// Pass: `workers.toml` next to `commands.toml` picks a worker's model and args by the `type` the master labels: the reply, the
+/// pane state and the real command line of the worker (the built binary, fake claude, no window interaction) all show the rule.
+#[test]
+fn a_worker_rule_picks_the_model_and_args_by_type() {
+    let w = World::new("workrules");
+    sign_in(&w, "a", "ann");
+    let argv_log = w.dir.join("argv.log");
+    let argv_log_s = argv_log.display().to_string();
+    let mut win = accounts_window_env(&w, &[("FAKE_ARGV", &argv_log_s)]);
+    let (mut c, _) = start_on_a(&w, &mut win, &[]);
+    std::fs::write(
+        w.dir.join("workers.toml"),
+        "[types]\nrelease = \"Shipping a version\"\n\n[[rule]]\nwhen = { type = \"release\" }\nuse = { model = \"rule-model\", args = [\"--effort\", \"high\"] }\n",
+    )
+    .unwrap();
+    let cwd = w.dir.join("bee");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let text = tool(&mut c, "worker_start", json!({"name": "bee", "cwd": cwd, "brief": "hello bee", "type": "release"}));
+    assert!(text.contains("WORKER_RULE\tbee\t#1"), "{text}");
+    assert!(text.contains("type=release") && text.contains("model=rule-model"), "{text}");
+    c.until("the bee pane is up with the rule shown", |c| pane_named(c, "bee").is_some_and(|p| p["rule"] == "#1"));
+    c.until("the worker's argv names the rule's model and args", |_| {
+        std::fs::read_to_string(&argv_log).unwrap_or_default().lines().any(|l| {
+            let a: Vec<String> = serde_json::from_str(l).unwrap_or_default();
+            let model = a.iter().position(|x| x == "--model").and_then(|i| a.get(i + 1)).map(String::as_str) == Some("rule-model");
+            let args = a.len() >= 2 && a[a.len() - 2] == "--effort" && a[a.len() - 1] == "high";
+            model && args
+        })
+    });
+    assert!(text.contains("STARTED\tbee\t"), "{text}");
+}

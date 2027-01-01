@@ -234,13 +234,14 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "worker_start",
             roles: M,
-            description: "Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent.",
+            description: "Start (or resume) a claude (or, with agent=codex, an OpenAI Codex) worker in a new pane of the window. It works on the brief; end your turn and wait for the event message. One worker, one task: the brief states a clear task and goal; worker_stop it when done. New work is a new worker. resume only to finish that same task. With `cloud` it runs as a claude.ai cloud session instead (for work that needs neither this Mac nor unpushed files): it sees only what is pushed to GitHub, has no ask_master or report (its last message is the result), and may push a fix/ or feat/ branch, never a PR. A Codex worker takes no cloud; a resume keeps its agent. Worker rules (worker_rules, workers.toml) pick account, model, args and agent by the task `type`; label the type only: account / model / args / agent given here that differ from the matching rule are refused unless the user's own words allow it. A resume keeps what the worker started with.",
             schema: || {
                 obj(
                     vec![
                         ("name", s("worker name, unique in the focus")),
                         ("cwd", s("absolute folder the worker runs in")),
                         ("brief", s("what the worker must do, self-contained")),
+                        ("type", s("the task type: one of the names in workers.toml [types] (worker_rules shows them with their descriptions); required when any rule uses types. It selects the rule only: account, model, args and agent come from it")),
                         ("model", s("model alias or id")),
                         ("args", arr("more flags for the worker's claude, one word each, e.g. [\"--effort\", \"medium\"]; a resume keeps the ones it started with. Refused: session, resume, print, model, permission, settings and MCP flags, and others the window manages. Not with agent=codex or cloud")),
                         ("account", s("run it on another Claude account: the name of a saved start command of the home screen (names unknown: pass ? and the refusal lists them; do not search files for them); default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then)")),
@@ -338,6 +339,21 @@ pub fn defs() -> &'static [ToolDef] {
                         ("name", s("worker for zoom / focus")),
                     ],
                     &["action"],
+                )
+            },
+        },
+        ToolDef {
+            name: "worker_rules",
+            roles: M,
+            description: "The user's worker rules (workers.toml, next to commands.toml): show them (task types with descriptions, and each rule: when by type, days, hours, skip_dates, folder -> use account, model, args, agent; first match wins), or set the whole file. Setting needs user_quote (the user's own words).",
+            schema: || {
+                obj(
+                    vec![
+                        ("action", e(&["show", "set"], "show (default) the rules, or set the whole file")),
+                        ("text", s("set: the whole workers.toml content; checked before it replaces the file")),
+                        ("user_quote", s("set: the user's own words allowing these rules")),
+                    ],
+                    &[],
                 )
             },
         },
@@ -517,7 +533,7 @@ pub fn defs_for(role: Role) -> impl Iterator<Item = &'static ToolDef> {
     defs().iter().filter(move |d| d.allows(role))
 }
 
-/// Names of the tools a role calls (master 14, worker 3).
+/// Names of the tools a role calls (master 18, worker 5).
 pub fn names_for(role: Role) -> Vec<&'static str> {
     defs_for(role).map(|d| d.name).collect()
 }
@@ -536,16 +552,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn surface_is_17_master_and_5_worker_tools() {
+    fn surface_is_18_master_and_5_worker_tools() {
         assert_eq!(
             names_for(Role::Master),
-            ["master_start", "master_status", "worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "memory", "items", "focus", "events", "notify_user", "masters", "show_picture", "run_with_secret", "secret_request"]
+            ["master_start", "master_status", "worker_start", "worker_send", "worker_keys", "worker_read", "worker_stop", "worker_view", "worker_rules", "memory", "items", "focus", "events", "notify_user", "masters", "show_picture", "run_with_secret", "secret_request"]
         );
         assert_eq!(names_for(Role::Worker), ["show_picture", "ask_master", "report", "run_with_secret", "secret_request"]);
         let mut all: Vec<_> = defs().iter().map(|d| d.name).collect();
         all.sort();
         all.dedup();
-        assert_eq!(all.len(), 19, "names are unique");
+        assert_eq!(all.len(), 20, "names are unique");
     }
 
     fn check_schema(name: &str, sc: &Value) {

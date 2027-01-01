@@ -25,6 +25,32 @@ struct CodexKept {
     mode: Option<Mode>,
 }
 
+/// What a worker rule decided for one start.
+#[derive(Clone, Debug)]
+struct RuleApplied {
+    /// "#1": the rule's 1-based place in workers.toml
+    label: String,
+    /// one line: when ... -> use ...
+    summary: String,
+}
+
+#[derive(Clone, Debug)]
+struct AccountPick {
+    name: String,
+    /// false when the user's consent is already proved (a rule, or the quote that let the master override one)
+    need_words: bool,
+}
+
+/// The effective start of a new worker: from the call, or from the first matching rule of workers.toml.
+#[derive(Clone, Debug)]
+struct StartPlan {
+    agent: String,
+    model: String,
+    args: Vec<String>,
+    account: Option<AccountPick>,
+    rule: Option<RuleApplied>,
+}
+
 /// What the window shows that only the user answers.
 const DIALOG_UI: [&str; 4] = ["trust", "dialog", "permission", "held"];
 
@@ -137,6 +163,11 @@ fn claude_args(a: &Value) -> R<Vec<String>> {
         None | Some(Value::Null) => vec![],
         Some(v) => serde_json::from_value(v.clone()).map_err(|_| BErr::new("args must be an array of strings"))?,
     };
+    check_args(args)
+}
+
+/// The same checks for args that come from a worker rule or from the call.
+fn check_args(args: Vec<String>) -> R<Vec<String>> {
     if args.first().is_some_and(|x| !x.starts_with('-')) {
         return Err(BErr::new("args must begin with a flag: a bare word would be claude's prompt or command (the task goes in brief)"));
     }
@@ -446,11 +477,15 @@ impl Inner {
 
     pub(crate) fn spawn(self: &Arc<Self>, ctx: &CallCtx, meta: &Value, resume: bool, account: &str) -> R<u32> {
         let agent = agent_of(meta);
+        let mut env = self.pane_env(ctx, own_account(meta), account);
+        if let Some(rule) = meta["rule"].as_str().filter(|r| !r.is_empty()) {
+            env.insert(ma_core::account::RULE_ENV.into(), one_line(rule));
+        }
         let spec = SpawnReq {
             name: meta["name"].as_str().unwrap_or("").to_string(),
             argv: self.argv(ctx, meta, resume),
             cwd: meta["cwd"].as_str().unwrap_or("").to_string(),
-            env: self.pane_env(ctx, own_account(meta), account),
+            env,
             agent,
             // Codex names its sessions itself: its hooks are told under the window's id
             session: (!agent.is_claude()).then(|| meta["session_id"].as_str().unwrap_or("").to_string()),
@@ -797,6 +832,122 @@ impl Inner {
         }
     }
 
+    /// workers.toml: next to commands.toml (MASTER_AGENT_CONFIG / XDG_CONFIG_HOME / HOME, as the window resolves it).
+    fn rules_path(&self, ctx: &CallCtx) -> PathBuf {
+        let env = self.master_env(ctx);
+        crate::worker_rules::rules_path(&|k| env.get(k).cloned())
+    }
+
+    /// workers.toml applied to a new start: the first matching rule picks agent, model, args and account; the master only labels
+    /// `type`. account / model / args / agent the master gave that differ from the rule need the user's words. No file or no
+    /// matching rule: behaviour as before.
+    fn plan_start(&self, ctx: &CallCtx, a: &Value, cwd: &str) -> R<StartPlan> {
+        let path = self.rules_path(ctx);
+        let rules = crate::worker_rules::load(&path).map_err(BErr)?;
+        let explicit_agent = sarg(a, "agent").map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        let master_agent = explicit_agent.clone().unwrap_or_else(|| "claude".to_string());
+        let master_model = sarg(a, "model").unwrap_or("").to_string();
+        let master_args_given = matches!(a.get("args"), Some(v) if !v.is_null());
+        let master_args = claude_args(a)?;
+        let master_account = sarg(a, "account").map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        let mut plan = StartPlan {
+            agent: master_agent,
+            model: master_model.clone(),
+            args: master_args.clone(),
+            account: master_account.clone().map(|name| AccountPick { name, need_words: true }),
+            rule: None,
+        };
+        let Some(rules) = rules else { return Ok(plan) };
+        let type_label = rules.check_type(sarg(a, "type")).map_err(BErr)?;
+        let home = self.home().display().to_string();
+        let now = crate::worker_rules::LocalNow::now();
+        let Some(rule) = rules.first_match(type_label.as_deref(), cwd, &home, now) else { return Ok(plan) };
+        let label = rule.label();
+        let u = &rule.use_;
+        if let Some(ra) = &u.agent {
+            match &explicit_agent {
+                Some(ma) if ma != ra => self.need_words(ctx, a, &format!("agent (rule {label} says `{ra}`)"))?,
+                Some(_) => {}
+                None => plan.agent = ra.clone(),
+            }
+        }
+        if let Some(rm) = &u.model {
+            if master_model.is_empty() {
+                plan.model = rm.clone();
+            } else if &master_model != rm {
+                self.need_words(ctx, a, &format!("model (rule {label} says `{rm}`)"))?;
+            }
+        }
+        if let Some(ra) = &u.args {
+            if master_args_given {
+                if &master_args != ra {
+                    self.need_words(ctx, a, &format!("args (rule {label} sets them)"))?;
+                }
+            } else {
+                plan.args = check_args(ra.clone()).map_err(|e| BErr(format!("rule {label}: {}", e.0)))?;
+            }
+        }
+        if let Some(ra) = &u.account {
+            if ra == "master" {
+                if let Some(ma) = &master_account {
+                    self.need_words(ctx, a, &format!("account (rule {label} says the master's account)"))?;
+                    plan.account = Some(AccountPick { name: ma.clone(), need_words: false });
+                } else {
+                    plan.account = None;
+                }
+            } else if let Some(ma) = &master_account {
+                if ma.eq_ignore_ascii_case(ra) {
+                    plan.account = Some(AccountPick { name: ra.clone(), need_words: false });
+                } else {
+                    self.need_words(ctx, a, &format!("account (rule {label} says `{ra}`)"))?;
+                    plan.account = Some(AccountPick { name: ma.clone(), need_words: false });
+                }
+            } else {
+                plan.account = Some(AccountPick { name: ra.clone(), need_words: false });
+            }
+        }
+        plan.rule = Some(RuleApplied { label, summary: rule.summary() });
+        Ok(plan)
+    }
+
+    /// `worker_rules`: show the user's workers.toml as read (types and rules), or set it whole (validated, mode 0600; needs the
+    /// user's own words).
+    pub(crate) fn worker_rules(&self, ctx: &CallCtx, a: &Value, o: &mut Out) -> R<()> {
+        let action = sarg(a, "action").map(str::trim).filter(|s| !s.is_empty()).unwrap_or("show");
+        let path = self.rules_path(ctx);
+        let show = |r: &crate::worker_rules::Rules, o: &mut Out| {
+            for (n, d) in &r.types {
+                o.out(&["TYPE", n, d]);
+            }
+            for rule in &r.rules {
+                o.out(&["RULE", &rule.label(), &rule.summary()]);
+            }
+        };
+        match action {
+            "show" => match crate::worker_rules::load(&path).map_err(BErr)? {
+                None => {
+                    o.out(&["WORKER_RULES", &path.display().to_string(), "none"]);
+                    o.out(&["NOTICE", "no workers.toml: worker_start behaves as before (no rules)"]);
+                }
+                Some(r) => {
+                    o.out(&["WORKER_RULES", &path.display().to_string()]);
+                    show(&r, o);
+                }
+            },
+            "set" => {
+                self.need_quote(ctx, a, "worker_rules set")?;
+                let text = sarg(a, "text").ok_or_else(|| BErr::new("text is required for set: the whole workers.toml"))?;
+                crate::worker_rules::save(&path, text).map_err(BErr)?;
+                o.out(&["WORKER_RULES_SET", &path.display().to_string()]);
+                if let Some(r) = crate::worker_rules::load(&path).map_err(BErr)? {
+                    show(&r, o);
+                }
+            }
+            other => return Err(BErr(format!("action: `{other}` is not one of show, set"))),
+        }
+        Ok(())
+    }
+
     pub(crate) fn start(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out) -> R<()> {
         let name = req(a, "name")?;
         self.refuse_while_draining()?;
@@ -816,21 +967,22 @@ impl Inner {
             return Err(BErr(format!("--cwd must be an absolute path of an existing folder: {cwd}")));
         }
         let brief = self.brief(sarg(a, "brief").unwrap_or(""))?;
-        match sarg(a, "agent").unwrap_or("") {
-            "" | "claude" if sarg(a, "permissions").is_some_and(|p| !p.is_empty()) => return Err(BErr::new("permissions is for a Codex worker (agent=codex)")),
-            "" | "claude" => {}
+        let plan = self.plan_start(ctx, a, cwd)?;
+        match plan.agent.as_str() {
+            "claude" if sarg(a, "permissions").is_some_and(|p| !p.is_empty()) => return Err(BErr::new("permissions is for a Codex worker (agent=codex)")),
+            "claude" => {}
             "codex" if flag(a, "cloud") => return Err(BErr::new("a Codex worker does not run in the cloud: leave cloud off")),
             "codex" => {}
             other => return Err(BErr(format!("agent: `{other}` is not one of claude, codex"))),
         }
-        if !claude_args(a)?.is_empty() && (sarg(a, "agent") == Some("codex") || flag(a, "cloud")) {
+        if !plan.args.is_empty() && (plan.agent == "codex" || flag(a, "cloud")) {
             return Err(BErr::new("args is for a Claude worker in this window: not with agent=codex or cloud"));
         }
         let claim = list(a, "claim");
         if !claim.is_empty() {
             self.claim_for_start(ctx, o, name, &claim)?;
         }
-        let r = self.start_locked(ctx, a, o, name, &d, &old, &brief, &focus, cwd);
+        let r = self.start_locked(ctx, a, o, name, &d, &old, &brief, &focus, cwd, &plan);
         if r.is_err() && !claim.is_empty() {
             let _ = self.notes.release(ctx, name); // start failed: the claim is over
         }
@@ -866,10 +1018,13 @@ impl Inner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_locked(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, old: &Value, brief: &str, focus: &str, cwd: &str) -> R<()> {
+    fn start_locked(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, old: &Value, brief: &str, focus: &str, cwd: &str, plan: &StartPlan) -> R<()> {
         // refused or set up before anything of an earlier worker of this name is removed
-        let own = self.pick_account(ctx, a, cwd)?;
-        let codex = if sarg(a, "agent") == Some("codex") {
+        let own = match &plan.account {
+            None => None,
+            Some(p) => Some(self.pick_own(ctx, a, &p.name, &plan.agent, flag(a, "cloud"), cwd, p.need_words)?),
+        };
+        let codex = if plan.agent == "codex" {
             let mode = self.codex_mode(ctx, a, None)?;
             self.codex_ready(ctx, o)?;
             Some(mode)
@@ -900,7 +1055,7 @@ impl Inner {
             None => self.account(ctx),
         };
         let mut meta = json!({
-            "name": name, "backend": "tui", "cwd": cwd, "session_id": sid, "model": sarg(a, "model").unwrap_or(""),
+            "name": name, "backend": "tui", "cwd": cwd, "session_id": sid, "model": plan.model,
             "permission_mode": codex.map_or("bypassPermissions", Mode::name), "session": format!("bridge-{focus}"), "focus": focus, "started": now_iso(),
             "read_off": 0, "wait_off": 0, "sock": self.m.cfg.sock.as_ref().map(|s| s.display().to_string()).unwrap_or_default(),
             "account": account,
@@ -913,9 +1068,12 @@ impl Inner {
         } else if let Some(who) = self.m.master_who() {
             meta["who"] = who.json();
         }
-        let args = claude_args(a)?;
-        if !args.is_empty() {
-            meta["args"] = json!(args);
+        if let Some(r) = &plan.rule {
+            meta["rule"] = json!(r.label);
+            meta["rule_text"] = json!(r.summary);
+        }
+        if !plan.args.is_empty() {
+            meta["args"] = json!(plan.args);
         }
         if flag(a, "job") {
             meta["job"] = json!(true);
@@ -936,6 +1094,9 @@ impl Inner {
         }
         if let Some(own) = &own {
             o.out(&["WORKER_ACCOUNT", name, &own.name]);
+        }
+        if let Some(r) = &plan.rule {
+            o.out(&["WORKER_RULE", name, &r.label, &r.summary]);
         }
         self.register(ctx, o, &sid, name)?; // before the brief: the worker's first Stop is then `stop`, never `unowned`
         self.first_message(o, name, d, &meta, brief)
@@ -1266,6 +1427,9 @@ impl Inner {
                 "CLI_WORKER", &n, state, meta["backend"].as_str().unwrap_or("tui"), &meta["pane"].as_u64().map_or("-".to_string(), |p| p.to_string()),
                 meta["cwd"].as_str().unwrap_or("-"), sid, &format!("busy={}", if busy { "yes" } else { "no" }), &format!("last={last}s"), &format!("acct={acct}"),
             ]);
+            if let Some(r) = meta["rule"].as_str().filter(|r| !r.is_empty()) {
+                out.out(&["WORKER_RULE", &n, r, meta["rule_text"].as_str().unwrap_or("")]);
+            }
             if is_codex(&meta) {
                 out.out(&["AGENT", &n, "codex", meta["permission_mode"].as_str().unwrap_or("-")]);
             }
