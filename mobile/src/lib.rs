@@ -4,6 +4,7 @@ pub mod analytics;
 pub mod events;
 pub mod fuzzy;
 mod link;
+pub mod shortcuts;
 pub mod model;
 pub mod native;
 pub mod notes;
@@ -285,6 +286,8 @@ pub enum Action {
     /// The ring: the usage of the account that (mac, master) runs under.
     Usage(String, String),
     RefreshUsage,
+    /// Three columns: the masters put away, or back.
+    MastersColumn,
     /// Nothing: what a tap on a sheet's own background does.
     Noop,
 }
@@ -465,6 +468,8 @@ pub struct Slash {
     pub loading: bool,
     /// what the message box held when the "/" key opened the list: it follows the command picked
     held: String,
+    /// put away with Escape: a command typed so far stays in the box, without the list
+    pub dismissed: bool,
 }
 
 /// The word searched for, if the draft is a command being typed.
@@ -620,6 +625,10 @@ pub struct Phone {
     /// how many columns the last frame's width has (`ui::class`)
     layout: u8,
     pub sidebar: bool,
+    /// at three columns: the masters are put away, a sidebar as at two
+    pub masters_hidden: bool,
+    /// the choice the keyboard picked on a question's card: nothing is sent until Return
+    picked: Option<(Key, String, usize)>,
     /// On a tablet: the workers sidebar beside the chat is open.
     pub workers_open: bool,
     /// the pane last shown in a chat: what the chat column shows again
@@ -766,6 +775,8 @@ impl App for Phone {
             screen_size: Default::default(),
             layout: 1,
             sidebar: false,
+            masters_hidden: false,
+            picked: None,
             workers_open: true,
             sel: None,
             focus: 0,
@@ -824,6 +835,7 @@ impl App for Phone {
 
     fn view(&self, ui: &mut Ui<Action>) {
         ui::view(self, ui);
+        self.publish_shortcuts();
     }
 
     /// The full-screen picture is pinched and dragged: zoomed, a drag looks around; fitted, it swipes to the next one.
@@ -911,7 +923,7 @@ impl App for Phone {
             self.settle_screen(cx);
         }
         // what is said behind the lock waits to be read (Android's file picker and viewer count as leaving the app)
-        let covered = self.away || matches!(self.guarded, Some((_, Guarded::Resume)));
+        let covered = self.covered();
         if !covered && self.toast.as_ref().is_some_and(|(_, until)| *until <= now) {
             self.toast = None;
         }
@@ -943,20 +955,7 @@ impl App for Phone {
     }
 
     fn back(&self) -> Option<Action> {
-        if self.reader.is_some() {
-            return Some(Action::CloseDoc);
-        }
-        if self.viewer.is_some() {
-            return Some(Action::ClosePic);
-        }
-        if self.sheet.is_some() {
-            return Some(Action::CloseSheet);
-        }
-        if self.sidebar {
-            return Some(Action::Sidebar);
-        }
-        // columns stand side by side: nothing to go back to
-        (self.nav.can_pop() && !ui::wide(self, self.screen_size.get().0)).then_some(Action::Back)
+        self.plain_back()
     }
 
     fn back_drag(&mut self, event: BackDrag, cx: &mut Cx) -> bool {
@@ -1181,6 +1180,7 @@ impl App for Phone {
             A::RefreshUsage => "refresh-usage".into(),
             A::Suggestion(k, turn) => format!("suggest:{turn}@{}/{}/{}", k.mac, k.master, k.pane),
             A::Noop => "noop".into(),
+            A::MastersColumn => "masters-column".into(),
         }
     }
 
@@ -1198,6 +1198,7 @@ impl App for Phone {
             "back" => A::Back,
             "pair" => A::Pair,
             "sample" => A::Sample,
+            "masters-column" => A::MastersColumn,
             "leave-sample" => A::LeaveSample,
             "master" => arg.split_once('/').map(|(m, w)| A::OpenMaster(m.into(), w.into()))?,
             "workers" => arg.split_once('/').map(|(m, w)| A::Workers(m.into(), w.into()))?,
@@ -1320,6 +1321,29 @@ impl App for Phone {
 }
 
 impl Phone {
+    /// What goes back, or closes what is over the screen.
+    fn plain_back(&self) -> Option<Action> {
+        if self.reader.is_some() {
+            return Some(Action::CloseDoc);
+        }
+        if self.viewer.is_some() {
+            return Some(Action::ClosePic);
+        }
+        if self.sheet.is_some() {
+            return Some(Action::CloseSheet);
+        }
+        if self.sidebar {
+            return Some(Action::Sidebar);
+        }
+        // columns stand side by side: nothing to go back to
+        (self.nav.can_pop() && !ui::wide(self, self.screen_size.get().0)).then_some(Action::Back)
+    }
+
+    /// In the background, or behind the check that covers the app.
+    fn covered(&self) -> bool {
+        self.away || matches!(self.guarded, Some((_, Guarded::Resume)))
+    }
+
     // ---- lookups --------------------------------------------------------------------------------------------------------------------
 
     pub fn mac(&self, id: &str) -> Option<&Mac> {
@@ -1855,6 +1879,7 @@ impl Phone {
         self.used(&action);
         match action {
             Action::Sidebar => self.sidebar = !self.sidebar,
+            Action::MastersColumn => (self.masters_hidden, self.sidebar) = (!self.masters_hidden, false),
             Action::Needs => cx.scroll_by("masters", 100_000.0),
             Action::Tab(t) => {
                 self.tab = t;
@@ -2046,8 +2071,11 @@ impl Phone {
                 let held = if slash_query(draft).is_some() { String::new() } else { std::mem::replace(draft, "/".into()).trim().to_string() };
                 self.sheet = None;
                 self.sync_slash(cx);
-                if let Some(s) = self.slash.as_mut().filter(|_| !held.is_empty()) {
-                    s.held = held;
+                if let Some(s) = self.slash.as_mut() {
+                    s.dismissed = false;
+                    if !held.is_empty() {
+                        s.held = held;
+                    }
                 }
                 cx.focus_field(&format!("composer:{}", key.id()));
             }
@@ -3115,7 +3143,7 @@ impl Phone {
         }
         let Some(key) = key.filter(|_| typing) else { return };
         let id = key.mac.clone();
-        self.slash = Some(Slash { key: key.clone(), all: Vec::new(), loading: true, held: String::new() });
+        self.slash = Some(Slash { key: key.clone(), all: Vec::new(), loading: true, held: String::new(), dismissed: false });
         self.request(&id, json!({"op": "commands", "master": key.master, "pane": key.pane}), Pending::Commands(key), cx);
     }
 
@@ -3474,6 +3502,11 @@ impl Phone {
     // ---- what the hosts and the links say ----------------------------------------------------------------------------------------------
 
     fn host_event(&mut self, ev: PluginEvent, cx: &mut Cx) {
+        // a key of a hardware keyboard: only the host says it, never a tapped action or a link
+        if ev.ns == shortcuts::NS {
+            self.acted(cx);
+            return self.press(ev.value()["chord"].as_str().unwrap_or(""), cx);
+        }
         if ev.ns == link::NS {
             return self.link_event(&ev.name, ev.value(), cx);
         }

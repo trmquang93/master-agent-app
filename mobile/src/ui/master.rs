@@ -82,6 +82,14 @@ fn gone_column(p: &mut P, r: Rect) {
     p.para("The master-agent window you were reading is closed on the Mac.", r.x + 16.0, r.y + 76.0, r.w - 32.0, 14.0, false, c.dim, 4, L);
 }
 
+/// The workers still there, by what they need, in the order they are listed (and that ⌃1-9 count).
+pub(crate) fn lanes(master: &Master) -> [(&'static str, Vec<&Pane>); 3] {
+    let needs = master.workers().filter(|x| x.alive() && x.ask.is_some()).collect();
+    let working = master.workers().filter(|x| x.busy()).collect();
+    let idle = master.workers().filter(|x| x.alive() && x.ask.is_none() && !x.busy()).collect();
+    [("Needs you", needs), ("Working", working), ("Idle", idle)]
+}
+
 /// The lanes of a window, scrolled; `selected` marks the pane whose chat is beside it, `done_sel` the Done row whose summary is.
 fn list(p: &mut P, area: Rect, mac: &Mac, master: &Master, mac_id: &str, selected: Option<u64>, done_sel: Option<&str>, pad_bottom: f32) {
     let c = p.c;
@@ -97,11 +105,8 @@ fn list(p: &mut P, area: Rect, mac: &Mac, master: &Master, mac_id: &str, selecte
             let who = if mac.upgrade.as_deref() == Some("mac") { "master-agent on this Mac" } else { "This app" };
             y += p.para(&format!("{who} is too old: you can read, not answer."), x + 4.0, y, w - 8.0, 13.0, false, c.busy_t, 3, L) + 10.0;
         }
-        let needs: Vec<&Pane> = master.workers().filter(|x| x.alive() && x.ask.is_some()).collect();
-        let working: Vec<&Pane> = master.workers().filter(|x| x.busy()).collect();
-        let idle: Vec<&Pane> = master.workers().filter(|x| x.alive() && x.ask.is_none() && !x.busy()).collect();
         let ended: Vec<&Pane> = master.workers().filter(|x| !x.alive()).collect();
-        for (lane, rows) in [("Needs you", needs), ("Working", working), ("Idle", idle)] {
+        for (lane, rows) in lanes(master) {
             if rows.is_empty() {
                 continue;
             }

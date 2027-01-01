@@ -51,6 +51,7 @@ pub(super) fn draw(app: &Phone, p: &mut P, x: f32, y: f32, w: f32, key: &Key, as
         at += 18.0;
     }
     for (i, row) in f.rows.iter().enumerate() {
+        let top = at;
         at += match row.kind.as_str() {
             "cancel" => secondary(p, lx, at, lw, "Cancel the question", can.then(|| Action::Answer(i, ask.id.clone()))),
             "next" => primary(p, lx, at, lw, "Next question", can.then(|| Action::Answer(i, ask.id.clone()))),
@@ -64,8 +65,21 @@ pub(super) fn draw(app: &Phone, p: &mut P, x: f32, y: f32, w: f32, key: &Key, as
             }
             _ => choice(p, lx, at, lw, row, f.multi, ink, can.then(|| Action::Answer(i, ask.id.clone()))),
         };
+        if can && app.picked_choice(key, &ask.id) == Some(i) {
+            // a row's own gap under it is not part of it
+            let gap = if matches!(row.kind.as_str(), "cancel") || f.review && row.label != "Submit answers" { 0.0 } else { 8.0 };
+            ring(p, lx, top, lw, at - top - gap);
+        }
     }
     at - y
+}
+
+/// Round the choice the keyboard picked: Return answers with it.
+pub(super) fn ring(p: &mut P, x: f32, y: f32, w: f32, h: f32) {
+    let c = p.c;
+    for (x, y, w, h) in [(x - 3.0, y - 3.0, w + 6.0, 2.5), (x - 3.0, y + h + 0.5, w + 6.0, 2.5), (x - 3.0, y - 3.0, 2.5, h + 6.0), (x + w + 0.5, y - 3.0, 2.5, h + 6.0)] {
+        p.fill(x, y, w, h, 1.0, c.accent);
+    }
 }
 
 /// The call's questions, ticked when answered; a tap goes to one. A Mac that cannot tell which is shown gets back and on instead.

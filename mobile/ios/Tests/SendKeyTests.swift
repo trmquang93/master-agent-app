@@ -28,4 +28,17 @@ final class SendKeyTests: XCTestCase {
         text.unmarkText()
         XCTAssertTrue(view.canPerformAction(action, withSender: nil))
     }
+
+    /// What Rust lists (src/shortcuts.rs) is what UIKit is given, and composing keeps those keys too.
+    func testChordsBecomeKeyCommands() throws {
+        let view = SendKeyView()
+        view.shortcuts = { typing in
+            XCTAssertFalse(typing)
+            return ["cmd+return", "alt+cmd+up", "ctrl+1", "esc", "shift+cmd+\\", "cmd+[", "down"].map { ($0, $0) }
+        }
+        let commands = try XCTUnwrap(view.keyCommands).dropFirst()
+        XCTAssertEqual(commands.map(\.input), ["\r", UIKeyCommand.inputUpArrow, "1", UIKeyCommand.inputEscape, "\\", "[", UIKeyCommand.inputDownArrow])
+        XCTAssertEqual(commands.map(\.modifierFlags), [.command, [.alternate, .command], .control, [], [.shift, .command], .command, []])
+        XCTAssertNil(SendKeyView.command("hyper+x", title: ""))
+    }
 }

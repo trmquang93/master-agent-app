@@ -7,6 +7,7 @@ mod cards;
 mod chat;
 mod dictation;
 pub(crate) use chat::blocked;
+pub(crate) use master::lanes;
 pub(crate) use form::{field_id, sendable};
 mod ended;
 mod sideways;
@@ -40,7 +41,7 @@ use rustcanvas::*;
 
 pub(crate) use chat::{gallery, Shot, Spot};
 pub(crate) use items::first as first_item;
-pub(crate) use tablet::{class, widths, ONE_W};
+pub(crate) use tablet::{class, shown_class, widths, ONE_W};
 
 /// Columns, not the stack of screens: pairing and what comes with it stays one page at any width.
 pub(crate) fn wide(app: &Phone, w: f32) -> bool {

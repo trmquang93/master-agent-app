@@ -41,7 +41,7 @@ pub fn panel(app: &Phone, p: &mut P, r: Rect, key: &Key, tablet: bool) {
     };
     // the master's chat wears the master's own header: its name, Mac and folder, the link's pill and the usage ring
     let (top0, ring_x) = if tablet {
-        let cls = super::class(app.screen_size.get().0);
+        let cls = super::shown_class(app, app.screen_size.get().0);
         let sub = if is_master {
             if !pane.alive() {
                 format!("Ended · {} · {}", mac.saved.name, fit_path(&master.path, f32::MAX, 12.0))
@@ -251,7 +251,7 @@ const SLASH_ROW: f32 = 48.0;
 
 /// The height of the "/" list of this pane, if it is open: a few rows, fewer when the keyboard leaves little room.
 pub fn slash_height(app: &Phone, key: &Key, room: f32) -> Option<f32> {
-    let slash = app.slash.as_ref().filter(|s| s.key == *key)?;
+    let slash = app.slash.as_ref().filter(|s| s.key == *key && !s.dismissed)?;
     let query = crate::slash_query(app.drafts.get(key)?)?;
     let found = crate::fuzzy::rank(slash.all.iter().map(|c| &c.name[1..]), query).len();
     let fits = ((room - 190.0) / SLASH_ROW).floor().clamp(1.0, 5.0) as usize;
@@ -1259,12 +1259,17 @@ fn answer_block(app: &Phone, p: &mut P, r: Rect, y: f32, key: &Key, mac: &Mac, m
     } else {
         // the one Enter would take on the Mac: a question whose safe answer is not the first says so here too
         let at_cursor = ask.options.iter().position(|o| o.cursor).unwrap_or(0);
+        let picked = app.picked_choice(key, &ask.id);
+        let at_cursor = picked.unwrap_or(at_cursor);
         for (i, (o, h)) in ask.options.iter().zip(&option_h).enumerate() {
             let first = i == at_cursor && can;
             if first {
                 p.boxed(x + 12.0, at, w - 24.0, *h, 12.0, mix(c.idle, c.answer, 0.16), mix(c.idle, c.answer, 0.7));
             } else {
                 p.fill(x + 12.0, at, w - 24.0, *h, 12.0, c.row);
+            }
+            if picked == Some(i) && can {
+                super::form::ring(p, x + 12.0, at, w - 24.0, *h);
             }
             if let Some(n) = o.n {
                 p.t(&n.to_string(), x + 24.0, at + h / 2.0 - 10.0, 14.0, 15.0, true, c.dim, L);

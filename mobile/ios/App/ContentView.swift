@@ -30,6 +30,8 @@ struct ContentView: View {
     /// The text fields as real platform views above the canvas, and the field Rust has the focus on.
     @State private var fields = RustCanvasFieldLayer()
     @State private var reader = RustCanvasTextLayer()
+    /// The hardware keyboard's shortcuts, around the text views.
+    @State private var keys = SendKeyView()
     @State private var focused: String?
     /// True: the focused field's own view holds the keyboard, and `KeyCatcher` stays out of it.
     @State private var ownKeyboard = false
@@ -89,15 +91,15 @@ struct ContentView: View {
                 // Native widgets (a web view, a map): their real views sit above the canvas, empty space stays the canvas's.
                 .overlay { NativeOverlay(layer: plugins.native) }
                 // The text fields are real text views: suggestions, cursor drag, selection and the edit menu are the system's.
+                // The selectable text's views too: a selection there must not take the shortcuts away.
                 .overlay {
-                    FieldOverlay(layer: fields) {
+                    FieldOverlay(keys: keys, fields: fields, reader: reader) {
                         // `key` has no modifiers: Shift is said around it
                         setShiftHeld(held: true)
                         input.onReturn()
                         setShiftHeld(held: false)
                     }
                 }
-                .overlay { TextOverlay(layer: reader) }
                 // VoiceOver: Rust's accessibility nodes as invisible native elements over the canvas.
                 .overlay(alignment: .topLeading) {
                     if voiceOver || ProcessInfo.processInfo.arguments.contains("-rustCanvasA11y") { accessibilityLayer }  // `-rustCanvasA11y`: debug aid, the simulator has no VoiceOver
@@ -121,6 +123,13 @@ struct ContentView: View {
                         return app.editor().map(RustCanvasEditor.init)
                     }
                     input.onReturn = { if app.key(key: .enter) { frame += 1 }; sync() }
+                    keys.shortcuts = { shortcutList(typing: $0).map { ($0.chord, $0.title) } }
+                    keys.press = { chord in
+                        userActive()
+                        app.deliver(events: [PluginEvent(ns: "keyboard", name: "press", json: "{\"chord\":\(Self.quoted(chord))}", bytes: Data())])
+                        frame += 1
+                        sync()
+                    }
                     app.setNativeFields(on: true)
                     app.setNativeText(on: true)
                     reader.font = { fonts.uiFont(size: $0, bold: $1, code: $2) }
@@ -206,6 +215,10 @@ struct ContentView: View {
         }
     }
 
+    private static func quoted(_ text: String) -> String {
+        (try? JSONEncoder().encode(text)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+    }
+
     /// Where Rust keeps settings and saves.
     private static func dataDir() -> String {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -227,6 +240,7 @@ struct ContentView: View {
         // Two views after the keyboard would take it from each other: with text views, the hidden one is never used.
         fields.focus(status.keyboard ? focused : nil, returnKey: status.returnKey.uiKit)
         if (status.keyboard && !ownKeyboard) != keyboard { keyboard = status.keyboard && !ownKeyboard }
+        if !status.keyboard { keys.claim() }
         if status.dark != dark { dark = status.dark }
         if status.imagesRev != imagesRev {
             for asset in app.imagesChanged(since: imagesRev) {
@@ -660,17 +674,18 @@ struct KeyCatcher: UIViewRepresentable {
     }
 }
 
-/// Mounts the text fields' views (`RustCanvasFieldLayer`) above the canvas.
-struct TextOverlay: UIViewRepresentable {
-    let layer: RustCanvasTextLayer
-    func makeUIView(context: Context) -> RustCanvasTextLayer { layer }
-    func updateUIView(_ view: RustCanvasTextLayer, context: Context) {}
-}
 
 struct FieldOverlay: UIViewRepresentable {
-    let layer: RustCanvasFieldLayer
+    let keys: SendKeyView
+    let fields: UIView
+    /// The selectable text, above the fields.
+    let reader: UIView
     let shiftReturn: () -> Void
-    func makeUIView(context: Context) -> SendKeyView { SendKeyView(fields: layer) }
+    func makeUIView(context: Context) -> SendKeyView {
+        keys.addSubview(fields)
+        keys.addSubview(reader)
+        return keys
+    }
     func updateUIView(_ view: SendKeyView, context: Context) { view.send = shiftReturn }
 }
 

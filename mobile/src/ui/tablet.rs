@@ -23,6 +23,11 @@ pub(crate) fn class(w: f32) -> u8 {
     }
 }
 
+/// The columns as drawn: three are two while the masters are put away.
+pub(crate) fn shown_class(app: &Phone, w: f32) -> u8 {
+    if app.masters_hidden { class(w).min(2) } else { class(w) }
+}
+
 /// The widths of the masters column and of the middle one (the list of Open items or Settings).
 pub(crate) fn widths(w: f32) -> (f32, f32) {
     match class(w) {
@@ -35,7 +40,7 @@ pub(crate) fn widths(w: f32) -> (f32, f32) {
 pub fn draw(app: &Phone, p: &mut P) {
     let v = p.ui.viewport;
     let c = p.c;
-    let cls = class(v.w);
+    let cls = shown_class(app, v.w);
     let three = cls == 3;
     let tab = app.shown_tab();
     let shown = (tab == Tab::Masters).then(|| app.shown_pane()).flatten();
