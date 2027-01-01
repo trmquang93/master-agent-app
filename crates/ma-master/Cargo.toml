@@ -11,12 +11,12 @@ categories.workspace = true
 
 [dependencies]
 libc = "0.2.191"
-ma-agent = { version = "0.20.0", path = "../ma-agent" }
-ma-core = { version = "0.20.0", path = "../ma-core" }
-ma-guard = { version = "0.20.0", path = "../ma-guard" }
-ma-notes = { version = "0.20.0", path = "../ma-notes" }
-ma-proto = { version = "0.20.0", path = "../ma-proto" }
-ma-update = { version = "0.20.0", path = "../ma-update" }
+ma-agent = { version = "0.20.1", path = "../ma-agent" }
+ma-core = { version = "0.20.1", path = "../ma-core" }
+ma-guard = { version = "0.20.1", path = "../ma-guard" }
+ma-notes = { version = "0.20.1", path = "../ma-notes" }
+ma-proto = { version = "0.20.1", path = "../ma-proto" }
+ma-update = { version = "0.20.1", path = "../ma-update" }
 regex = "1.13.2"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
