@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - Phone app: Remote Access offers a yearly plan (US$9.99 a year) beside the monthly one in the same App Store subscription group. The subscription sheet lists both plans with their price per period and the chosen plan's renewal terms, the app buys either one, and the relay accepts a pass from either product. Both plans start with a 7-day free trial for new subscribers. Needs a new app build and a relay deploy.
+- Phone app: coarse Firebase Analytics (app open, pairing, screen view, feature used, paywall view/start/result) through a fixed Rust whitelist and native sanitizer: no advertising id, no IDFV, no ad personalisation, no tracking. Debug builds send nothing unless allowed; Firebase config files are copied at build time from outside the repo and are not committed. See `mobile/store/analytics-privacy.md` and `mobile/PRIVACY.md`. Needs a new app build with the config.
+- Phone app: the dictation model base URL is no longer a constant in source: build scripts read `MA_STT_BASE`, else `~/.config/master-agent/hub/stt.url`, and a build without it hides dictation. Changing a model pack now unpacks the new one instead of keeping the stale copy. Needs a new app build with the URL.
 
 ## [0.20.1] - 2027-01-01
 
