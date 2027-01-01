@@ -86,7 +86,14 @@ impl Daemon {
             UnixStream::connect(&sock).ok()?;
             Some((sock, v["token"].as_str()?.to_string()))
         });
-        Daemon { dir, child, sock, token }
+        let d = Daemon { dir, child, sock, token };
+        // the socket answers before the master pane is open: a test that asks right away would find no pane 1
+        if !master.is_empty() {
+            let mut c = d.ctl();
+            // `state`, not `whoami`: the latter marks the master pane as having MCP
+            wait_for("the master pane", 60, || c.req("state", json!({"pane": 1}))["signals"].is_object().then_some(()));
+        }
+        d
     }
 
     /// a connection that proved the token (the UI / ctl path)
