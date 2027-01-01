@@ -15,7 +15,7 @@ On an iPad or a wide screen the columns follow the window: masters, the master's
 
 Tap the microphone in the message box (iPhone, iPad and Android), speak Vietnamese or English, and tap Stop (or the microphone again). The words land in the message box to edit and send. The model runs on the phone: the recording never leaves it and is not kept.
 
-The app does not ship the models (tinyasr, Apache-2.0, about 75 MB): the first time, the microphone offers to download them, and **Settings** > **Dictation** downloads, resumes or cancels the download or deletes the models. They are fetched from the pinned upstream release on huggingface.co and checked by size and sha256; afterwards dictation works offline. For the Rust tests, `./fetch-stt-models.sh` puts the packs in `assets/stt` (not in git; see `assets/stt/README.md` and `THIRD_PARTY_NOTICES`).
+The app does not ship the models (tinyasr, Apache-2.0, about 75 MB): the first time, the microphone offers to download them, and **Settings** > **Dictation** downloads, resumes or cancels the download or deletes the models. They are fetched from the base URL the app is built with (`MA_STT_BASE`, see [Dictation models](#dictation-models)) and checked by size and sha256; afterwards dictation works offline. A build made without that URL hides dictation. For the Rust tests, `./fetch-stt-models.sh` puts the packs in `assets/stt` (not in git; see `assets/stt/README.md` and `THIRD_PARTY_NOTICES`).
 
 ## Home Screen widget
 
@@ -61,6 +61,10 @@ The app uses one relay, the one it is built with, and no other: a Mac that names
 | 3. App | your own team and bundle id in `ios/project.yml` (Android: your application id and `google-services.json`), then build with the address: `MA_RELAY_URL=https://relay.example ./build-ios.sh`, or `MA_RELAY_URL=https://relay.example ./gradlew :app:assembleRelease` in `android/` |
 
 Without `MA_RELAY_URL` the build scripts read `~/.config/master-agent/hub/relay.url`, which also covers a build started from Xcode or Android Studio. `MA_RELAY_URL=` (empty), or neither, builds an app with no relay. The script prints `relay: built in` or `relay: none`. A Mac that uses another relay than a paired app's says so on `Ctrl-]` `m` and in `master-agent hub status`.
+
+## Dictation models
+
+The dictation packs are downloaded from one base URL, the one the app is built with, and no URL is kept in the source. `./build-ios.sh`, `./build-android.sh` and `./fetch-stt-models.sh` read it the same way: `MA_STT_BASE`, else the one line of `~/.config/master-agent/hub/stt.url` (which also covers a build started from Xcode or Android Studio). Each pack is fetched as `<MA_STT_BASE>/<file>`; the base names a pinned upstream release and the packs' sizes and sha256 are pinned in `src/stt.rs`. The scripts print `stt: built in` or `stt: none`. `MA_STT_BASE=` (empty), or neither, builds an app with no dictation: the microphone and the Settings section are hidden, and anything that asks says it is not available in this build.
 
 ## Build
 

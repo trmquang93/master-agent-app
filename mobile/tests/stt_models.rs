@@ -10,9 +10,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 #[test]
-fn the_packs_are_pinned_to_one_upstream_release_with_real_sizes_and_hashes() {
-    assert!(stt::BASE.contains(stt::REVISION), "the URL names the pinned commit");
-    assert!(stt::BASE.starts_with("https://huggingface.co/TelegramMessenger/TinyASR/resolve/"));
+fn the_packs_have_real_sizes_and_hashes_and_use_the_build_time_base_url() {
     assert_eq!(stt::total_bytes(), 74_810_766);
     assert_eq!(stt::size_words(stt::total_bytes()), "75 MB");
     let mut seen = std::collections::HashSet::new();
@@ -21,10 +19,27 @@ fn the_packs_are_pinned_to_one_upstream_release_with_real_sizes_and_hashes() {
         assert_eq!(m.sha256.len(), 64, "{}: sha256 is 64 hex digits", m.gz);
         assert!(m.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "{}: hex", m.gz);
         assert!(m.bytes > 1_000_000, "{}: a real pack", m.gz);
-        assert_eq!(stt::model_url(&m), format!("{}/{}", stt::BASE, m.gz));
     }
     for want in ["vi.tzf.gz", "en-es-it-pt.tzf.gz", "tinylid.bin.gz", "silero_vad.onnx.gz"] {
         assert!(seen.contains(want), "missing {want}");
+    }
+    // The URL comes from MA_STT_BASE at build time, never from a default in the source: a build with it fetches each
+    // pack from that base, a build without it has no dictation and no URL at all.
+    match stt::base() {
+        Some(base) => {
+            assert!(stt::available());
+            assert!(base.starts_with("https://"), "the base is an https URL: {base}");
+            assert!(!base.ends_with('/'));
+            for m in stt::MODELS {
+                assert_eq!(stt::model_url(&m), Some(format!("{base}/{}", m.gz)));
+            }
+        }
+        None => {
+            assert!(!stt::available());
+            for m in stt::MODELS {
+                assert_eq!(stt::model_url(&m), None);
+            }
+        }
     }
 }
 

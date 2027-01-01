@@ -1452,19 +1452,23 @@ pub fn composer(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32, hint:
     p.ic("plus", x + 15.0, y + h - 35.0, 20.0, c.fg);
     p.hit(x + 3.0, y + h - 46.0, 44.0, 44.0, "Add", Action::Attach);
     let draft = app.drafts.get(key).map(String::as_str).unwrap_or("");
-    // dictation: the microphone left of Send, which becomes Stop while it listens
-    let mx = x + w - 83.0;
-    let (mdot, micon, mink, mlabel) = if app.stt.active(key) {
-        (c.badge, c.on_primary, "stop", if app.stt.listening(key) { "Stop Dictation" } else { "Starting Dictation" })
-    } else if app.stt.transcribing(key) {
-        (c.raised, c.faint, "mic", "")
-    } else {
-        (c.raised, c.fg, "mic", "Dictate")
-    };
-    p.dot(mx, y + h - 43.0, 36.0, mdot);
-    p.ic(mink, mx + 8.0, y + h - 35.0, 20.0, micon);
-    if !mlabel.is_empty() {
-        p.hit(mx - 4.0, y + h - 47.0, 44.0, 44.0, mlabel, Action::Mic);
+    // dictation: the microphone left of Send, which becomes Stop while it listens; a build built without the models'
+    // base URL has no dictation, so no microphone
+    let dictation = app.stt.available();
+    if dictation {
+        let mx = x + w - 83.0;
+        let (mdot, micon, mink, mlabel) = if app.stt.active(key) {
+            (c.badge, c.on_primary, "stop", if app.stt.listening(key) { "Stop Dictation" } else { "Starting Dictation" })
+        } else if app.stt.transcribing(key) {
+            (c.raised, c.faint, "mic", "")
+        } else {
+            (c.raised, c.fg, "mic", "Dictate")
+        };
+        p.dot(mx, y + h - 43.0, 36.0, mdot);
+        p.ic(mink, mx + 8.0, y + h - 35.0, 20.0, micon);
+        if !mlabel.is_empty() {
+            p.hit(mx - 4.0, y + h - 47.0, 44.0, 44.0, mlabel, Action::Mic);
+        }
     }
     let hint = if draft.is_empty() && app.stt.listening(key) {
         "Listening…"
@@ -1474,7 +1478,7 @@ pub fn composer(app: &Phone, p: &mut P, key: &Key, x: f32, y: f32, w: f32, hint:
         hint
     };
     // the field is as tall as the box, so a long press or a cursor drag anywhere beside the text is the field's
-    let area = Rect::new(x + 50.0, y, w - 137.0, h);
+    let area = Rect::new(x + 50.0, y, if dictation { w - 137.0 } else { w - 101.0 }, h);
     p.ui.text_area(&field_id(key), area, draft, hint, AreaStyle { size: 16.0, line_h: LINE_H, pad_x: 4.0, pad_y: (h - lines as f32 * LINE_H) / 2.0, max_lines: lines, color: c.fg, placeholder: c.faint });
     let on = !draft.trim().is_empty() || !app.photos.is_empty() || !app.attached.is_empty();
     p.dot(x + w - 43.0, y + h - 43.0, 36.0, if on { c.primary } else { c.raised });
