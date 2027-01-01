@@ -9,7 +9,8 @@ import org.junit.Test
 /** The rules of the Google Play plan: which offer is bought, what price and trial it shows, and what the Rust app is told. */
 class PlayBillingTest {
     private fun phase(price: String, micros: Long, period: String, mode: Int) = PlayBilling.Phase(price, micros, period, mode)
-    private val freeWeek = phase("$0.00", 0, "P7D", 1)
+    // Google's values as Play reports them: 1 is INFINITE_RECURRING, 2 is FINITE_RECURRING (the trial)
+    private val freeWeek = phase("$0.00", 0, "P7D", 2)
     private val monthly = phase("$0.99", 990_000, "P1M", PlayBilling.INFINITE_RECURRING)
     private val yearly = phase("$9.99", 9_990_000, "P1Y", PlayBilling.INFINITE_RECURRING)
 
@@ -30,6 +31,12 @@ class PlayBillingTest {
         assertEquals("tok-year-trial", annual.offerToken)
         assertEquals("$9.99", annual.price)
         assertTrue(annual.trial)
+    }
+
+    @Test
+    fun theTrialPhaseComesFirstAndTheRecurringPriceIsShown() {
+        val offer = PlayBilling.Offer("tok", "free-trial", listOf(freeWeek, phase("$0.99", 990_000, "P1M", 1)))
+        assertEquals(PlayBilling.Choice("tok", "$0.99", true), PlayBilling.choose(listOf(offer)))
     }
 
     @Test

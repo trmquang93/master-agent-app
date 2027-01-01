@@ -446,3 +446,19 @@ fn both_plans_are_offered_and_the_yearly_one_is_shown_when_it_runs() {
     let seen = app.see();
     assert!(seen.contains("Subscribed") && seen.contains("$9.99 a year") && seen.contains("Manage subscription"), "{seen}");
 }
+
+/// A narrow phone (360 points) and a long local price: the period is the point of the card and is never cut.
+#[test]
+fn a_long_price_keeps_its_period_on_a_narrow_phone() {
+    let mut app = common::start_sized("narrow-sheet", 360.0, 780.0);
+    app.rt.app.relay = Some("https://relay.example".into());
+    app.cmd("do tab:settings");
+    app.tap("subscribe");
+    for (price, yearly) in [("5,09 PLN", "51,99 PLN"), ("Rp 15.900,00", "Rp 159.000,00")] {
+        app.cmd(&format!("plugin remote state {}", serde_json::json!({ "price": price, "yearly": yearly, "trial": true })));
+        let sheet = app.see();
+        for words in [format!("{price} /month"), format!("{yearly} /year")] {
+            assert!(sheet.contains(&words), "{words} is cut on the sheet: {sheet}");
+        }
+    }
+}
