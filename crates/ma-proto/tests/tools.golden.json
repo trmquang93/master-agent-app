@@ -55,7 +55,7 @@
             "type": "string"
           },
           "args": {
-            "description": "more flags for the worker's claude, one word each, e.g. [\"--effort\", \"medium\"]; a resume keeps the ones it started with. Refused: session, resume, print, model, permission, settings and MCP flags, and others the window manages. Not with agent=codex or cloud",
+            "description": "more flags for the worker's claude, one word each, e.g. [\"--effort\", \"medium\"]; a resume keeps the ones it started with. Refused: session, resume, print, model, permission, settings and MCP flags, and others the window manages. Not with agent=codex or cloud (with cloud a rule's args and account are left out)",
             "items": {
               "type": "string"
             },

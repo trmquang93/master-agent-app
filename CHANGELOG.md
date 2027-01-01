@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- A cloud worker (`worker_start` with `cloud`) could never be started while the matching `workers.toml` rule set an `account` or `args`. Those are now left out for a cloud worker (it runs on the master's account) and the reply says so; passed in the call itself they are still refused. The rule's `model` now reaches the cloud session (it was dropped), the worker's status and pane tag name the rule, and resuming a cloud worker with another `account` is refused instead of ignored. Needs a window restart.
+
 ## [0.21.0] - 2027-01-01
 
 ### Fixed
