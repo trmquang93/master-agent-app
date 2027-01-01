@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// Set in the environment of a worker's pane that runs on an account of its own: the saved command's name, for the window to show.
 pub const PANE_ENV: &str = "MASTER_AGENT_ACCOUNT";
+/// Set in the environment of a worker's pane started by a worker rule: the rule's label ("#1"), for the window to show.
+pub const RULE_ENV: &str = "MASTER_AGENT_RULE";
 
 /// One account, as far as it must be told from another.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

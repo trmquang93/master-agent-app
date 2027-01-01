@@ -407,6 +407,7 @@ Answer it in the pane or from your phone. On the dashboard the worker is under *
 | --- | --- |
 | [Dashboard](docs/dashboard/README.md) · [Grid](docs/grid/README.md) · [Home screen](docs/home/README.md) | the window, its layouts, keys and mouse |
 | [Restart](docs/restart/README.md) · [Update](docs/update/README.md) | how sessions come back, how releases are checked |
+| [Worker rules](docs/worker-rules.md) | workers.toml: pick a worker's account, model, args and agent by task type, time, date or folder |
 | [Hub](docs/hub/README.md) · [Phone app](mobile/README.md) | one pairing for every window, its [protocol](docs/hub/protocol.md), the iPhone and iPad app |
 | [Relay](relay/README.md) · [Security](SECURITY.md) | what passes outside your network, release signing |
 | [MCP tools](docs/p6/tools.md) · [Master's instructions](instructions.md) | what the master and the workers can call, and what the master is told |
