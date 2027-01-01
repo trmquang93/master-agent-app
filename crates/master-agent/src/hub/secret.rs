@@ -51,6 +51,8 @@ pub enum Target {
     Keychain { server: String, account: String },
     File { path: String, overwrite: bool },
     Env { name: String, command: String, cwd: String, timeout: Duration },
+    /// the whole form of a page (form.rs)
+    Form(super::form::Wanted),
 }
 
 pub struct Request {
@@ -79,6 +81,7 @@ pub(super) enum Put {
     Keychain { server: String, account: String },
     File { path: PathBuf, overwrite: bool },
     Env { name: String, command: String, cwd: String, timeout: Duration },
+    Form(Box<super::form::Form>),
 }
 
 /// Characters that take no place on a screen, or change how its text is laid out: those of [ma_core::detect::unseen], line and paragraph
@@ -97,17 +100,23 @@ pub fn clean(s: &str, max: usize) -> String {
 
 /// The asker's words as they are shown: [clean], in one piece (no run of spaces to push a word on to a line of its own), and without
 /// the marks the prompt itself uses (the quotes around their words, the sign before a warning).
-fn words(s: &str) -> String {
+pub(super) fn words(s: &str) -> String {
     let s: String = s.chars().filter(|c| !hidden(*c) && *c != '⚠').map(|c| if matches!(c, '"' | '“' | '”' | '„' | '‟' | '＂') { '\'' } else { c }).collect();
     clean(&s.split_whitespace().collect::<Vec<_>>().join(" "), MAX_WORDS)
 }
 
-fn plain(s: &str, lines: bool) -> bool {
+pub(super) fn plain(s: &str, lines: bool) -> bool {
     !s.chars().any(|c| hidden(c) || (c.is_control() && !(lines && (c == '\n' || c == '\t'))))
 }
 
 impl Request {
     pub fn parse(v: &Value) -> Say<Request> {
+        let wait = Duration::from_secs(v["timeout"].as_u64().unwrap_or(120).clamp(5, 600));
+        let said = |k: &str| words(v[k].as_str().unwrap_or(""));
+        if v["t"] == "form" {
+            let target = Target::Form(super::form::Wanted::parse(v)?);
+            return Ok(Request { kind: "form", note: said("note"), belongs_to: said("belongs_to"), after: said("after"), wait, target });
+        }
         let kind = match v["kind"].as_str().unwrap_or("password") {
             "password" => "password",
             "otp" => "otp",
@@ -172,8 +181,6 @@ impl Request {
             "env" => Target::Env { name: need("name")?, command: need("command")?, cwd: need("cwd")?, timeout: Duration::from_secs(t["timeout"].as_u64().unwrap_or(60).clamp(1, 600)) },
             _ => return Err("the target's type is page, keychain, file or env".into()),
         };
-        let wait = Duration::from_secs(v["timeout"].as_u64().unwrap_or(120).clamp(5, 600));
-        let said = |k: &str| words(v[k].as_str().unwrap_or(""));
         Ok(Request { kind, note: said("note"), belongs_to: said("belongs_to"), after: said("after"), wait, target })
     }
 
@@ -187,6 +194,7 @@ impl Request {
         };
         let title = |to: &str| format!("Type {what} {to}");
         match &self.target {
+            Target::Form(want) => super::form::ready(asker, want),
             Target::Page { window, tab, selector, text, nth, then, frame, boxes } => {
                 if frame.is_some() || boxes.is_some() {
                     let click = match then {
@@ -255,6 +263,14 @@ impl Request {
 }
 
 impl Ready {
+    /// The fields of a form, as both dialogs show them; None for one secret.
+    pub fn fields(&self) -> Option<Value> {
+        match &self.put {
+            Put::Form(form) => Some(form.shown()),
+            _ => None,
+        }
+    }
+
     /// The dialog on the Mac: the same words as on the phone. What is asked and why comes first; what the asker says is under its own
     /// heading and in quotes, what this Mac will do under another.
     pub fn message(&self, from: &str, request: &Request) -> String {
@@ -277,7 +293,7 @@ impl Ready {
         for w in &self.warnings {
             m += &format!("\n\n⚠ {w}");
         }
-        m + "\n\nType it here or on the iPhone. The agent does not see it."
+        m + if request.kind == "form" { "\n\nFill it in here or on the iPhone. The agent does not see what you send." } else { "\n\nType it here or on the iPhone. The agent does not see it." }
     }
 
     /// Put the value where it goes. What comes back says what happened, and never holds the value or anything made from it.
@@ -285,6 +301,7 @@ impl Ready {
         match &self.put {
             Put::Page(page) => page.fill(value),
             Put::Frame(frame) => frame.fill(value),
+            Put::Form(form) => form.fill(value),
             Put::Keychain { server, account } => keychain_add(server, account, value),
             Put::File { path, overwrite } => write_file(path, *overwrite, value),
             Put::Env { name, command, cwd, timeout } => run_command(name, command, cwd, *timeout, value),
@@ -360,6 +377,9 @@ pub enum Typed {
 /// The dialog while it is up: closing it is ending its process.
 pub struct Dialog(Arc<Mutex<Child>>);
 
+/// What a dialog printed, when it printed an answer this takes.
+type Taken = fn(&str) -> Option<String>;
+
 impl Dialog {
     pub fn close(&self) {
         let _ = self.0.lock().unwrap().kill();
@@ -368,13 +388,14 @@ impl Dialog {
     /// Shows it and calls `then` once, on another thread, with what came of it.
     pub fn show(message: &str, wait: Duration, then: impl FnOnce(Typed) + Send + 'static) -> std::io::Result<Dialog> {
         // the words go in the list of arguments (they hold no secret); the value comes back on a pipe
-        let mut child = Command::new(program("MASTER_AGENT_OSASCRIPT", "/usr/bin/osascript"))
-            .args(["-", message, "master-agent: a secret is asked for", &wait.as_secs().max(1).to_string()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        child.stdin.take().expect("piped").write_all(DIALOG.as_bytes())?;
+        let mut c = Command::new(program("MASTER_AGENT_OSASCRIPT", "/usr/bin/osascript"));
+        c.args(["-", message, "master-agent: a secret is asked for", &wait.as_secs().max(1).to_string()]);
+        Dialog::spawn(c, DIALOG.to_string(), |v| usable(v).then(|| v.to_string()), then)
+    }
+
+    pub(super) fn spawn(mut c: Command, source: String, taken: Taken, then: impl FnOnce(Typed) + Send + 'static) -> std::io::Result<Dialog> {
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        child.stdin.take().expect("piped").write_all(source.as_bytes())?;
         let mut out = child.stdout.take().expect("piped");
         let child = Arc::new(Mutex::new(child));
         let shown = child.clone();
@@ -385,8 +406,7 @@ impl Dialog {
             then(match said.strip_suffix('\n').unwrap_or(&said) {
                 "CANCEL" if ok => Typed::Cancelled,
                 s => match s.strip_prefix("OK\n").filter(|_| ok) {
-                    Some(v) if usable(v) => Typed::Value(Zeroizing::new(v.to_string())),
-                    Some(_) => Typed::Cancelled,
+                    Some(v) => taken(v).map_or(Typed::Cancelled, |v| Typed::Value(Zeroizing::new(v))),
                     None => Typed::Nothing,
                 },
             });
@@ -566,7 +586,7 @@ var f=e.form,a=f?url(f.getAttribute('action')||''):null;
 
 /// The buttons B names: the form's own submit buttons, or those matching a selector or a text (within the field's form, if it has one).
 /// `about`: what of a button is shown to the person and checked again before it is pressed.
-const BUTTONS: &str = r#"var name=function(x){return String(x.getAttribute('aria-label')||x.innerText||x.value||'').trim().replace(/\s+/g,' ').slice(0,80)};
+pub(super) const BUTTONS: &str = r#"var name=function(x){return String(x.getAttribute('aria-label')||x.innerText||x.value||'').trim().replace(/\s+/g,' ').slice(0,80)};
 var buttons=function(){if(!B)return [];
 var all=[].slice.call(document.querySelectorAll(B.selector||'button,input[type=submit],input[type=button],input[type=image],[role=button]')).filter(function(x){return vis(x)&&!x.isContentEditable&&x.matches('button,input[type=submit],input[type=button],input[type=image],[role=button]')});
 if(f)all=all.filter(function(x){return x.form===f||f.contains(x)});
@@ -577,7 +597,7 @@ var about=function(x){var fa=x.getAttribute('formaction');return {label:name(x),
 "#;
 
 /// A script that answers JSON: `body` returns, or calls `say` with one of [page_words]' codes.
-fn script(body: &str) -> String {
+pub(super) fn script(body: &str) -> String {
     format!("(function(){{var say=function(w){{return JSON.stringify({{e:w}})}};try{{{body}}}catch(x){{return say('script')}}}})()")
 }
 
@@ -740,30 +760,34 @@ impl Page {
         Ok(json!({"host": self.host, "filled": true, "action": done, "page": self.after()}))
     }
 
-    /// What the page is like once it is quiet again, for whoever asked: whether it moved on, shows an error or asks for more. None of
-    /// its words or its address go back: a page can spell the value so that no search finds it (unseen letters between, one letter a
-    /// line). Whoever wants to read the page reads it with its own tools.
     fn after(&self) -> Value {
-        const LOOK: &str = r#"var vis=function(e){var r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'};
+        page_after(self.window, self.tab, self.href.as_str().unwrap_or(""))
+    }
+}
+
+/// What the page is like once it is quiet again, for whoever asked: whether it moved on, shows an error or asks for more. None of
+/// its words or its address go back: a page can spell the value so that no search finds it (unseen letters between, one letter a
+/// line). Whoever wants to read the page reads it with its own tools.
+pub(super) fn page_after(window: u64, tab: u64, href: &str) -> Value {
+    const LOOK: &str = r#"var vis=function(e){var r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'};
 var q=function(s){return [].slice.call(document.querySelectorAll(s)).filter(vis)};
 var errors=q('[role=alert],[aria-live=assertive],.error,.alert,.flash,[class*=error],[class*=Error],[id*=error]').some(function(x){return String(x.innerText||'').trim()!==''});
 var code=q('input').some(function(x){return x.getAttribute('autocomplete')==='one-time-code'||/otp|one.?time|2fa|mfa|totp|verif|security.?code|auth.?code/i.test([x.name,x.id,x.placeholder,x.getAttribute('aria-label')].join(' '))});
 return JSON.stringify({ready:document.readyState,moved:location.href!==H,errors:errors,code:code,password:q('input[type=password]').length>0})"#;
-        let code = script(&format!("var H={};{LOOK}", self.href));
-        let mut last: Option<Value> = None;
-        for _ in 0..16 {
-            std::thread::sleep(Duration::from_millis(500));
-            let Some(now) = safari(self.window, self.tab, &code).ok().and_then(|(_, out)| serde_json::from_str::<Value>(&out).ok().filter(|v| v["ready"].is_string())) else { continue };
-            let quiet = now["ready"] == "complete" && last.as_ref() == Some(&now);
-            last = Some(now);
-            if quiet {
-                break;
-            }
+    let code = script(&format!("var H={};{LOOK}", Value::from(href)));
+    let mut last: Option<Value> = None;
+    for _ in 0..16 {
+        std::thread::sleep(Duration::from_millis(500));
+        let Some(now) = safari(window, tab, &code).ok().and_then(|(_, out)| serde_json::from_str::<Value>(&out).ok().filter(|v| v["ready"].is_string())) else { continue };
+        let quiet = now["ready"] == "complete" && last.as_ref() == Some(&now);
+        last = Some(now);
+        if quiet {
+            break;
         }
-        let Some(seen) = last else { return json!({"note": "the page did not answer (a dialog may be open in it)"}) };
-        let asks = if seen["code"] == true { Some("one_time_code") } else { (seen["password"] == true).then_some("password") };
-        json!({"moved": seen["moved"] == true, "errors_shown": seen["errors"] == true, "asks_for": asks})
     }
+    let Some(seen) = last else { return json!({"note": "the page did not answer (a dialog may be open in it)"}) };
+    let asks = if seen["code"] == true { Some("one_time_code") } else { (seen["password"] == true).then_some("password") };
+    json!({"moved": seen["moved"] == true, "errors_shown": seen["errors"] == true, "asks_for": asks})
 }
 
 // ---- the Keychain -------------------------------------------------------------------------------------------------

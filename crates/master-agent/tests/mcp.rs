@@ -188,7 +188,7 @@ fn master_pane_process_is_master_and_gets_the_15_master_tools() {
     assert_eq!(got, want, "MCP instructions differ from instructions.md");
     assert!(got.len() <= 3072 && got.contains("[master-agent events"), "{} bytes", got.len());
     let names = c.tools();
-    assert_eq!(names.len(), 18, "{names:?}");
+    assert_eq!(names.len(), 19, "{names:?}");
     assert!(names.contains(&"master_status".to_string()) && !names.contains(&"report".to_string()));
     assert!(names.contains(&"run_with_secret".to_string()) && names.contains(&"secret_request".to_string()));
     assert!(got.contains("do not stop") && got.contains("`run_with_secret`") && got.contains("`secret_request`"), "instructions lack the secret rule: {got}");
@@ -215,7 +215,7 @@ fn worker_cannot_call_master_tool() {
     assert_eq!(pane, 2);
     let mut c = McpClient::open(i, o);
     c.init();
-    assert_eq!(c.tools(), ["show_picture", "ask_master", "report", "run_with_secret", "secret_request"], "a worker sees the window tools and the secret tools");
+    assert_eq!(c.tools(), ["show_picture", "ask_master", "report", "run_with_secret", "secret_request", "form_request"], "a worker sees the window tools and the secret tools");
     // a worker that calls a master tool anyway (a hand-written tools/call) is refused by the window, not by the schema list
     for tool in ["master_status", "worker_start", "worker_send"] {
         let r = c.call(tool, json!({}));
@@ -382,7 +382,7 @@ fn doctor_in_a_pane_reports_the_window_the_shim_and_the_mcp_server() {
     assert!(t.contains("OK   claude: 2.1.348 at "), "{t}");
     assert!(t.contains("OK   window: pane 1, role master, socket "), "{t}");
     assert!(t.contains("WARN shim: claude resolves to ") && t.contains("not the window's shim") && t.contains("absolute path"), "{t}");
-    assert!(t.contains("OK   mcp: master-agent answered, 18 tools"), "{t}");
+    assert!(t.contains("OK   mcp: master-agent answered, 19 tools"), "{t}");
     // each layer of the tool surface
     assert!(t.contains("OK   layer notes: answering, /") && t.contains("OK   layer workers: answering"), "{t}");
     assert!(t.contains("OK   layer events: answering") && t.contains("OK   layer gates: answering"), "{t}");
@@ -1999,7 +1999,7 @@ fn mcp_outside_a_window_lists_and_runs_the_secret_tools() {
     assert!(instr.contains("not inside a master-agent window") && instr.contains("do not stop") && instr.contains("never"), "{instr}");
     let list = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["run_with_secret", "secret_request"]);
+    assert_eq!(names, ["run_with_secret", "secret_request", "form_request"]);
     let r = ask(&mut stdin, &mut out, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"secret_request","arguments":{
         "label": "Password of the minisign release key",
         "belongs_to": "Master Agent release key (~/.minisign/ma.key)",

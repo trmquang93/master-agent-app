@@ -39,16 +39,25 @@ pub fn parse(ev: &PluginEvent) -> Option<(String, Value)> {
 /// What Swift does, for the headless app and the tests: (one-time public key, sealed value), both base64. The key is made of the
 /// X25519 secret of two one-time keys and the pairing's key; the value is padded so that its length does not show.
 pub fn seal(hub_key: &[u8], device_key: &[u8], id: &str, value: &str) -> Option<(String, String)> {
+    seal_as("secret", hub_key, device_key, id, value)
+}
+
+/// The same for the answers of a whole form (`{"values":[...]}`), under the forms' own key label.
+pub fn seal_form(hub_key: &[u8], device_key: &[u8], id: &str, answers: &str) -> Option<(String, String)> {
+    seal_as("form", hub_key, device_key, id, answers)
+}
+
+fn seal_as(label: &str, hub_key: &[u8], device_key: &[u8], id: &str, value: &str) -> Option<(String, String)> {
     let mine = native().random(32);
     let shared = native().x25519(mine.clone(), hub_key.to_vec())?;
-    let key = native().hkdf(shared, device_key.to_vec(), format!("ma-hub/1 secret {id}"));
+    let key = native().hkdf(shared, device_key.to_vec(), format!("ma-hub/1 {label} {id}"));
     let mut plain = [&u16::try_from(value.len()).ok()?.to_be_bytes()[..], value.as_bytes()].concat();
     plain.resize(plain.len().div_ceil(256) * 256, 0);
     let sealed = native().seal(key, vec![0; 12], plain);
     Some((B64.encode(native().x25519_public(mine)), B64.encode(sealed)))
 }
 
-/// Headless, the sheet waits for `plugin secretinput type {"value":"..."}`, `cancel` or `block`; `peek` tells what it shows.
+/// Headless, the sheet waits for `plugin secretinput type {"value":"..."}` (a form: `{"values":[...]}`), `cancel` or `block`; `peek` tells what it shows.
 #[derive(Default)]
 pub struct SecretInput {
     shown: Option<Value>,
@@ -77,7 +86,10 @@ impl Plugin for SecretInput {
         let key = |k: &str| B64.decode(shown[k].as_str().unwrap_or("")).unwrap_or_default();
         let id = shown["id"].as_str().unwrap_or("").to_string();
         let said = match op {
-            "type" => match seal(&key("key"), &key("device_key"), &id, args["value"].as_str().unwrap_or("")) {
+            "type" => match match args["values"].is_array() {
+                true => seal_form(&key("key"), &key("device_key"), &id, &json!({ "values": args["values"] }).to_string()),
+                false => seal(&key("key"), &key("device_key"), &id, args["value"].as_str().unwrap_or("")),
+            } {
                 Some((epk, sealed)) => json!({ "id": id, "epk": epk, "sealed": sealed }),
                 None => return json!({ "error": "cannot seal" }),
             },

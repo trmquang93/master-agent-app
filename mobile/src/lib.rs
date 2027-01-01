@@ -4144,7 +4144,8 @@ impl Phone {
                 }
             }
             "reply" => self.reply(mac_id, msg, cx),
-            "secret" => {
+            // a form is a secret with fields: the same sheet, checks and answer
+            "secret" | "form" => {
                 // told again after a reconnect: a sheet already up stays, with what is typed in it
                 if !self.secret.as_ref().is_some_and(|s| s.mac == mac_id && s.asked["id"] == msg["id"] && !s.answered) {
                     self.secret = Some(SecretAsk { mac: mac_id.to_string(), asked: msg, shown: false, answered: false, since: now_ms() });

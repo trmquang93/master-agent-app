@@ -131,6 +131,50 @@ fn a_secret_is_typed_behind_face_id_and_reaches_the_page() {
 }
 
 #[test]
+fn a_form_is_answered_on_the_phone_and_reaches_the_page() {
+    let Ok(bin) = std::env::var("MA_HUB_BIN") else {
+        eprintln!("skipped: set MA_HUB_BIN to a debug master-agent binary");
+        return;
+    };
+    let dir = PathBuf::from(format!("/tmp/ma-mobile-form-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s")).unwrap();
+    let got = dir.join("got");
+    // the Mac's own dialog stays up; Safari reads a form of one field and takes what is filled
+    let script = format!(
+        "#!/usr/bin/env python3\nimport json, sys, time\ncode = sys.stdin.read()\nif code.startswith('var D='): time.sleep(60); sys.exit(1)\nform = {{'href': 'https://example.com/', 'host': 'example.com', 'iframes': 0, 'action': None, 'form': True, 'get': False, 'count': 0, 'button': None, 'left': {{}}, 'fields': [{{'k': 0, 'ks': [0], 'sigs': ['s'], 'type': 'text', 'label': 'Full name', 'name': 'name', 'options': [], 'value': '', 'required': True, 'secret': False, 'to': None}}]}}\nout = form\nif 'var W=' in code:\n    open({got:?}, 'a').write(code)\n    out = {{'r': ['ok']}}\nprint(json.dumps({{'url': 'https://example.com/', 'out': json.dumps(out)}}))\n"
+    );
+    std::fs::write(dir.join("osascript"), script).unwrap();
+    std::fs::set_permissions(dir.join("osascript"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut hub = Hub { child: Command::new("true").spawn().unwrap(), bin: std::fs::canonicalize(bin).unwrap(), dir: dir.clone() };
+    let _ = hub.child.wait();
+    hub.child = hub.command(&["hub", "run"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    for _ in 0..100 {
+        if UnixStream::connect(dir.join("s/hub.sock")).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pair = hub.command(&["hub", "pair", "--show-url"]).output().unwrap();
+    let url = String::from_utf8_lossy(&pair.stdout).lines().find(|l| l.starts_with("masteragent://")).expect("no pairing URL").to_string();
+    let mut app = start("form");
+    app.cmd(&format!("plugin qr set {}", serde_json::json!({"text": url})));
+    app.tap("pair");
+    app.until("the Mac is paired", |a| a.rt.app.macs.first().is_some_and(|m| m.net == Net::Online));
+
+    let s = UnixStream::connect(dir.join("s/hub.sock")).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(40))).unwrap();
+    writeln!(&s, "{}", serde_json::json!({"t": "form", "note": "Sign-up form", "belongs_to": "example.com", "after": "Fills it", "window": 1, "tab": 1})).unwrap();
+    app.until("the sheet", |a| !shown(a)["shown"].is_null());
+    let sheet = shown(&mut app)["shown"].clone();
+    assert_eq!((sheet["kind"].as_str(), sheet["fields"][0]["label"].as_str()), (Some("form"), Some("Full name")), "{sheet}");
+    app.cmd("plugin secretinput type {\"values\":[\"Nguyen Van Thu\"]}");
+    let said = answer(BufReader::new(s));
+    assert_eq!((said["status"].as_str(), said["filled"].as_u64()), (Some("done"), Some(1)), "{said}");
+    assert!(!said.to_string().contains("Nguyen Van Thu"), "{said}");
+    assert!(std::fs::read_to_string(&got).unwrap().contains("Nguyen Van Thu"));
+}
+
+#[test]
 fn the_pairing_key_given_to_the_sheet_is_not_in_the_hosts_log() {
     use rustcanvas::Plugin;
     let shown = ma_mobile::secret::SecretInput::default().redact("show", &serde_json::json!({"id": "1", "device_key": "c2VjcmV0", "rows": []}));

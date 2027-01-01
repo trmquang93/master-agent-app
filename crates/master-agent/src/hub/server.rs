@@ -324,6 +324,8 @@ struct Asked {
     id: String,
     /// what a device with control is told, without the time left
     event: Value,
+    /// a whole form: its answers are sealed under their own label
+    form: bool,
     /// the hub's one-time key of this request
     key: Zeroizing<[u8; 32]>,
     until: Instant,
@@ -1027,7 +1029,7 @@ fn local(hub: Arc<Hub>, s: UnixStream) {
     };
     match first["t"].as_str() {
         Some("source") => source(&hub, conn, pid, tx, &first, lines),
-        Some("secret") => secret_request(&hub, pid, &tx, &first, lines),
+        Some("secret" | "form") => secret_request(&hub, pid, &tx, &first, lines),
         Some("admin") => {
             admin(&hub, conn, pid, &tx, &first);
             for v in lines {
@@ -1350,8 +1352,9 @@ fn tell_controls(st: &State, v: &Value) {
 /// One request for a secret on `hub.sock`: ask on the Mac and on the phones at once, take the first answer, put the value where it goes
 /// and do what was declared, say how it went. The answer never holds the value.
 fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &Value, lines: impl Iterator<Item = Value> + Send + 'static) {
+    let t = if first["t"] == "form" { "form" } else { "secret" };
     let end = |status: &str, error: &str, mut more: Value| {
-        more["t"] = "secret".into();
+        more["t"] = t.into();
         more["ok"] = (status == "done").into();
         more["status"] = status.into();
         if !error.is_empty() {
@@ -1411,6 +1414,7 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
             return done("refused", &e, json!({}));
         }
     };
+    let fields = ready.fields();
     let (answer_tx, answer) = bounded::<Answer>(1);
     let id = wire::hex(&wire::random::<8>());
     let one_time = Zeroizing::new(wire::random::<32>());
@@ -1418,9 +1422,14 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
         let mut st = hub.st.lock().unwrap();
         st.asks.entry(key).or_default().push(Instant::now());
         let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*one_time));
-        let event = json!({"ev": "secret", "id": id, "kind": request.kind, "from": from, "title": ready.title, "rows": ready.rows,
+        let mut event = json!({"ev": "secret", "id": id, "kind": request.kind, "from": from, "title": ready.title, "rows": ready.rows,
                            "warnings": ready.warnings, "note": request.note, "belongs_to": request.belongs_to, "after": request.after, "key": B64.encode(public.as_bytes())});
-        let asked = Asked { id: id.clone(), event, key: one_time, until: Instant::now() + request.wait, tx: Some(answer_tx) };
+        if let Some(fields) = &fields {
+            // an event of its own: an app from before forms hears nothing it would take for one secret
+            event["ev"] = "form".into();
+            event["fields"] = fields.clone();
+        }
+        let asked = Asked { id: id.clone(), event, form: fields.is_some(), key: one_time, until: Instant::now() + request.wait, tx: Some(answer_tx) };
         tell_controls(&st, &asked.event());
         let devices = controls(&st);
         let mac_id = st.cfg.id.clone();
@@ -1432,7 +1441,7 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
     // the person at the Mac is asked at the same time: whoever answers first is heard
     let dialog = {
         let (hub, id) = (hub.clone(), id.clone());
-        secret::Dialog::show(&ready.message(&from, &request), request.wait, move |typed| {
+        let then = move |typed| {
             let mut st = hub.st.lock().unwrap();
             let phones = !controls(&st).is_empty();
             let Some(a) = st.secret.as_mut().filter(|a| a.id == id) else { return };
@@ -1445,7 +1454,12 @@ fn secret_request(hub: &Arc<Hub>, pid: Option<u32>, tx: &Sender<Value>, first: &
             if let Some(tx) = a.tx.take() {
                 let _ = tx.send(answer);
             }
-        })
+        };
+        let message = ready.message(&from, &request);
+        match &fields {
+            Some(fields) => super::form::dialog(&message, fields, request.wait, then),
+            None => secret::Dialog::show(&message, request.wait, then),
+        }
     };
     let dialog = match dialog {
         Ok(d) => Some(d),
@@ -1514,7 +1528,8 @@ fn secret_answer(st: &mut State, device: &str, v: &Value) -> Value {
     } else if v["cancel"] == true {
         Answer::Cancelled("refused on the phone")
     } else {
-        match secret::open(&a.key, &device_key, &a.id, v["epk"].as_str().unwrap_or(""), v["sealed"].as_str().unwrap_or("")) {
+        let open = if a.form { super::form::open } else { secret::open };
+        match open(&a.key, &device_key, &a.id, v["epk"].as_str().unwrap_or(""), v["sealed"].as_str().unwrap_or("")) {
             Some(value) => Answer::Value(value),
             None => return no("bad_request", "that does not open"),
         }

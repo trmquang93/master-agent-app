@@ -96,7 +96,7 @@ fn frames_seen(rows: &[Row]) -> String {
 }
 
 /// origin of an address as the dialog shows it: scheme://host[:port], no user, path or query.
-fn shown_origin(url: &str) -> String {
+pub(super) fn shown_origin(url: &str) -> String {
     if url.is_empty() {
         return "(unknown document)".into();
     }
@@ -319,7 +319,7 @@ fn safari_pid() -> Result<String, String> {
 }
 
 /// One running axfill.m process: the rows it listed, and requests about exactly those elements (values go on its stdin only).
-struct Ax {
+pub(super) struct Ax {
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
     err: Arc<Mutex<String>>,
@@ -399,7 +399,7 @@ impl Ax {
         if v["ok"] == true { Ok(()) } else { Err(v["error"].as_str().unwrap_or("the frame filler refused").to_string()) }
     }
 
-    fn fill(&mut self, row: &Row, value: &str) -> Result<(), String> {
+    pub(super) fn fill(&mut self, row: &Row, value: &str) -> Result<(), String> {
         self.request(&json!({"op": "fill", "i": row.i, "value": value, "frames": row.frames}))
     }
 
@@ -419,6 +419,51 @@ impl Drop for Ax {
     }
 }
 
+// ---- the fields of a form that are in frames ------------------------------------------------------------------------
+
+/// A text field inside a frame or shadow root whose document can be verified.
+pub(super) struct Framed {
+    pub origin: String,
+    pub frames: Vec<String>,
+    pub label: String,
+    pub secure: bool,
+    /// which of the fields of its document with this label it is
+    pub nth: usize,
+}
+
+/// A captcha, by the frame that holds it or by its name.
+fn is_captcha(e: &Row) -> bool {
+    let text = format!("{} {}", e.label, e.frames.last().map_or("", String::as_str)).to_lowercase();
+    ["captcha", "turnstile", "not a robot", "challenges.cloudflare", "arkoselabs"].iter().any(|w| text.contains(w))
+}
+
+/// The text fields of the page's frames, and how many other controls there are left to the person (what cannot be verified,
+/// menus, boxes). Captchas are neither.
+pub(super) fn fields_in_frames(rows: &[Row]) -> (Vec<Framed>, u64) {
+    let mut found: Vec<Framed> = vec![];
+    let mut left = 0;
+    for e in rows.iter().filter(|e| e.frames.len() > 1 && !is_captcha(e)) {
+        if matches!(e.role.as_str(), "AXPopUpButton" | "AXCheckBox" | "AXRadioButton" | "AXComboBox") {
+            left += 1;
+        } else if matches!(e.role.as_str(), "AXTextField" | "AXTextArea") {
+            match frame_decision(&e.frames, "any") {
+                Ok(d) => {
+                    let nth = found.iter().filter(|f| f.frames == e.frames && f.label == e.label).count();
+                    found.push(Framed { origin: d.origin, frames: e.frames.clone(), label: e.label.clone(), secure: is_secure(e), nth });
+                }
+                Err(_) => left += 1,
+            }
+        }
+    }
+    (found, left)
+}
+
+/// The same field again: the same chain of documents, the same origin, label and kind. Anything else is not typed into.
+pub(super) fn field_again<'a>(rows: &'a [Row], frames: &[String], origin: &str, label: &str, nth: usize, secure: bool) -> Option<&'a Row> {
+    let row = rows.iter().filter(|e| matches!(e.role.as_str(), "AXTextField" | "AXTextArea") && e.frames == frames && e.label == label).nth(nth)?;
+    (is_secure(row) == secure && frame_decision(&row.frames, "any").is_ok_and(|d| d.origin == origin)).then_some(row)
+}
+
 // ---- opening the tree of the tab ----------------------------------------------------------------------------------
 
 fn norm_url(s: &str) -> Option<String> {
@@ -436,7 +481,7 @@ fn same_url(a: &str, b: &str) -> bool {
 }
 
 /// Selects the tab, shows its frames to accessibility while `f` runs, and puts the page's roles back afterwards.
-fn with_frames<T>(asker: &Session, window: u64, tab: u64, f: impl FnOnce(&mut Ax, &[Row], &str) -> Result<T, String>) -> Result<T, String> {
+pub(super) fn with_frames<T>(asker: &Session, window: u64, tab: u64, f: impl FnOnce(&mut Ax, &[Row], &str) -> Result<T, String>) -> Result<T, String> {
     // before anything is done to the window: its current tab is changed here
     asker.may_use(window)?;
     super::secret::safari_select(window, tab)?;
