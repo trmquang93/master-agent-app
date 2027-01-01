@@ -188,7 +188,7 @@ pub fn dialog_options(rows: &[String], ui: Ui) -> Vec<DialogOption> {
     // the options come after the title; a trust dialog without its title line is found by its options alone
     // the last title line: what a command shows above the real question can quote a question and choices of its own
     let start = lines.iter().rposition(|(l, _)| title.is_match(l)).map(|i| i + 1).or_else(|| (ui == Ui::Trust).then(|| lines.iter().position(|(l, _)| trust_option_line().is_match(l))).flatten());
-    let Some(start) = start else { return vec![] };
+    let Some(start) = start else { return plain_options(rows, ui) };
     let mut out: Vec<DialogOption> = vec![];
     for (l, indent) in &lines[start..] {
         if let Some(c) = numbered_option().captures(l) {
@@ -207,9 +207,17 @@ pub fn dialog_options(rows: &[String], ui: Ui) -> Vec<DialogOption> {
     let numbered = out.iter().all(|o| o.n.is_some());
     let in_order = out.iter().enumerate().all(|(i, o)| !numbered || o.n == Some(i as u32 + 1));
     if out.len() < 2 || out.iter().filter(|o| o.cursor).count() != 1 || !in_order || out.iter().any(|o| o.n.is_some() != numbered) {
-        return vec![];
+        return plain_options(rows, ui);
     }
     out
+}
+
+/// The choices of a dialog no title rule names (see [`plain_dialog`]), for a screen whose title no rule knows.
+fn plain_options(rows: &[String], ui: Ui) -> Vec<DialogOption> {
+    match ui {
+        Ui::Dialog | Ui::Trust | Ui::Permission => plain_dialog(rows).map(|p| p.options).unwrap_or_default(),
+        _ => vec![],
+    }
 }
 
 pub fn permission_shown(rows: &[String]) -> bool {
@@ -362,6 +370,261 @@ fn form_ask(read: question::Read) -> Ask {
     Ask { id, kind: Ui::Dialog, title: form.question.clone(), body, options, whole, exact: true, form: Some(form) }
 }
 
+// ---- a dialog no hook and no known title names ---------------------------------------------------------------------------------------
+
+/// A boxed dialog on screen that neither a hook nor a known title names: a rule opens its box, what it says (a heading and a question),
+/// a list of choices with one highlighted, and a footer that says how to answer. Claude Code's "Plugin recommendation" dialog is one:
+/// a command it suggests a plugin for prints a hint and no hook says the dialog is up (2.1.358).
+struct Plain {
+    /// the question (the line ending in '?' just above the choices), else the heading
+    title: String,
+    /// the heading and what the dialog says before the question
+    body: Vec<String>,
+    options: Vec<DialogOption>,
+    /// a mark in the box says part of it is left out
+    cut: bool,
+}
+
+/// A numbered choice of a plain dialog: the highlight marker before its number, the number and the text. A line set in past the number
+/// continues the choice above it.
+fn plain_option(l: &str) -> Option<(bool, u32, String)> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let c = re(&R, r"^([❯>›]\s+)?(\d{1,2})\.\s+(\S.*)$").captures(l.trim_start())?;
+    Some((c.get(1).is_some(), c[2].parse().ok()?, c[3].trim_end().to_string()))
+}
+
+fn cursor_marker(t: &str) -> bool {
+    t.starts_with(['❯', '›']) || t.strip_prefix('>').is_some_and(|r| r.starts_with(' '))
+}
+
+fn box_border(t: &str) -> bool {
+    t.chars().all(|c| matches!(c, '╌' | '─' | '╭' | '╮' | '╰' | '╯' | '▔'))
+}
+
+/// The footer that says how a dialog is answered ("enter to confirm · esc to cancel"), as its first row and its words, joined when a
+/// narrow pane wraps it onto two lines.
+fn plain_footer(rows: &[String]) -> Option<usize> {
+    let end = rows.iter().rposition(|l| !l.trim().is_empty())?;
+    let mut idx: Vec<usize> = vec![];
+    let mut i = end as isize;
+    while i >= 0 && idx.len() < 3 {
+        if rows[i as usize].trim().is_empty() {
+            if !idx.is_empty() {
+                break;
+            }
+        } else {
+            idx.push(i as usize);
+        }
+        i -= 1;
+    }
+    idx.reverse();
+    let words = ["enter to confirm", "enter to select", "enter to submit", "enter to toggle", "enter to switch", "tab to amend", "space to select", "space to toggle"];
+    (0..idx.len()).find_map(|from| {
+        let said = idx[from..].iter().map(|&k| rows[k].trim()).collect::<Vec<_>>().join(" ").to_lowercase();
+        (said.contains("esc to cancel") && words.iter().any(|w| said.contains(w))).then_some(idx[from])
+    })
+}
+
+/// The dialog a screen shows whose title no rule names: its choices (numbered, or a list of short choices one of which has the
+/// highlight) and the words above them. None unless a rule opens the box and a footer closes it, with one highlighted choice and at least two.
+fn plain_dialog(rows: &[String]) -> Option<Plain> {
+    // a dialog quoted in the transcript has the input box under it
+    if input_box_shown(rows) {
+        return None;
+    }
+    let footer = plain_footer(rows)?;
+    let footer_end = rows.iter().rposition(|l| !l.trim().is_empty())?;
+    let last = (0..footer).rev().find(|&i| {
+        let t = rows[i].trim();
+        !t.is_empty() && !is_rule(t) && !box_border(t)
+    })?;
+    // choices, walking up from the footer: numbered ones, an indented line under a choice belonging to it
+    let mut found: Vec<(usize, DialogOption)> = vec![];
+    let mut pending: Vec<String> = vec![];
+    let mut digit_col = 0usize;
+    let mut i = last as isize;
+    let mut numbered = true;
+    while i >= 0 {
+        let raw = rows[i as usize].as_str();
+        let t = raw.trim();
+        if t.is_empty() || is_rule(t) || box_border(t) {
+            break;
+        }
+        if let Some((cursor, n, text)) = plain_option(raw) {
+            let full = if pending.is_empty() { text } else {
+                let mut parts = vec![text];
+                parts.extend(pending.iter().rev().cloned());
+                parts.join(" ")
+            };
+            pending.clear();
+            digit_col = raw.chars().take_while(|c| !c.is_ascii_digit()).count();
+            found.push((i as usize, DialogOption { n: Some(n), text: full, cursor }));
+            i -= 1;
+            continue;
+        }
+        let indent = raw.chars().take_while(|c| *c == ' ').count();
+        let cont = !cursor_marker(t) && pending.len() < 6 && if found.is_empty() { indent >= 3 } else { numbered && indent > digit_col };
+        if cont {
+            pending.push(t.to_string());
+            i -= 1;
+            continue;
+        }
+        break;
+    }
+    let mut options: Vec<DialogOption> = vec![];
+    let mut first_row = 0usize;
+    if numbered && pending.is_empty() && found.len() >= 2 {
+        let ordered: Vec<(usize, DialogOption)> = found.iter().rev().cloned().collect();
+        let in_order = ordered.iter().enumerate().all(|(k, (_, o))| o.n == Some(k as u32 + 1));
+        if in_order && ordered.iter().filter(|(_, o)| o.cursor).count() == 1 {
+            first_row = ordered[0].0;
+            options = ordered.into_iter().map(|(_, o)| o).collect();
+        }
+    }
+    if options.is_empty() {
+        // unnumbered choices: a short block of lines just above the footer, the highlight on one of them
+        let mut block: Vec<&str> = vec![];
+        let mut j = last as isize;
+        while j >= 0 {
+            let raw = rows[j as usize].as_str();
+            let t = raw.trim();
+            if t.is_empty() || is_rule(t) || box_border(t) {
+                break;
+            }
+            block.push(t);
+            j -= 1;
+        }
+        block.reverse();
+        let ok = (2..=8).contains(&block.len())
+            && block.iter().all(|t| !t.contains("  ") && t.chars().count() <= 60 && !t.ends_with(['.', '!', ';']))
+            && block.iter().all(|t| plain_option(t).is_none() && !cut_mark().is_match(t))
+            && block.iter().filter(|t| cursor_marker(t)).count() == 1;
+        if !ok {
+            return None;
+        }
+        for (k, t) in block.iter().enumerate() {
+            let cursor = cursor_marker(t);
+            let text = t.trim_start_matches(['❯', '›', '>']).trim();
+            options.push(DialogOption { n: None, text: text.to_string(), cursor });
+            if k == 0 {
+                first_row = last - (block.len() - 1);
+            }
+        }
+    }
+    let rule_at = rows[..first_row].iter().rposition(|l| is_rule(l.trim()))?;
+    let cut = rows[rule_at..=footer_end].iter().any(|l| cut_mark().is_match(strip_box(l)));
+    // what the box says, between the rule and the choices, without blank lines; the question is the last line ending in '?'
+    let mut said: Vec<String> = vec![];
+    for l in &rows[rule_at + 1..first_row] {
+        let t = l.trim();
+        let t = t.strip_prefix('│').unwrap_or(t);
+        let t = t.trim_end().strip_suffix('│').unwrap_or(t).trim();
+        if t.is_empty() || box_border(t) {
+            continue;
+        }
+        said.push(t.to_string());
+    }
+    let (title, body) = match said.last().filter(|l| l.ends_with('?')) {
+        Some(q) => (q.clone(), said[..said.len() - 1].to_vec()),
+        None => (said.first()?.clone(), said[1..].to_vec()),
+    };
+    Some(Plain { title, body, options, cut })
+}
+
+/// [`plain_dialog`] as a question: the id is over what it says and not over the highlight, so moving the highlight is the same question.
+fn plain_ask(rows: &[String], kind: Ui) -> Option<Ask> {
+    let p = plain_dialog(rows)?;
+    let mut h = Sha256::new();
+    let mut part = |s: &str| {
+        h.update((s.len() as u64).to_be_bytes());
+        h.update(s.as_bytes());
+    };
+    part(&format!("{kind:?}"));
+    part(&p.title);
+    p.body.iter().for_each(|l| part(l));
+    p.options.iter().for_each(|o| {
+        part(&o.text);
+        part(&o.n.map_or(String::new(), |n| n.to_string()));
+    });
+    let id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    Some(Ask { id, kind, title: p.title, body: p.body, options: p.options, whole: !p.cut, exact: false, form: None })
+}
+
+/// MCP elicitation: the Elicitation hook says the server asks (its message and schema), the screen holds the fields (their values are
+/// typed on the Mac) and the "Accept"/"Decline" choices. Every row the highlight can stand on is a choice the phone can pick; Enter
+/// takes it, and Decline is the same as Esc.
+fn elicitation_ask(rows: &[String], el: &Value) -> Option<Ask> {
+    // the box starts below the rule above "MCP server … requests your input": the transcript above it holds lines of its own that read
+    // like a field ("❯ Run the Bash tool to run exactly: …") and a highlight of their own
+    let msg_at = rows.iter().position(|l| l.contains("requests your input"))?;
+    let start = rows[..msg_at].iter().rposition(|l| is_rule(l.trim())).map_or(msg_at, |r| r + 1);
+    let footer = rows.iter().rposition(|l| l.trim().to_lowercase().contains("esc to cancel"))?;
+    let choices_at = rows[..footer].iter().rposition(|l| l.contains("Accept") && l.contains("Decline")).filter(|a| *a >= start)?;
+    let line = rows[choices_at].trim();
+    let marker = line.find(['❯', '›', '>']);
+    let accept_at = line.find("Accept")?;
+    let (accept_cursor, decline_cursor) = match marker {
+        Some(p) if p < accept_at => (true, false),
+        Some(p) if p > accept_at => (false, true),
+        _ => (false, false),
+    };
+    static FIELD: OnceLock<Regex> = OnceLock::new();
+    let field = re(&FIELD, r"^([❯>›]\s+)?([A-Za-z][\w .()/-]*\*?:)\s*(.*)$");
+    let mut options: Vec<DialogOption> = vec![];
+    let cut = rows[start..=footer].iter().any(|l| cut_mark().is_match(strip_box(l)));
+    for l in &rows[start..choices_at] {
+        let t = l.trim();
+        if t.contains("://") || t.starts_with("http") {
+            continue;
+        }
+        if let Some(c) = field.captures(t) {
+            if c[2].len() <= 40 {
+                let value = c[3].trim();
+                let name = c[2].trim();
+                let text = if value.is_empty() { name.to_string() } else { format!("{name} {value}") };
+                options.push(DialogOption { n: None, text, cursor: c.get(1).is_some() });
+            }
+        }
+    }
+    options.push(DialogOption { n: None, text: "Accept".into(), cursor: accept_cursor });
+    options.push(DialogOption { n: None, text: "Decline".into(), cursor: decline_cursor });
+    if options.iter().filter(|o| o.cursor).count() != 1 {
+        return None;
+    }
+    let server = el["mcp_server_name"].as_str().unwrap_or("");
+    let title = el["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("MCP server asks for input").to_string();
+    let mut body = vec![format!("MCP server “{server}” requests your input")];
+    if let Some(url) = el["url"].as_str().filter(|u| !u.is_empty()) {
+        body.push(url.to_string());
+    }
+    // a field the hook names that the screen does not draw (its schema scrolled, or another dialog is up)
+    let required: Vec<&str> = el["requested_schema"]["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if let Some(props) = el["requested_schema"]["properties"].as_object() {
+        for (key, v) in props {
+            let drawn = options.iter().any(|o| o.text.to_lowercase().starts_with(&key.to_lowercase()));
+            if !drawn {
+                let name = v["title"].as_str().unwrap_or(key);
+                let star = if required.iter().any(|r| r == key) { "*" } else { "" };
+                let kind = v["type"].as_str().unwrap_or("text");
+                body.push(format!("{name}{star} ({kind})"));
+            }
+        }
+    }
+    let mut h = Sha256::new();
+    let mut part = |s: &str| {
+        h.update((s.len() as u64).to_be_bytes());
+        h.update(s.as_bytes());
+    };
+    part("Dialog");
+    part(&title);
+    body.iter().for_each(|l| part(l));
+    // an empty field's placeholder changes as the highlight comes and goes ("Type something…" focused, "not set" not): not its content
+    let content = |t: &str| t.trim_end_matches(" Type something…").trim_end_matches(" not set").trim().to_string();
+    options.iter().for_each(|o| part(&content(&o.text)));
+    let id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    Some(Ask { id, kind: Ui::Dialog, title, body, options, whole: !cut, exact: true, form: None })
+}
+
 /// Characters that are not seen, or that reorder what is: with one of them a screen need not say what the command does.
 pub fn unseen(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
@@ -430,10 +693,18 @@ pub fn ask(rows: &[String], s1: &S1) -> Option<Ask> {
     if s1.agent == AgentKind::Codex {
         let kind = Codex.dialog_kind(rows)?;
         let mut ask = ask_for(s1.agent, rows, kind);
+        codex_question(&mut ask, s1);
         codex_request(&mut ask, rows, s1);
         return Some(ask);
     }
     let kind = dialog_kind(rows).or_else(|| question_shown(rows, s1).then_some(Ui::Dialog))?;
+    if kind == Ui::Dialog {
+        if let Some(el) = s1.elicitation.as_ref() {
+            if let Some(a) = elicitation_ask(rows, el) {
+                return Some(a);
+            }
+        }
+    }
     let mut ask = ask_as(rows, kind);
     // the call the hook told of, on screen: its own words. (A question that starts "Do you want to" reads like a permission one.)
     let asked = s1.question.as_ref().filter(|_| matches!(kind, Ui::Dialog | Ui::Permission));
@@ -576,6 +847,52 @@ pub fn ask_for(agent: AgentKind, rows: &[String], kind: Ui) -> Ask {
     Ask { id, kind, title, body, options, whole, exact: false, form: None }
 }
 
+/// Codex's question (its request_user_input tool, Plan mode): the screen holds the dialog, the PreToolUse hook holds the question as it was
+/// asked, wording and option descriptions whole (the screen cuts a long one at its column). It stands for the screen only when the screen
+/// asks the same question.
+fn codex_question(ask: &mut Ask, s1: &S1) {
+    if ask.kind != Ui::Dialog {
+        return;
+    }
+    let Some(q) = s1.question.as_ref().and_then(|v| v["questions"].as_array()).and_then(|a| a.first()) else { return };
+    let title = q["question"].as_str().map(str::trim).unwrap_or("");
+    if title.is_empty() || ask.title.trim() != title {
+        return;
+    }
+    let opts = q["options"].as_array();
+    let split = |t: &str| -> (String, String) {
+        static GAP: OnceLock<Regex> = OnceLock::new();
+        let gap = re(&GAP, r"\s{2,}");
+        match gap.splitn(t, 2).collect::<Vec<_>>().as_slice() {
+            [l, d] => (l.trim().to_string(), d.trim().to_string()),
+            _ => (t.trim().to_string(), String::new()),
+        }
+    };
+    let mut changed = false;
+    for o in &mut ask.options {
+        let (label, shown) = split(&o.text);
+        let said = opts.and_then(|a| a.iter().find(|h| h["label"].as_str().is_some_and(|l| l.trim() == label)));
+        let desc = said.and_then(|h| h["description"].as_str()).map(str::trim).filter(|d| !d.is_empty()).map(String::from).unwrap_or(shown);
+        let text = if desc.is_empty() { label } else { format!("{label}: {desc}") };
+        if text != o.text {
+            o.text = text;
+            changed = true;
+        }
+    }
+    if ask.title != title {
+        ask.title = title.to_string();
+        changed = true;
+    }
+    if changed {
+        let mut h = Sha256::new();
+        for part in [format!("{:?}", ask.kind), ask.title.clone()].iter().chain(ask.options.iter().map(|o| &o.text)).chain(&ask.body) {
+            h.update((part.len() as u64).to_be_bytes());
+            h.update(part.as_bytes());
+        }
+        ask.id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    }
+}
+
 /// Codex draws an edit without its content and folds a long command: the PermissionRequest hook told the whole of it. It stands for the
 /// screen only when exactly one request is pending and everything the screen shows of it is in that request.
 fn codex_request(ask: &mut Ask, rows: &[String], s1: &S1) {
@@ -624,13 +941,23 @@ pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
             return form_ask(form);
         }
     }
+    // a dialog no rule names: what it says is its own title and body, and its choices are the ones on screen
+    if title.is_empty() {
+        if let Some(a) = plain_ask(rows, kind) {
+            return a;
+        }
+    }
     let options = dialog_options(rows, kind);
     // the highlight marker is blanked, so moving the highlight does not read as another question; so is claude's dot before the call that is
-    // running, which blinks. Indentation is kept
-    let lines: Vec<String> = rows.iter().map(|l| match l.trim_start_matches([' ', '│', '|']).starts_with(PROMPT) {
+    // running, which blinks. Indentation is kept. What the phone is shown keeps the marker: a screen shown without its choices read out
+    // still has to say which one the highlight is on, and a move of it reaches the phone as a change of the body.
+    let norm = |l: &String, marker: bool| match l.trim_start_matches([' ', '│', '|']).starts_with(PROMPT) {
+        true if marker => l.clone(),
         true => l.replacen(PROMPT, " ", 1),
         false => l.strip_prefix(['⏺', '●']).map_or_else(|| l.clone(), |rest| format!(" {rest}")),
-    }).map(|l| l.trim_end().to_string()).collect();
+    };
+    let lines: Vec<String> = rows.iter().map(|l| norm(l, false).trim_end().to_string()).collect();
+    let display: Vec<String> = rows.iter().map(|l| norm(l, true).trim_end().to_string()).collect();
     // The dialog starts below the rule that opens its box. A question with no title line may have rules of its own: then it is the whole screen.
     let at = (!title.is_empty()).then(|| rows.iter().rposition(|l| strip_box(l) == title)).flatten();
     // (the other-account question's box opens with a `▔` rule)
@@ -654,11 +981,16 @@ pub fn ask_as(rows: &[String], kind: Ui) -> Ask {
     let id = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
     // A permission question ends its dialog: what it asks about is above it. Every other dialog opens with its title: what it asks about
     // (the folder, the message) is between the title and the choices.
-    let end = match (at, kind) {
-        (Some(at), Ui::Trust | Ui::Dialog | Ui::Held) => lines.iter().rposition(|l| first_option().is_match(strip_box(l))).filter(|i| *i > at).unwrap_or(lines.len()),
-        _ => at.unwrap_or(lines.len()),
+    // without choices read out, the screen from the rule down is what the phone gets (the highlight's line among it)
+    let end = if options.is_empty() {
+        lines.len()
+    } else {
+        match (at, kind) {
+            (Some(at), Ui::Trust | Ui::Dialog | Ui::Held) => lines.iter().rposition(|l| first_option().is_match(strip_box(l))).filter(|i| *i > at).unwrap_or(lines.len()),
+            _ => at.unwrap_or(lines.len()),
+        }
     };
-    let body = lines[shown..end]
+    let body = display[shown..end]
         .iter()
         .enumerate()
         .filter(|(i, l)| Some(shown + i) != at && !l.trim().chars().all(|c| matches!(c, '╌' | '─' | '╭' | '╮' | '╰' | '╯')))
@@ -692,7 +1024,11 @@ pub fn dialog_kind(rows: &[String]) -> Option<Ui> {
             Ui::Dialog
         });
     }
-    permission_shown(rows).then_some(Ui::Permission)
+    if permission_shown(rows) {
+        return Some(Ui::Permission);
+    }
+    // a dialog no hook and no title rule names: a rule opens its box, choices with one highlighted, a footer that answers it
+    plain_dialog(rows).map(|_| Ui::Dialog)
 }
 
 /// The first row of the input box. The box has a rule right above it: a "❯ message" in the history or a "❯ 1. Yes" option has none.
@@ -764,8 +1100,10 @@ pub fn menu_over_note(s: &dyn Screen) -> bool {
 fn question_shown(rows: &[String], s1: &S1) -> bool {
     let tail = live_lines(rows);
     let list = tail.last().is_some_and(|l| l.to_lowercase().contains("esc to cancel")) && tail.iter().any(|l| cursor_option().is_match(l));
+    // an MCP server's elicitation: the hook said so; the screen says the server asks
+    let elicitation = s1.elicitation.is_some() && rows.iter().any(|l| l.contains("requests your input"));
     // (a narrow pane wraps the footer, and on a multiple choice's "Next" row no numbered choice has the highlight)
-    s1.busy && (list || s1.asks_user() || question::read(rows, s1.question.as_ref()).is_some()) && !input_box_shown(rows)
+    s1.busy && (list || s1.asks_user() || elicitation || question::read(rows, s1.question.as_ref()).is_some()) && !input_box_shown(rows)
 }
 
 /// A typed, unsent draft in the input box: text after the prompt marker (or on its continuation lines) that is not
@@ -861,7 +1199,10 @@ pub struct S1 {
     pub(crate) requests: Vec<Request>,
     pub(crate) requests_lost: bool,
     /// the input of the AskUserQuestion that runs, as its hook told it: what the question on screen says, word for word
+    /// (also Codex's request_user_input)
     pub(crate) question: Option<Value>,
+    /// an MCP server's elicitation, as its Elicitation hook told it: the message and the fields it asks for
+    pub(crate) elicitation: Option<Value>,
 }
 
 /// What a pane's claude works on, in one line each ("" when the hooks did not say).
@@ -946,6 +1287,12 @@ impl S1 {
         // Codex asks about one call at a time, and says nothing of it before (PreToolUse's input is not the request's)
         if self.agent == AgentKind::Codex {
             match event {
+                "PreToolUse" if tool == "request_user_input" => self.question = Some(input.clone()),
+                "PostToolUse" if tool == "request_user_input" => self.question = None,
+                "Stop" | "Interrupt" | "UserPromptSubmit" => self.question = None,
+                _ => {}
+            }
+            match event {
                 "PermissionRequest" => self.requests = vec![Request { tool: tool.to_string(), input: input.clone(), asked: true, on_screen: false }],
                 "PostToolUse" | "Stop" | "Interrupt" | "UserPromptSubmit" => self.requests.clear(),
                 _ => {}
@@ -955,8 +1302,10 @@ impl S1 {
         match event {
             "PreToolUse" | "PermissionRequest" if tool == "AskUserQuestion" => self.question = Some(input.clone()),
             "PostToolUse" if tool == "AskUserQuestion" => self.question = None,
-            "PostToolBatch" if payload.get("agent_id").is_none() => self.question = None,
-            "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionStart" | "SessionEnd" => self.question = None,
+            "Elicitation" => self.elicitation = Some(payload.clone()),
+            "ElicitationResult" => self.elicitation = None,
+            "PostToolBatch" if payload.get("agent_id").is_none() => (self.question, self.elicitation) = (None, None),
+            "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionStart" | "SessionEnd" => (self.question, self.elicitation) = (None, None),
             _ => {}
         }
         match event {
@@ -1267,6 +1616,146 @@ mod ask_tests {
         // a permission question whose opening rule scrolled away, with no mark at all
         let rows: Vec<String> = ["   && echo step-9", "   && echo done", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " esc to cancel"].map(String::from).into();
         assert!(!ask(&rows, &S1::default()).unwrap().whole);
+    }
+
+    /// A dialog no hook and no title rule names: claude 2.1.358's "Plugin recommendation" (a command prints a hint, the dialog opens
+    /// after the turn stopped, no hook says it is there). Its words and numbered choices are read off the screen.
+    #[test]
+    fn a_dialog_no_hook_names_is_read_from_the_screen() {
+        let rows = real("plugin_recommendation");
+        assert_eq!(dialog_kind(&rows), Some(Ui::Dialog));
+        let a = ask(&rows, &S1::default()).expect("a question");
+        assert_eq!((a.kind, a.title.as_str()), (Ui::Dialog, "Would you like to install it?"));
+        let opts: Vec<(&str, bool)> = a.options.iter().map(|o| (o.text.as_str(), o.cursor)).collect();
+        assert_eq!(opts, [("No", true), ("Yes, install", false), ("No, and don't show plugin installation hints again", false)]);
+        assert_eq!(a.blind(), None, "{a:#?}");
+        assert!(a.body.iter().any(|l| l.contains("Plugin recommendation")), "{:?}", a.body);
+        assert!(a.body.iter().any(|l| l.contains("Plugin: Unity")), "{:?}", a.body);
+        // the highlight moved to the second choice: the same question, and the screen says where it is
+        let moved = ask(&real("plugin_recommendation_second"), &S1::default()).unwrap();
+        assert_eq!(moved.id, a.id);
+        assert_eq!(moved.options.iter().position(|o| o.cursor), Some(1));
+        assert_eq!(moved.body, a.body);
+        // another plugin is another question
+        let other: Vec<String> = rows.iter().map(|l| l.replace("Plugin: Unity", "Plugin: Godot")).collect();
+        assert_ne!(ask(&other, &S1::default()).unwrap().id, a.id);
+        // answered: the dialog is gone and neither the pane nor the phone has a question
+        let idle: Vec<String> = ["────────────", "❯ ", "────────────"].map(String::from).into();
+        assert!(ask(&idle, &S1::default()).is_none());
+    }
+
+    /// The fallback, for a dialog whose choices cannot be read out: the screen shown still carries the highlight marker (so the phone can
+    /// see which choice a key moved to), the id does not change when the marker moves, and the body does (so the phone is told).
+    #[test]
+    fn a_dialog_shown_without_its_choices_still_says_where_the_highlight_is() {
+        let screen = |first: bool| -> Vec<String> {
+            [
+                "────────────────────────────────────────",
+                "  Pick a database",
+                if first { "  ❯ 1. staging" } else { "    1. staging" },
+                if first { "    2. production" } else { "  ❯ 2. production" },
+                "  ↓ 4 more",
+                "  enter to select · esc to cancel",
+            ].map(String::from).into()
+        };
+        let mut s1 = S1::default();
+        s1.on_hook("UserPromptSubmit", &serde_json::json!({"prompt": "drop one"}));
+        let (a, b) = (ask(&screen(true), &s1).expect("a question"), ask(&screen(false), &s1).expect("a question"));
+        assert!(a.options.is_empty() && b.options.is_empty(), "{a:#?}");
+        assert!(a.body.iter().any(|l| l.contains("❯ 1. staging")), "{:?}", a.body);
+        assert!(b.body.iter().any(|l| l.contains("❯ 2. production")), "{:?}", b.body);
+        assert_eq!(a.id, b.id, "the highlight moved: the same question");
+        assert_ne!(a.body, b.body, "the phone is told the highlight moved");
+    }
+
+    /// An MCP server's elicitation: the Elicitation hook says the server asks (its message and fields), the screen holds the fields and
+    /// Accept / Decline; every row the highlight can stand on is a choice, and the id does not depend on where it stands.
+    #[test]
+    fn an_mcp_elicitation_is_known_from_its_hook() {
+        let rows = real("elicitation");
+        let hook = |s1: &mut S1| s1.on_hook("Elicitation", &serde_json::json!({
+            "mcp_server_name": "probe", "message": "Please confirm your name", "mode": "form",
+            "requested_schema": {"type": "object", "properties": {"name": {"type": "string", "title": "Name"}}, "required": ["name"]}
+        }));
+        let mut s1 = S1::default();
+        s1.on_hook("UserPromptSubmit", &serde_json::json!({"prompt": "confirm"}));
+        hook(&mut s1);
+        s1.on_hook("Notification", &serde_json::json!({"notification_type": "elicitation_dialog", "message": "Claude Code needs your input"}));
+        assert!(dialog_kind(&rows).is_none(), "no title rule names it: the hook does");
+        let a = ask(&rows, &s1).expect("a question");
+        assert_eq!((a.kind, a.title.as_str()), (Ui::Dialog, "Please confirm your name"));
+        let opts: Vec<(&str, bool)> = a.options.iter().map(|o| (o.text.as_str(), o.cursor)).collect();
+        assert_eq!(opts, [("Name*: Type something…", true), ("Accept", false), ("Decline", false)]);
+        assert_eq!(a.blind(), None, "{a:#?}");
+        assert!(a.body.iter().any(|l| l.contains("MCP server “probe” requests your input")), "{:?}", a.body);
+        // the highlight on Accept, then on Decline: the same question
+        let on = |accept: bool| -> Vec<String> {
+            rows.iter().map(|l| {
+                l.replace("❯ Name*:", "  Name*:").replace("Accept    Decline", if accept { "❯ Accept    Decline" } else { "Accept  ❯ Decline" })
+            }).collect()
+        };
+        let (acc, dec) = (ask(&on(true), &s1).unwrap(), ask(&on(false), &s1).unwrap());
+        assert_eq!(acc.options.iter().position(|o| o.cursor), Some(1));
+        assert_eq!(dec.options.iter().position(|o| o.cursor), Some(2));
+        assert_eq!((acc.id.as_str(), dec.id.as_str()), (a.id.as_str(), a.id.as_str()));
+        // an empty field says "Type something…" while the highlight is on it and "not set" once it leaves: not another question
+        let not_set: Vec<String> = on(true).iter().map(|l| l.replace("Type something…", "not set")).collect();
+        assert_eq!(ask(&not_set, &s1).unwrap().id, a.id);
+        // the transcript above the box holds lines of the same shape, one with a prompt's highlight: only the box's rows count
+        let chat: Vec<String> = [
+            "❯ Run the Bash tool to run exactly: echo hello > out.txt . Do not use any other tool.",
+            "  Answered Claude's questions:",
+            "  ⎿  · Which database should I drop? → production",
+            "❯ Call the MCP tool probe confirm now. Do not use any other tool.",
+            "",
+        ].map(String::from).into_iter().chain(rows.clone()).collect();
+        let mut plain = S1::default();
+        plain.on_hook("UserPromptSubmit", &serde_json::json!({"prompt": "confirm"}));
+        hook(&mut plain);
+        let b = ask(&chat, &plain).expect("the elicitation under the chat");
+        assert_eq!(b.id, a.id);
+        let opts: Vec<(&str, bool)> = b.options.iter().map(|o| (o.text.as_str(), o.cursor)).collect();
+        assert_eq!(opts, [("Name*: Type something…", true), ("Accept", false), ("Decline", false)]);
+        // the server's answer settles it, and the card goes
+        s1.on_hook("ElicitationResult", &serde_json::json!({"mcp_server_name": "probe", "mode": "form", "action": "cancel"}));
+        s1.on_hook("Notification", &serde_json::json!({"notification_type": "elicitation_response", "message": "Elicitation response recorded"}));
+        assert!(ask(&rows, &s1).is_none());
+        // and the batch end forgets one that never said its result
+        let mut s1 = S1::default();
+        s1.on_hook("UserPromptSubmit", &serde_json::json!({"prompt": "confirm"}));
+        hook(&mut s1);
+        s1.on_hook("PostToolBatch", &serde_json::json!({}));
+        assert!(s1.elicitation.is_none());
+    }
+
+    /// Codex's question (request_user_input): the screen holds the dialog, the PreToolUse hook the exact wording and descriptions.
+    #[test]
+    fn codex_question_takes_its_words_from_the_hook_and_its_highlight_from_the_screen() {
+        let rows: Vec<String> = std::fs::read_to_string(format!("{}/../../fixtures/codex/question.txt", env!("CARGO_MANIFEST_DIR"))).unwrap().lines().map(String::from).collect();
+        let mut s1 = S1 { agent: AgentKind::Codex, ..Default::default() };
+        let input = serde_json::json!({"questions": [{"header": "Color", "id": "color_choice", "question": "Which color do you want?",
+            "options": [{"label": "Red", "description": "Choose red."}, {"label": "Blue", "description": "Choose blue."}]}]});
+        s1.on_hook("PreToolUse", &serde_json::json!({"tool_name": "request_user_input", "tool_input": input}));
+        let a = ask(&rows, &s1).expect("a question");
+        assert_eq!((a.kind, a.title.as_str()), (Ui::Dialog, "Which color do you want?"));
+        let opts: Vec<&str> = a.options.iter().map(|o| o.text.as_str()).collect();
+        assert_eq!(opts, ["Red: Choose red.", "Blue: Choose blue.", "None of the above: Optionally, add details in notes (tab)"]);
+        assert_eq!(a.options.iter().position(|o| o.cursor), Some(0));
+        // the highlight moved: the same question
+        let moved: Vec<String> = rows.iter().map(|l| l.replacen("  › 1. Red", "    1. Red", 1).replacen("    2. Blue", "  › 2. Blue", 1)).collect();
+        let b = ask(&moved, &s1).unwrap();
+        assert_eq!(b.id, a.id);
+        assert_eq!(b.options.iter().position(|o| o.cursor), Some(1));
+        // another color asked in the same words: another question
+        let other: Vec<String> = rows.iter().map(|l| l.replace("Red", "Green")).collect();
+        assert_ne!(ask(&other, &s1).unwrap().id, a.id);
+        // answered or interrupted, the hook's question is forgotten (the screen is what is left)
+        for ev in [serde_json::json!({"tool_name": "request_user_input", "tool_input": input.clone()}), serde_json::json!({})] {
+            let event = if ev["tool_name"].is_string() { "PostToolUse" } else { "Interrupt" };
+            let mut s1 = s1.clone();
+            s1.on_hook(event, &ev);
+            assert!(s1.question.is_none(), "{event}");
+        }
     }
 
     /// claude counts down inside a dialog of a session nobody sits at. The id a phone was shown must still be the id when it taps.

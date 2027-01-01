@@ -1,0 +1,20 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   /private/tmp/ma-hp/elicit/proj
+
+
+❯ Call the MCP tool probe confirm now. Do not use any other tool.
+
+  Thought for 1s (ctrl+o to expand)
+
+  Calling probe… (ctrl+o to expand)
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  MCP server “probe” requests your input
+  Please confirm your name
+
+  ❯ Name*:  Type something…
+
+    Accept    Decline
+
+  ↑/↓ to navigate · backspace to unset · esc to cancel

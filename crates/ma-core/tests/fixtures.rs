@@ -386,7 +386,11 @@ fn question() -> Vec<String> {
 fn a_question_of_a_running_turn_is_a_dialog_by_its_list_or_by_the_hook_until_the_input_box_is_back() {
     let ui = |rows: &[String], s1: &S1| detect::ui(&Inputs { rows, s1, quiet_ms: 60_000, since_send_ms: None, draft: false }, &Timing::default()).ui;
     let mut s1 = S1::default();
-    assert_ne!(ui(&question(), &s1), Ui::Dialog, "no turn runs: a menu somebody opened");
+    // a menu somebody opened (/model: "enter to save") is not a question
+    let menu: Vec<String> = ["────", "  Model", "  ❯ 1. Opus", "    2. Sonnet", "  enter to save · esc to cancel"].map(String::from).into();
+    assert_ne!(ui(&menu, &s1), Ui::Dialog, "no turn runs: a menu somebody opened");
+    // a dialog of numbered choices is read off the screen even without a turn: claude's plugin recommendation opens after the turn stopped
+    assert_eq!(ui(&question(), &s1), Ui::Dialog);
     s1.on_hook("UserPromptSubmit", &Value::Null);
     assert_eq!(ui(&question(), &s1), Ui::Dialog, "by the list, however long it stands (it used to heal to idle)");
     // a question that shows no such list: only the hook knows
