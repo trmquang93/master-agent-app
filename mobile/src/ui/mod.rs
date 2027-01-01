@@ -202,8 +202,10 @@ fn viewer(app: &Phone, p: &mut P) {
     let shots = app.gallery();
     let Some(at) = shots.iter().position(|(_, s)| s.of() == v.of) else { return };
     let strip = if shots.len() > 1 { THUMB + 24.0 + insets.bottom } else { 0.0 };
-    let area = (screen.w, screen.h - strip);
-    v.area.set(area);
+    let over = screen.h - strip;
+    // fitted, the picture is inside the safe area; zoomed, it is drawn past it, over all that the strip leaves
+    let safe = Rect::new(insets.left, insets.top, screen.w - insets.left - insets.right, screen.h - insets.top - strip.max(insets.bottom));
+    v.area.set((safe.w, safe.h));
     p.fill(0.0, 0.0, screen.w, screen.h, 0.0, 0xFF000000);
 
     let pulled = v.offset(app.now);
@@ -213,17 +215,17 @@ fn viewer(app: &Phone, p: &mut P) {
     for k in at.saturating_sub(1)..(at + 2).min(shots.len()) {
         let off = (k as f32 - at as f32) * (screen.w + pictures::PAGE_GAP) + pulled;
         if off.abs() < screen.w {
-            picture(app, p, v, &shots[k], k == at, area, off);
+            picture(app, p, v, &shots[k], k == at, safe, off);
         }
     }
-    p.hit(0.0, 0.0, screen.w, area.1, "Zoom the picture", Action::ZoomPic);
-    p.ui.gesture("viewer", Rect::new(0.0, 0.0, screen.w, area.1), Kinds::DRAG | Kinds::PINCH);
+    p.hit(0.0, 0.0, screen.w, over, "Zoom the picture", Action::ZoomPic);
+    p.ui.gesture("viewer", Rect::new(0.0, 0.0, screen.w, over), Kinds::DRAG | Kinds::PINCH);
     if strip > 0.0 {
         // a zoomed picture ends where the strip begins
-        p.fill(0.0, area.1, screen.w, strip, 0.0, 0xFF000000);
-        thumbnails(app, p, v, &shots, at, area.1);
+        p.fill(0.0, over, screen.w, strip, 0.0, 0xFF000000);
+        thumbnails(app, p, v, &shots, at, Rect::new(safe.x, over + 12.0, safe.w, THUMB));
     }
-    let (bx, by) = (screen.w - 52.0, insets.top + 6.0);
+    let (bx, by) = (safe.right() - 52.0, safe.y + 6.0);
     p.fill(bx, by, 40.0, 40.0, 20.0, 0xB0303030);
     p.ic("x", bx + 9.0, by + 9.0, 22.0, 0xFFFFFFFF);
     p.hit(bx - 4.0, by - 4.0, 48.0, 48.0, "Close the picture", Action::ClosePic);
@@ -234,16 +236,16 @@ fn viewer(app: &Phone, p: &mut P) {
 }
 
 /// One picture of the set, `off` points aside of the middle. One that is not here yet is asked for, and says so meanwhile.
-fn picture(app: &Phone, p: &mut P, v: &pictures::Viewer, (entry, shot): &chat::Shot, current: bool, area: (f32, f32), off: f32) {
+fn picture(app: &Phone, p: &mut P, v: &pictures::Viewer, (entry, shot): &chat::Shot, current: bool, safe: Rect, off: f32) {
     let c = p.c;
     match app.drawn(&v.key, shot) {
         Some((name, size)) => {
             let fitted = pictures::Viewer::new(v.key.clone(), *entry, String::new());
-            let (x, y, w, h) = if current { v } else { &fitted }.rect(size, area);
-            p.ui.sprite(name, Rect::new(x + off, y, w, h));
+            let (x, y, w, h) = if current { v } else { &fitted }.rect(size, (safe.w, safe.h));
+            p.ui.sprite(name, Rect::new(safe.x + x + off, safe.y + y, w, h));
         }
         None => {
-            let (x, y) = (area.0 / 2.0 + off, area.1 / 2.0);
+            let (x, y) = (safe.x + safe.w / 2.0 + off, safe.y + safe.h / 2.0);
             p.ic("image", x - 16.0, y - 30.0, 32.0, c.faint);
             p.t(if shot.gone { "Not available" } else { "Loading…" }, x - 90.0, y + 10.0, 180.0, 14.0, false, 0xFFB0B0B0, C);
             if !shot.gone && shot.name.is_none() {
@@ -254,9 +256,9 @@ fn picture(app: &Phone, p: &mut P, v: &pictures::Viewer, (entry, shot): &chat::S
 }
 
 /// The strip of the set under the picture: the one shown is bright and kept in the middle.
-fn thumbnails(app: &Phone, p: &mut P, v: &pictures::Viewer, shots: &[chat::Shot], at: usize, top: f32) {
+fn thumbnails(app: &Phone, p: &mut P, v: &pictures::Viewer, shots: &[chat::Shot], at: usize, row: Rect) {
     let c = p.c;
-    let w = p.ui.viewport.w;
+    let w = row.w;
     let step = THUMB + THUMB_GAP;
     // room on both sides, so that the first and the last can be in the middle too
     let content = (shots.len() - 1) as f32 * step + w;
@@ -265,11 +267,11 @@ fn thumbnails(app: &Phone, p: &mut P, v: &pictures::Viewer, shots: &[chat::Shot]
         p.ui.scroll_shifts.insert(GALLERY.into(), at as f32 * step - was);
         p.ui.animate_until(app.now + 100);
     }
-    p.ui.hscroll_area_bare(GALLERY, Rect::new(0.0, top + 12.0, w, THUMB), content, |ui, rect| {
+    p.ui.hscroll_area_bare(GALLERY, row, content, |ui, rect| {
         let mut p = P { ui, c, draw: true };
         for (i, (entry, shot)) in shots.iter().enumerate() {
             let x = rect.x + (w - THUMB) / 2.0 + i as f32 * step;
-            if x + THUMB < 0.0 || x > w {
+            if x + THUMB < row.x || x > row.right() {
                 continue;
             }
             let r = Rect::new(x, rect.y, THUMB, THUMB);
