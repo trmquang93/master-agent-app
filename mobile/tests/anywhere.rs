@@ -326,6 +326,31 @@ fn a_code_that_names_another_relay_pairs_on_the_network_alone() {
     assert_eq!(other.from_the_phone(), Vec::<String>::new());
 }
 
+/// Android: the relay is shown the Google Play purchase token and plan, not an App Store transaction.
+#[test]
+fn the_google_play_purchase_token_is_what_the_relay_is_shown() {
+    let sink = Sink::start();
+    let Some((_mac, _, code, _)) = mac_with("android-pass", &sink.url) else { return };
+    let mut app = start("android-pass");
+    app.rt.app.android = true;
+    app.rt.app.relay = Some(sink.url.clone());
+    let until = ma_mobile::now_ms() + 3600_000;
+    app.cmd(&format!("plugin remote state {}", json!({ "price": "$0.99", "yearly": "$9.99", "active": true, "until": until, "renews": true, "plan": "yearly", "token": "play-token-123", "product": "remote.yearly" })));
+    scan(&mut app, &code);
+    app.until("paired on the network", on_wifi);
+    home(&mut app);
+    walk_away(&mut app);
+    app.until("the relay was shown the token", |_| sink.from_the_phone().iter().any(|r| r.starts_with("POST /v1/pass")));
+    let sent = sink.from_the_phone();
+    let pass = sent.iter().find(|r| r.starts_with("POST /v1/pass")).expect("a pass request");
+    // the sink keeps the head and body together, the last CRLF ending the last header
+    let body = pass.split("\r\n").last().expect("a body");
+    let v: Value = serde_json::from_str(body).expect("JSON");
+    assert_eq!(v, json!({ "token": "play-token-123", "product": "remote.yearly" }), "{body}");
+    assert!(!pass.contains("jws"), "no App Store transaction from the Android app: {pass}");
+    assert!(app.rt.app.macs[0].pass_needed, "the relay said no: the offer stands");
+}
+
 #[test]
 fn an_app_built_with_no_relay_uses_none_and_says_so() {
     let other = Sink::start();

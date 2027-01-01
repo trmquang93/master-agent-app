@@ -18,7 +18,7 @@ PRIVATE BY DESIGN
 • Analytics counts only screens and features used, never your chats, code or file paths
 
 HOW IT CONNECTS
-The phone reaches your Mac on the same Wi-Fi, over Tailscale, or, in an app you build from source, through a relay you run yourself. The Mac must be awake.
+The phone reaches your Mac on the same Wi-Fi or over Tailscale, or from any other network with the Remote Access subscription (US$0.99 a month or US$9.99 a year, 7 days free for new subscribers). In an app you build from source, through a relay you run yourself. The Mac must be awake.
 
 NO MAC AT HAND?
 Tap "Try the demo" to look around with made-up sample data.

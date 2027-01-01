@@ -1,6 +1,6 @@
-# Master Agent for iPhone
+# Master Agent for iPhone, iPad and Android
 
-[Master Agent Remote on the App Store](https://apps.apple.com/app/id6851216797), for iPhone and iPad.
+[Master Agent Remote on the App Store](https://apps.apple.com/app/id6851216797), for iPhone and iPad; on Android it is `com.quangtran.masteragent` on Google Play.
 
 Watch your masters and workers, answer their questions and send them messages from your phone. An independent companion app for [master-agent](../README.md); not made by or affiliated with Anthropic.
 
@@ -34,9 +34,9 @@ It needs `master-agent hub unlock on` at the Mac.
 | Where the phone is | What it takes |
 |---|---|
 | Same Wi-Fi, or Tailscale | nothing: free |
-| Any other network | **Remote Access**: $0.99 a month or $9.99 a year, 7 days free for new subscribers. In the app: **Get** on the Mac's card, or Settings |
+| Any other network | **Remote Access**: $0.99 a month or $9.99 a year, 7 days free for new subscribers; App Store on iPhone and iPad, Google Play on Android. In the app: **Get** on the Mac's card, or Settings |
 
-Given an offer code (iPhone, iPad): **Settings** > **Redeem code**.
+Given an offer code (iPhone, iPad): **Settings** > **Redeem code**. On Android, redeem a code in the Play Store under **Payments & subscriptions**.
 
 A Mac paired before this needs a new code (`s` or `v` on the panel) once. The Mac must be awake; it stays so while plugged in. [Terms](TERMS.md), [privacy](PRIVACY.md).
 
@@ -56,7 +56,7 @@ The app uses one relay, the one it is built with, and no other: a Mac that names
 
 | Step | |
 |---|---|
-| 1. Relay | deploy `relay/` with your own Apple and Google push keys, and your bundle id in `relay/wrangler.jsonc` |
+| 1. Relay | deploy `relay/` with your own Apple and Google push keys, your Play service account (`PLAY_SERVICE_ACCOUNT`) and your app id (`TOPIC`, `PLAY_PACKAGE`) in `relay/wrangler.jsonc` |
 | 2. Mac | its `https://` address as the one line of `~/.config/master-agent/hub/relay.url`, then restart the hub |
 | 3. App | your own team and bundle id in `ios/project.yml` (Android: your application id and `google-services.json`), then build with the address: `MA_RELAY_URL=https://relay.example ./build-ios.sh`, or `MA_RELAY_URL=https://relay.example ./gradlew :app:assembleRelease` in `android/` |
 

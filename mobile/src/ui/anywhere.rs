@@ -68,18 +68,16 @@ pub(crate) fn settings(app: &Phone, p: &mut P, x: f32, mut y: f32, w: f32) -> f3
         y += p.para("This build has no relay: use the same Wi-Fi or Tailscale.", x + 4.0, y, w - 8.0, 13.0, false, c.faint, 3, L);
         return y + 18.0;
     }
-    if app.android {
-        // the subscription is the App Store's: nothing is sold here
-        y += p.para("On this phone: the same Wi-Fi or Tailscale. Your own relay needs an app built from source with its address. The subscription for reaching a Mac from any network is not sold in the Android app.", x + 4.0, y, w - 8.0, 13.0, false, c.faint, 5, L);
-        return y + 18.0;
-    }
     let sub = &app.sub;
     let mut rows: Vec<(&str, Action)> = Vec::new();
     if sub.active {
         rows.push(("Manage subscription", Action::ManageSubscription));
     }
     rows.push(("Restore purchases", Action::Restore));
-    rows.push(("Redeem code", Action::Redeem));
+    if !app.android {
+        // Google Play has no sheet to redeem a code in the app: the Play Store's own is used
+        rows.push(("Redeem code", Action::Redeem));
+    }
     p.boxed(x, y, w, 60.0 + rows.len() as f32 * 48.0, 14.0, c.surface, c.line);
     let (title, line) = if sub.active {
         let end = if sub.until == 0 { String::new() } else { format!("{} {}", if sub.renews { "Renews" } else { "Ends" }, day(sub.until)) };
@@ -115,7 +113,7 @@ pub(crate) fn settings(app: &Phone, p: &mut P, x: f32, mut y: f32, w: f32) -> f3
 }
 
 /// The subscription sheet: what it is, both plans with their price and period, how to stop, the two documents
-/// (App Store guideline 3.1.2).
+/// (App Store guideline 3.1.2 and Google Play's billing policy).
 pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
     let c = p.c;
     let sub = &app.sub;
@@ -125,11 +123,12 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
     let pitch = "Cellular or any Wi-Fi. Nothing to set up. End to end encrypted: our relay cannot read it.";
     let price = shown(&sub.price);
     let yearly = shown(&sub.yearly);
+    let store = if app.android { "Google Play" } else { "the App Store" };
     let renews = match plan {
-        Plan::Monthly if sub.trial => format!("7 days free, then {price} a month. Renews every month until cancelled. Cancel any time in the App Store."),
-        Plan::Monthly => format!("Renews every month at {price} until cancelled. Cancel any time in the App Store."),
-        Plan::Yearly if sub.trial => format!("7 days free, then {yearly} a year. Renews every year until cancelled. Cancel any time in the App Store."),
-        Plan::Yearly => format!("Renews every year at {yearly} until cancelled. Cancel any time in the App Store."),
+        Plan::Monthly if sub.trial => format!("7 days free, then {price} a month. Renews every month until cancelled. Cancel any time in {store}."),
+        Plan::Monthly => format!("Renews every month at {price} until cancelled. Cancel any time in {store}."),
+        Plan::Yearly if sub.trial => format!("7 days free, then {yearly} a year. Renews every year until cancelled. Cancel any time in {store}."),
+        Plan::Yearly => format!("Renews every year at {yearly} until cancelled. Cancel any time in {store}."),
     };
     let free = "Free without it: same Wi-Fi and Tailscale.";
     let lines = |s: &str, size: f32| wrap(s, inner, size, false).len() as f32;
@@ -142,9 +141,10 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
     p.t("Your Mac, from anywhere", left + 24.0, y, inner, 22.0, true, c.fg, L);
     y += 38.0;
     y += p.para(pitch, left + 24.0, y, inner, 15.0, false, c.dim, 5, L) + 16.0;
-    let note = if sub.trial { "All your Macs · 7 days free" } else { "All your Macs · iPhone and iPad" };
+    let platform = if app.android { "Android phone" } else { "iPhone and iPad" };
+    let note = if sub.trial { "All your Macs · 7 days free".to_string() } else { format!("All your Macs · {platform}") };
     let cards = [
-        (Plan::Monthly, "Monthly", "/month", price.as_str(), note),
+        (Plan::Monthly, "Monthly", "/month", price.as_str(), note.clone()),
         (Plan::Yearly, "Yearly", "/year", yearly.as_str(), note),
     ];
     for (i, (which, name, unit, price, note)) in cards.into_iter().enumerate() {
@@ -159,7 +159,7 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
         }
         p.t(name, left + 64.0, top + 13.0, inner - 170.0, 16.0, true, c.fg, L);
         p.t(&format!("{price} {unit}"), left + 24.0 + inner - 134.0, top + 13.0, 120.0, 16.0, true, c.fg, R);
-        p.t(note, left + 64.0, top + 41.0, inner - 78.0, 13.0, false, c.dim, L);
+        p.t(&note, left + 64.0, top + 41.0, inner - 78.0, 13.0, false, c.dim, L);
         p.hit(left + 24.0, top, inner, 70.0, &format!("Choose {name}"), Action::PickPlan(which));
     }
     y += plans_h + 16.0;

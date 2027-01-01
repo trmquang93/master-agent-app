@@ -1,5 +1,6 @@
-//! `remote`: what remote access needs from the phone. The App Store's subscription (StoreKit 2) and the news that the phone changed
-//! networks. The app's own plugin: Swift half in ios/App/RemotePlugin.swift.
+//! `remote`: what remote access needs from the phone. The App Store's subscription (StoreKit 2) or Google Play's (Play Billing) and the news
+//! that the phone changed networks. The app's own plugin: Swift half in ios/App/RemotePlugin.swift, Kotlin half in
+//! android/app/src/main/kotlin/com/quangtran/masteragent/RemotePlugin.kt.
 use rustcanvas::plugin::Fake;
 use rustcanvas::{Cx, Plugin, PluginCall, PluginEvent};
 use serde_json::{json, Value};
@@ -32,7 +33,7 @@ pub struct Subscription {
     pub price: String,
     /// the yearly plan's price, e.g. `$9.99`; empty: the store did not say
     pub yearly: String,
-    /// this Apple ID may still have the free week (both plans offer it)
+    /// this Apple ID or Google account may still have the free week (both plans offer it)
     pub trial: bool,
     pub active: bool,
     /// when the period ends, unix ms
@@ -40,8 +41,19 @@ pub struct Subscription {
     pub renews: bool,
     /// the plan that is running (monthly while none is)
     pub plan: Plan,
-    /// the signed transaction of the running period, what the relay is shown for a pass
+    /// the signed transaction of the running period, what the relay is shown for a pass (App Store); empty on Android
     pub jws: String,
+    /// the purchase token of the running period, what the relay is shown for a pass (Google Play); empty on iPhone
+    pub token: String,
+    /// the product id of the running period on Google Play, e.g. `remote.monthly`; empty on iPhone
+    pub product: String,
+}
+
+impl Subscription {
+    /// Whether the store gave the relay something to check a pass with.
+    pub fn has_proof(&self) -> bool {
+        !self.jws.is_empty() || !self.token.is_empty()
+    }
 }
 
 pub enum Event {
@@ -91,6 +103,8 @@ pub fn parse(ev: &PluginEvent) -> Option<Event> {
             renews: flag("renews"),
             plan: if text("plan") == "yearly" { Plan::Yearly } else { Plan::Monthly },
             jws: text("jws"),
+            token: text("token"),
+            product: text("product"),
         }),
         "failed" => Event::Failed(text("why")),
         "outcome" => Event::Outcome(text("result")),

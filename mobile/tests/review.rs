@@ -1,5 +1,5 @@
 //! Rating the app and redeeming a code: the rows in Settings, what the phone hears after a redemption, and when the store's rating
-//! prompt is asked. The last test counts real answers against `master-agent hub demo` (`MA_HUB_BIN=../target/debug/master-agent`).
+//! prompt is asked. Android sells remote access in Google Play and offers no redeem code row. The last test counts real answers against `master-agent hub demo` (`MA_HUB_BIN=../target/debug/master-agent`).
 mod common;
 use common::{start, App};
 use ma_mobile::review::{AFTER_MS, ANSWERS};
@@ -69,7 +69,7 @@ fn a_subscription_the_app_finds_by_itself_is_not_announced() {
 }
 
 #[test]
-fn nothing_is_sold_or_redeemed_on_android() {
+fn a_redeem_code_is_not_offered_on_android() {
     let mut app = start("redeem-android");
     app.rt.app.relay = Some("https://relay.example".into());
     app.rt.app.android = true;
