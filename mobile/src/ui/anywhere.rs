@@ -157,8 +157,8 @@ pub(crate) fn sheet(app: &Phone, p: &mut P, left: f32, width: f32) {
             p.dot(left + 36.0, top + 15.0, 18.0, c.line2);
             p.dot(left + 38.0, top + 17.0, 14.0, c.bg);
         }
-        p.t(name, left + 64.0, top + 13.0, inner - 170.0, 16.0, true, c.fg, L);
-        p.t(&format!("{price} {unit}"), left + 24.0 + inner - 134.0, top + 13.0, 120.0, 16.0, true, c.fg, R);
+        p.t(name, left + 64.0, top + 13.0, 66.0, 16.0, true, c.fg, L);
+        p.t(&format!("{price} {unit}"), left + 24.0 + 132.0, top + 13.0, inner - 144.0, 16.0, true, c.fg, R);
         p.t(&note, left + 64.0, top + 41.0, inner - 78.0, 13.0, false, c.dim, L);
         p.hit(left + 24.0, top, inner, 70.0, &format!("Choose {name}"), Action::PickPlan(which));
     }
