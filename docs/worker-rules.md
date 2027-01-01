@@ -65,6 +65,12 @@ in the window shows the rule. The worker's `meta.json` records it; a resume keep
 allow the override (`user_quote`, typed to the master or in a saved rule line, as for an account today). The rules in the file count
 as the user's consent for the account they name, not as consent for something else.
 
+## Cloud workers
+
+A rule matches a `cloud` start too, but a rule's `account` and `args` are for a claude in the window: they are left out, the session
+runs on the master's account, and the reply says so. The rule's `model` applies. An `account` or `args` the master passes itself
+is still refused with `cloud`, as is a rule's `agent = "codex"`.
+
 ## Tool
 
 - `worker_rules` with `action: "show"` (default): prints the path and `TYPE` / `RULE` lines; a missing file says so.
@@ -74,5 +80,5 @@ as the user's consent for the account they name, not as consent for something el
 ## Not in v1
 
 - Switching on exhausted quota.
-- Rules only apply to new starts of Claude/Codex window workers, not to `cloud` sessions or to a resume.
+- Rules apply to new starts only, not to a resume.
 - `folder` is one folder per rule.

@@ -27,11 +27,11 @@ struct CodexKept {
 
 /// What a worker rule decided for one start.
 #[derive(Clone, Debug)]
-struct RuleApplied {
+pub(crate) struct RuleApplied {
     /// "#1": the rule's 1-based place in workers.toml
-    label: String,
+    pub(crate) label: String,
     /// one line: when ... -> use ...
-    summary: String,
+    pub(crate) summary: String,
 }
 
 #[derive(Clone, Debug)]
@@ -43,12 +43,14 @@ struct AccountPick {
 
 /// The effective start of a new worker: from the call, or from the first matching rule of workers.toml.
 #[derive(Clone, Debug)]
-struct StartPlan {
+pub(crate) struct StartPlan {
     agent: String,
-    model: String,
+    pub(crate) model: String,
     args: Vec<String>,
     account: Option<AccountPick>,
-    rule: Option<RuleApplied>,
+    pub(crate) rule: Option<RuleApplied>,
+    /// what the rule sets and a cloud worker cannot take: "account", "args"
+    pub(crate) not_applied: Vec<&'static str>,
 }
 
 /// What the window shows that only the user answers.
@@ -856,6 +858,7 @@ impl Inner {
             args: master_args.clone(),
             account: master_account.clone().map(|name| AccountPick { name, need_words: true }),
             rule: None,
+            not_applied: vec![],
         };
         let Some(rules) = rules else { return Ok(plan) };
         let type_label = rules.check_type(sarg(a, "type")).map_err(BErr)?;
@@ -878,7 +881,18 @@ impl Inner {
                 self.need_words(ctx, a, &format!("model (rule {label} says `{rm}`)"))?;
             }
         }
-        if let Some(ra) = &u.args {
+        // a rule's args and account are for a claude in this window: a cloud worker goes on without them (what the call itself
+        // names is still refused)
+        let cloud = flag(a, "cloud");
+        if cloud {
+            if !master_args_given && u.args.as_ref().is_some_and(|x| !x.is_empty()) {
+                plan.not_applied.push("args");
+            }
+            if master_account.is_none() && u.account.as_ref().is_some_and(|x| x != "master") {
+                plan.not_applied.insert(0, "account");
+            }
+        }
+        if let Some(ra) = u.args.as_ref().filter(|_| !cloud) {
             if master_args_given {
                 if &master_args != ra {
                     self.need_words(ctx, a, &format!("args (rule {label} sets them)"))?;
@@ -887,7 +901,7 @@ impl Inner {
                 plan.args = check_args(ra.clone()).map_err(|e| BErr(format!("rule {label}: {}", e.0)))?;
             }
         }
-        if let Some(ra) = &u.account {
+        if let Some(ra) = u.account.as_ref().filter(|_| !cloud) {
             if ra == "master" {
                 if let Some(ma) = &master_account {
                     self.need_words(ctx, a, &format!("account (rule {label} says the master's account)"))?;
@@ -1045,7 +1059,7 @@ impl Inner {
             std::fs::remove_dir_all(d).map_err(|e| BErr(format!("cannot remove {}: {e}", d.display())))?;
         }
         if flag(a, "cloud") {
-            return self.start_cloud(ctx, a, o, name, d, brief, focus, cwd);
+            return self.start_cloud(ctx, a, o, name, d, brief, focus, cwd, plan);
         }
         let sid = uuid4();
         // (a Codex worker has no Claude account)
@@ -1150,6 +1164,7 @@ impl Inner {
             )));
         }
         if is_cloud(&meta) {
+            self.check_account(ctx, a, name, &meta)?;
             return self.resume_cloud(ctx, o, name, d, &meta, focus, &brief, restoring);
         }
         let (state, _) = self.state_and_busy(&meta);

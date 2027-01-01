@@ -310,3 +310,49 @@ fn a_cloud_worker_of_another_account_is_replaced() {
     let (bad, said) = h.call("worker_start", json!({"name": "cl", "cwd": h.work, "brief": "", "resume": true}));
     assert!(bad && said.contains("another Claude account"), "{said}");
 }
+
+/// Pass: a workers.toml rule that sets account and args (they are for a claude in this window) does not stop a cloud worker: it starts
+/// on the master's account with the rule's model and says what was left out; a resume watches it again.
+#[test]
+fn a_rules_account_and_args_are_left_out_of_a_cloud_worker() {
+    let h = H::new();
+    let dir = h.root.join(".config/master-agent");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("workers.toml"),
+        "[types]\nt = \"task\"\n\n[[rule]]\nwhen = { type = \"t\" }\nuse = { account = \"work\", model = \"rule-model\", args = [\"--effort\", \"low\"] }\n",
+    )
+    .unwrap();
+
+    // what the caller asks for itself stays refused, also when it is what the rule says
+    for (extra, why) in [(json!({"account": "work"}), "account is for a Claude worker"), (json!({"args": ["--effort", "low"]}), "args is for a Claude worker")] {
+        let mut a = json!({"name": "cl", "cwd": h.work, "brief": "x", "type": "t", "cloud": true});
+        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let (bad, text) = h.call("worker_start", a);
+        assert!(bad && text.contains(why), "{text}");
+        assert!(h.claude_log().is_empty() && h.m.panes().is_empty(), "nothing was started: {text}");
+    }
+
+    let out = h.ok("worker_start", json!({"name": "cl", "cwd": h.work, "brief": "Say PONG", "type": "t", "cloud": true}));
+    assert!(out.contains(&format!("STARTED\tcl\t{SID}\tcloud")) && out.contains("WORKER_RULE\tcl\t#1"), "{out}");
+    assert!(out.contains("rule #1's account and args are not applied to a cloud worker"), "{out}");
+    let log0 = h.claude_log();
+    let argv: Vec<&str> = log0[0]["create"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert_eq!(&argv[4..], ["-n", "cl", "--model", "rule-model"], "{argv:?}");
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(h.root.join("notes/workers/cl/meta.json")).unwrap()).unwrap();
+    assert_eq!((meta["model"].as_str(), meta["rule"].as_str()), (Some("rule-model"), Some("#1")), "{meta}");
+    assert!(meta.get("args").is_none() && meta.get("own_account").is_none(), "{meta}");
+    assert_eq!(h.pane().unwrap()["rule"], "#1");
+    let status = h.layer.status_lines(Some("cl")).join("\n");
+    assert!(status.contains("WORKER_RULE\tcl\t#1"), "{status}");
+
+    let pane = h.pane().unwrap()["pane"].as_u64().unwrap() as u32;
+    h.m.kill(pane, true, true).unwrap();
+    // a resume keeps the account it was started on: another one is refused, not silently dropped
+    let (bad, text) = h.call("worker_start", json!({"name": "cl", "brief": "", "resume": true, "account": "work"}));
+    assert!(bad && text.contains("a resume keeps its account"), "{text}");
+    let out = h.ok("worker_start", json!({"name": "cl", "brief": "", "resume": true}));
+    assert!(out.contains(&format!("STARTED\tcl\t{SID}\tcloud")), "{out}");
+    assert_eq!(h.pane().unwrap()["rule"], "#1");
+    assert_eq!(h.claude_log().iter().filter(|v| v.get("create").is_some()).count(), 1, "no second session");
+}

@@ -243,7 +243,7 @@ pub fn defs() -> &'static [ToolDef] {
                         ("brief", s("what the worker must do, self-contained")),
                         ("type", s("the task type: one of the names in workers.toml [types] (worker_rules shows them with their descriptions); required when any rule uses types. It selects the rule only: account, model, args and agent come from it")),
                         ("model", s("model alias or id")),
-                        ("args", arr("more flags for the worker's claude, one word each, e.g. [\"--effort\", \"medium\"]; a resume keeps the ones it started with. Refused: session, resume, print, model, permission, settings and MCP flags, and others the window manages. Not with agent=codex or cloud")),
+                        ("args", arr("more flags for the worker's claude, one word each, e.g. [\"--effort\", \"medium\"]; a resume keeps the ones it started with. Refused: session, resume, print, model, permission, settings and MCP flags, and others the window manages. Not with agent=codex or cloud (with cloud a rule's args and account are left out)")),
                         ("account", s("run it on another Claude account: the name of a saved start command of the home screen (names unknown: pass ? and the refusal lists them; do not search files for them); default: yours. Needs user_quote: the user's words for it, typed to you or in a RULE line (save a standing one, such as 'when out of quota use X', as a rule with every_master at once). It stays there on resume (no account needed then)")),
                         ("agent", s("claude (default) or codex")),
                         ("permissions", s("agent=codex: read-only, ask, auto or full; default: the user's setting. More than that setting needs user_quote")),

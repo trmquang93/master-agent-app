@@ -4,7 +4,8 @@ use crate::cloud;
 use crate::worker::{Inner, Out};
 use crate::worker_files::*;
 use crate::worker_redact::redact;
-use crate::worker_tools::{flag, sarg, shlex_split, worker_env};
+use crate::worker_text::one_line;
+use crate::worker_tools::{flag, sarg, shlex_split, worker_env, StartPlan};
 use ma_proto::tool::CallCtx;
 use ma_proto::SpawnReq;
 use serde_json::{json, Value};
@@ -54,6 +55,13 @@ impl Inner {
 
     fn view_spec(&self, name: &str, d: &Path, cwd: &str, env: BTreeMap<String, String>) -> SpawnReq {
         SpawnReq { name: name.to_string(), argv: self.view_argv(d), cwd: cwd.to_string(), env, ..SpawnReq::default() }
+    }
+
+    /// The pane of a cloud worker started under a rule is tagged with it, like any other worker's.
+    fn tag_rule(env: &mut BTreeMap<String, String>, meta: &Value) {
+        if let Some(rule) = meta["rule"].as_str().filter(|r| !r.is_empty()) {
+            env.insert(ma_core::account::RULE_ENV.into(), one_line(rule));
+        }
     }
 
     /// `claude --cloud <brief>` in a pane, from a clean clone; returns the session id it printed. The pane stays.
@@ -119,15 +127,15 @@ impl Inner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn start_cloud(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, brief: &str, focus: &str, cwd: &str) -> R<()> {
+    pub(crate) fn start_cloud(self: &Arc<Self>, ctx: &CallCtx, a: &Value, o: &mut Out, name: &str, d: &Path, brief: &str, focus: &str, cwd: &str, plan: &StartPlan) -> R<()> {
         let account = self.account(ctx);
-        let env = worker_env(&self.master_env(ctx), &account);
+        let mut env = worker_env(&self.master_env(ctx), &account);
         let src = cloud::source(&env, Path::new(cwd), sarg(a, "branch")).map_err(BErr)?;
         if !cloud::trusted(&env, &self.home(), Path::new(cwd)) {
             return Err(BErr(format!("{cwd} is not a folder claude was told to trust: a cloud worker starts from a clone of it, trusted only on that answer (run claude there once)")));
         }
         let full = format!("{brief}\n\n{}", cloud::FOOTER);
-        let model = sarg(a, "model").unwrap_or("");
+        let model = plan.model.as_str();
         let (pane, sid) = self.create(ctx, name, model, &full, &src, &env)?;
         let url = cloud::url_of(&sid);
         let claude = self.cloud_claude(ctx);
@@ -137,6 +145,10 @@ impl Inner {
             "sock": self.m.cfg.sock.as_ref().map(|s| s.display().to_string()).unwrap_or_default(), "account": account, "pane": pane,
             "transcript": d.join(cloud::TRANSCRIPT).display().to_string(),
         });
+        if let Some(r) = &plan.rule {
+            meta["rule"] = json!(r.label);
+            meta["rule_text"] = json!(r.summary);
+        }
         // the claude.ai session belongs to the account that made it
         if let Some(who) = self.m.master_who() {
             meta["who"] = who.json();
@@ -158,6 +170,7 @@ impl Inner {
         cloud::record_send(d, &full, unix_now(), false).map_err(|e| lost(BErr(e.to_string())))?;
         record_sent(d, &full).map_err(lost)?;
         write_meta(d, &meta).map_err(lost)?;
+        Self::tag_rule(&mut env, &meta);
         self.m.respawn(pane, self.view_argv(d), Some(env), Some(cwd.to_string())).map_err(|e| lost(BErr(e.msg)))?;
         self.watch(&meta, pane);
         self.forget_ended(ctx, &meta, name);
@@ -165,6 +178,14 @@ impl Inner {
         o.out(&["CLOUD", name, &url, &format!("from origin's {}", src.branch)]);
         for n in &src.notices {
             o.out(&["NOTICE", &format!("worker {name}: {n}")]);
+        }
+        if let Some(r) = &plan.rule {
+            o.out(&["WORKER_RULE", name, &r.label, &r.summary]);
+            if !plan.not_applied.is_empty() {
+                let left = plan.not_applied.join(" and ");
+                let verb = if plan.not_applied == ["account"] { "is" } else { "are" };
+                o.out(&["NOTICE", &format!("worker {name}: rule {}'s {left} {verb} not applied to a cloud worker (it runs on the master's account)", r.label)]);
+            }
         }
         self.register(ctx, o, &sid, name)
     }
@@ -176,7 +197,8 @@ impl Inner {
             return Err(BErr(format!("worker {name} is running (pane {}): send to it", meta["pane"])));
         }
         let account = meta["account"].as_str().unwrap_or("").to_string();
-        let env = worker_env(&self.master_env(ctx), &account);
+        let mut env = worker_env(&self.master_env(ctx), &account);
+        Self::tag_rule(&mut env, meta);
         let cwd = meta["cwd"].as_str().unwrap_or("").to_string();
         let pane = match meta["pane"].as_u64() {
             Some(p) if state == "dead" => {
