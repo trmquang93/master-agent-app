@@ -4,12 +4,14 @@
 use crate::caps::Caps;
 use base64::Engine;
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 pub const OSC52_MAX: usize = 100_000;
 
 fn pipe(cmd: &str, args: &[&str], text: &str) -> bool {
-    let Ok(mut c) = Command::new(cmd).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+    // xclip/xsel/wl-copy stay behind to serve the selection: own process group, so closing the terminal does not kill them
+    let Ok(mut c) = Command::new(cmd).args(args).process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
         return false;
     };
     if let Some(mut s) = c.stdin.take() {
@@ -34,7 +36,7 @@ pub fn copy(text: &str, caps: &Caps, out: &mut dyn Write) -> &'static str {
             return "pbcopy";
         }
         if cfg!(target_os = "linux") {
-            for (c, a) in [("wl-copy", vec![]), ("xclip", vec!["-selection", "clipboard"]), ("xsel", vec!["--clipboard", "--input"])] {
+            for (c, a) in [("wl-copy", vec!["--type", "text/plain;charset=utf-8"]), ("xclip", vec!["-selection", "clipboard"]), ("xsel", vec!["--clipboard", "--input"])] {
                 if pipe(c, &a, text) {
                     return c;
                 }
