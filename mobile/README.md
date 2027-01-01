@@ -62,6 +62,8 @@ The app uses one relay, the one it is built with, and no other: a Mac that names
 
 Without `MA_RELAY_URL` the build scripts read `~/.config/master-agent/hub/relay.url`, which also covers a build started from Xcode or Android Studio. `MA_RELAY_URL=` (empty), or neither, builds an app with no relay. The script prints `relay: built in` or `relay: none`. A Mac that uses another relay than a paired app's says so on `Ctrl-]` `m` and in `master-agent hub status`.
 
+Analytics (Firebase) config files stay out of the repository like the signing key: put `GoogleService-Info.plist` and `google-services.json` in `~/.config/master-agent/firebase/` (or in `MA_FIREBASE_DIR`). The build scripts copy them into place (both gitignored) and print `analytics: Firebase config` or `analytics: none`; without them the app builds and sends nothing. The store builds use the publisher's project `master-agent-tmq`. [What is logged and the privacy answers](store/analytics-privacy.md).
+
 ## Build
 
 The UI is Rust ([RustCanvas](https://github.com/trmquang93/rustcanvas)); `ios/` is the thin host.
@@ -77,7 +79,7 @@ A release names no folder of the builder's Mac, and its scripts fail if one gets
 
 | Path | |
 |---|---|
-| `src/` | screens, the hub protocol ([protocol.md](../docs/hub/protocol.md)), notifications |
+| `src/` | screens, the hub protocol ([protocol.md](../docs/hub/protocol.md)), notifications, coarse analytics ([analytics.rs](src/analytics.rs)) |
 | `ios/App` | host, CryptoKit, photo and file pickers, file viewer, paste |
 | `ios/NotificationService` | opens the sealed notification on the phone |
 | `assets/fonts` | Inter and JetBrains Mono, with their licences |

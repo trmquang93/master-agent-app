@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- saving a picture to the gallery: Android 10 and later need no permission for the app's own pictures -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- analytics brings the permission in its library manifest; no advertising identifier is collected or linked -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
@@ -67,9 +69,12 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
-        <!-- no token until notifications are turned on in the app, and no analytics -->
+        <!-- no token until notifications are turned on in the app -->
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
-        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <!-- analytics: coarse product events only (src/analytics.rs); no advertising id and no ad personalisation signals -->
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="true" />
+        <meta-data android:name="google_analytics_adid_collection_enabled" android:value="false" />
+        <meta-data android:name="google_analytics_default_allow_ad_personalization_signals" android:value="false" />
         <meta-data android:name="delivery_metrics_exported_to_big_query_enabled" android:value="false" />
     </application>
 </manifest>

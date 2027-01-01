@@ -12,6 +12,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 [ -d vendor/rustcanvas/rustcanvas ] || { echo "error: no vendor/rustcanvas: run ./setup.sh <rustcanvas checkout>" >&2; exit 1; }
 . ./relay-address.sh
+. ./firebase-config.sh
 [ "$MODE" != release ] || ./check-rustcanvas.sh vendor/rustcanvas
 
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"

@@ -48,6 +48,8 @@ pub enum Event {
     State(Subscription),
     /// in words
     Failed(String),
+    /// the store's sheet ended without a subscription: `pending` (waiting for approval) or `cancelled`
+    Outcome(String),
     /// the phone changed networks
     Path,
 }
@@ -91,6 +93,7 @@ pub fn parse(ev: &PluginEvent) -> Option<Event> {
             jws: text("jws"),
         }),
         "failed" => Event::Failed(text("why")),
+        "outcome" => Event::Outcome(text("result")),
         "path" => Event::Path,
         _ => return None,
     })

@@ -1,6 +1,6 @@
 # Privacy
 
-Master Agent Remote, the phone app for [master-agent](../README.md), on iPhone, iPad and Android. It has no account, no analytics and no ads. Its publisher receives no project, chat or code.
+Master Agent Remote, the phone app for [master-agent](../README.md), on iPhone, iPad and Android. It has no account and no ads. It uses Google Analytics for Firebase for a few coarse product events (the app opened, a Mac paired, screens and features used, and the Remote Access subscription): never chat, prompts, answers, code, paths, project, worker or host names, and no advertising id, no IDFV, no ad personalisation and no tracking (no ATT prompt). Its publisher receives no project, chat or code.
 
 ## Kept on the phone
 
@@ -27,6 +27,7 @@ Remove the password on that Mac's screen. Removing a Mac in the app removes what
 | Hugging Face, only when you download the dictation models | an ordinary file download from the public repository of the model (tinyasr); the recording stays on the phone and is never sent |
 | Apple (iPhone, iPad) | the device token, the time and length of a notification and of the silent message that removes one, and the words "A master needs you" |
 | Google (Android), only if you turn notifications on | Firebase Cloud Messaging makes an installation id and a registration token for this install, and carries the sealed notes: Google sees the id, the token, the time and length of each note, and no words. See [Firebase privacy](https://firebase.google.com/support/privacy) |
+| Google (Firebase Analytics), on iPhone, iPad and Android | coarse product events only: `app_open`; `pairing_done` (control or view only); `screen_view` (home, items, settings, workers, chat, item, done, mac, pairing, paired, pair_fail, consent, update); `feature_used` (dictation, unlock_mac, model_picker, account_switch, usage, attach, photo, file, stop_turn, open_link, send_message, answer_question, notifications, review_store, diagnostics); `paywall_view`, `paywall_start` and `paywall_result` (purchased, restored, redeemed, pending, cancelled, failed). The Firebase Analytics SDK also sends the app-instance id it makes for this install, device model, OS version, language, app version and an approximate location from the IP address. Never chat, prompts, answers, code, paths, project, worker or host names. Debug builds send nothing unless launched with `-analytics` (iOS) or `--ez analytics true` (Android). Kept by Google for 14 months. See [Firebase privacy](https://firebase.google.com/support/privacy) |
 
 Nothing is sold, and nothing is used for advertising or tracking. Everything sent is encrypted in transit.
 
@@ -46,4 +47,4 @@ Photos are picked in the system's own picker: the app sees only those you pick o
 
 ## Questions and deletion
 
-The publisher holds no data about you to delete. Questions: [issues](https://github.com/trmquang93/master-agent-app/issues).
+The publisher holds no account or chat about you to delete. Analytics is keyed only to an app-instance id made for this installation, not to you: deleting the app stops the link, and Google keeps the events for up to 14 months. Questions: [issues](https://github.com/trmquang93/master-agent-app/issues).
