@@ -332,7 +332,11 @@ fn masters_of_two_windows_see_each_other_and_talk_and_nothing_else_does() {
     until("the worker's socket", || fake.exists().then_some(()));
 
     // -- list: folder, focus, state, workers
-    let list = a.ok("masters", json!({"action": "list"}));
+    // B's master draws its prompt after its SessionStart hook, and a pane is "idle" only once its screen has been quiet a moment
+    let list = until("B's master shows idle to A", || {
+        let list = a.ok("masters", json!({"action": "list"}));
+        list.lines().any(|l| l.starts_with(&format!("MASTER\t{idb}\t")) && l.contains("/beta\tidle\tfocus: Beta focus")).then_some(list)
+    });
     let line = list.lines().find(|l| l.starts_with(&format!("MASTER\t{idb}\t"))).unwrap_or_else(|| panic!("{list}"));
     assert!(line.contains("/beta\tidle\tfocus: Beta focus"), "{list}");
     assert!(!list.contains("forged"), "a pane that listens in the folder is no window: {list}");
