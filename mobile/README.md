@@ -11,6 +11,22 @@ Watch your masters and workers, answer their questions and send them messages fr
 
 On an iPad or a wide screen the columns follow the window: masters, the master's chat and a Workers sidebar on the right from 1100 pt wide; the chat and the Workers sidebar, with the masters in a sidebar, from 700 pt; one screen at a time below that. The Workers button on the chat header shows or hides the Workers sidebar.
 
+## A hardware keyboard (iPad, iPhone)
+
+Hold ⌘ on an iPad for the list.
+
+| Keys | |
+|---|---|
+| ⌘Return, Shift+Return | send (Return is a new line) |
+| ⌘. | stop the turn |
+| Esc, ⌘[ | close a sheet or panel, go back; never answers a question |
+| ⌘1-9, ⌥⌘↑ ⌥⌘↓ | master in the left list, previous or next |
+| ⌃1-9 | worker in the Workers column |
+| ⌘\\, ⇧⌘\\ | Workers column, masters |
+| ⌘J, ⌘, | next that needs you, Settings |
+| ⌘D, ⌘O, ⌘/ | dictate, attach, commands |
+| on a question: 1-9 or ↑ ↓, then Return | choose, confirm; Return alone does nothing |
+
 ## Dictate a message
 
 Tap the microphone in the message box (iPhone, iPad and Android), speak Vietnamese or English, and tap Stop (or the microphone again). The words land in the message box to edit and send. The model runs on the phone: the recording never leaves it and is not kept.
