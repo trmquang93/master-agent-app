@@ -10,7 +10,7 @@ object PlayBilling {
     val PRODUCTS = listOf(MONTHLY, YEARLY)
 
     /** ProductDetails.RecurrenceMode.INFINITE_RECURRING: the recurring phase, the plan's real price. */
-    const val INFINITE_RECURRING = 2
+    const val INFINITE_RECURRING = 1
 
     /** A pricing phase of an offer, as the Billing library reports it. */
     data class Phase(val price: String, val priceMicros: Long, val billingPeriod: String, val recurrenceMode: Int)
