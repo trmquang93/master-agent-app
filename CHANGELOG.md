@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Open items no longer pile up unnoticed. `items add` takes an optional `worker`; `worker_stop` then lists the open items linked to that worker (that field, or the worker's name in the text) as `ITEM_LINKED` lines, for the master to close or keep; a `job` worker that closes by itself sends the same lines with its `WORKER_STOPPED` event. `master_status` adds one `ITEMS_STALE` line, naming ids, when items with no due date are older than 3 days or more than 30 are open. Needs a window restart.
+
 ## [0.21.1] - 2027-01-02
 
 ### Fixed

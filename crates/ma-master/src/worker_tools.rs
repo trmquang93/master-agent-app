@@ -1267,8 +1267,19 @@ impl Inner {
         self.kill_pane(&meta);
         update_meta(&d, &[("stopped", json!(true))])?;
         o.out(&["WORKER_STOPPED", name, sid]);
+        if let Ok(fid) = self.my_focus(ctx) {
+            for (id, kind, text) in self.linked_items(&fid, name, sid) {
+                o.out(&["ITEM_LINKED", &id, &kind, &text]);
+            }
+        }
         self.disown(ctx, o, &meta);
         Ok(())
+    }
+
+    /// The open items of focus `fid` about a stopped worker, as (id, kind, text): the `ITEM_LINKED` lines, for the master to close or keep.
+    fn linked_items(&self, fid: &str, name: &str, sid: &str) -> Vec<(String, String, String)> {
+        let Ok(notes) = ma_notes::Notes::open(&self.root().display().to_string()) else { return vec![] };
+        notes.items_view(fid).items.into_iter().filter(|i| i.is_linked(name, sid)).map(|i| (i.id, i.kind, i.text)).collect()
     }
 
     /// The focus a worker's ended record is kept in: the one it was started in, else the caller's.
@@ -1515,7 +1526,11 @@ impl Inner {
         let Ok(meta) = update_meta(&d, &[("job_done", json!(true))]) else { return };
         self.events.job_report(name, &redact(&result.0), result.1, ends_on_report(self.transcript(&meta).as_deref()));
         if !truthy(&meta["job_keep"]) {
-            self.events.job_closed(name, meta["session_id"].as_str().unwrap_or("-"));
+            let sid = meta["session_id"].as_str().unwrap_or("-");
+            let ctx = CallCtx { role: ma_proto::tool::Role::Master, pane: self.m.master.load(std::sync::atomic::Ordering::SeqCst) };
+            // nobody calls worker_stop for a job, so this is where the master hears which items were about it
+            let linked = self.done_focus(&ctx, &meta).map(|fid| self.linked_items(&fid, name, sid)).unwrap_or_default();
+            self.events.job_closed(name, sid, &linked);
         }
         if !truthy(&meta["job_keep"]) {
             let ctx = CallCtx { role: ma_proto::tool::Role::Master, pane: self.m.master.load(std::sync::atomic::Ordering::SeqCst) };

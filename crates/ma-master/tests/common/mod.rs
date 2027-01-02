@@ -28,7 +28,7 @@ impl WorkerEvents for Rec {
     fn job_report(&self, name: &str, text: &str, interrupted: bool, _: bool) {
         self.jobs.lock().unwrap().push((name.into(), text.into(), interrupted));
     }
-    fn job_closed(&self, name: &str, session: &str) {
+    fn job_closed(&self, name: &str, session: &str, _: &[(String, String, String)]) {
         self.closed.lock().unwrap().push((name.into(), session.into()));
     }
 }

@@ -228,7 +228,7 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "master_status",
             roles: M,
-            description: "Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items, pending events. Stopped workers are one STOPPED_WORKERS line (count, latest names). Read-only.",
+            description: "Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items (ITEMS_STALE when they likely need closing), pending events. Stopped workers are one STOPPED_WORKERS line (count, latest names). Read-only.",
             schema: || obj(vec![], &[]),
         },
         ToolDef {
@@ -314,7 +314,7 @@ pub fn defs() -> &'static [ToolDef] {
         ToolDef {
             name: "worker_stop",
             roles: M,
-            description: "Stop a worker's pane for good (pass summary: what it did and the result, which the window's Done column shows), or just disown a running one (keep).",
+            description: "Stop a worker's pane for good (pass summary: what it did and the result, which the window's Done column shows), or just disown a running one (keep). A stop lists the open items linked to the worker (ITEM_LINKED): close or keep each.",
             schema: || {
                 obj(
                     vec![
@@ -387,6 +387,7 @@ pub fn defs() -> &'static [ToolDef] {
                         ("text", s("the item (add)")),
                         ("id", s("item id (done)")),
                         ("due", s("due time, ISO 8601 (add)")),
+                        ("worker", s("name of the worker the item is about (add): worker_stop then lists it to close or keep")),
                     ],
                     &["action"],
                 )

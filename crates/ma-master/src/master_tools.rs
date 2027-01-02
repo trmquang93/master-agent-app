@@ -6,6 +6,7 @@
 use crate::master_notes::NotesAdapter;
 use crate::worker::{QuoteGate, WorkerLayer};
 use crate::worker_transcript::{codex_typed_check, typed_check};
+use ma_notes::items::{MANY_OPEN, STALE_AFTER_S};
 use ma_notes::pyutil::{gs, squash};
 use ma_notes::{Notes, SessionsArg};
 use ma_proto::tool::{CallCtx, Role, ToolLayer, ToolOut};
@@ -56,6 +57,26 @@ pub fn update_line_for(u: &Value, daemon: bool) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The `ITEMS_STALE` line of master_status: open items are probably done and not closed. Names the ids without a due date that are
+/// older than three days; over thirty open items, all of them.
+fn stale_line(notes: &Notes, fid: &str) -> Option<String> {
+    let items = notes.items_view(fid).items;
+    let old: Vec<&str> = items.iter().filter(|i| i.due.is_empty() && { let age = notes.clock.age_seconds(Some(&i.since)); age.is_finite() && age > STALE_AFTER_S }).map(|i| i.id.as_str()).collect();
+    let many = items.len() > MANY_OPEN;
+    if old.is_empty() && !many {
+        return None;
+    }
+    let mut why = format!("{} open", items.len());
+    if many {
+        why.push_str(&format!(" (over {MANY_OPEN})"));
+    }
+    if !old.is_empty() {
+        why.push_str(&format!(", {} with no due date older than 3 days", old.len()));
+    }
+    let ids = if many { items.iter().map(|i| i.id.as_str()).collect() } else { old };
+    Some(format!("ITEMS_STALE\t{why}\t{}", ids.join(",")))
 }
 
 fn sarg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
@@ -188,6 +209,9 @@ impl MasterLayer {
                     out.extend(self.claim_lines(&rec));
                     if let Ok(items) = notes.items_list(&me) {
                         out.extend(items);
+                    }
+                    if let Some(l) = stale_line(&notes, id) {
+                        out.extend(crate::worker_hints::with_do(&[l], crate::worker_hints::Words::Tool));
                     }
                 }
             },
@@ -402,7 +426,7 @@ impl MasterLayer {
                 let kinds: Vec<&str> = ma_notes::items::KINDS.iter().map(|(k, _)| *k).collect();
                 let (kind, text) = kind_prefix(text, &kinds, "wait");
                 let due = sarg(a, "due").map(due_arg);
-                done(notes.items_add(&me, &kind, None, due.as_deref(), text))
+                done(notes.items_add(&me, &kind, None, due.as_deref(), sarg(a, "worker"), text))
             }
             "done" => {
                 let ids: Vec<String> = sarg(a, "id").unwrap_or("").split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(String::from).collect();

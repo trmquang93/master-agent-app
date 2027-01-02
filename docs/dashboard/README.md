@@ -10,6 +10,10 @@ While the master pane shows the home screen (no claude started yet, or its claud
 
 With no worker and nothing under Done, the Workers column says so and offers three sample prompts and a demo. With the keyboard on the board (`prefix Tab`), or by a click: `1`-`3` put that sample into the master's input box, unsent (refused over typed text or at a dialog); `t`, "Try it", asks once and then sends the master a brief that has it start two workers (one reads the README, one lists TODOs and asks one question) and sum up; after `y` the keyboard stays on the board and the cursor goes to the worker that needs you, so `Enter` opens its question. That they only read is asked in the brief, not enforced. The same keys typed in the master pane go to claude. The very first window (no `ui.toml`, commands file or saved state) starts on the dashboard when it is at least 120 columns wide (the master and the board side by side) (narrower: the grid, as always), and shows the grid while it is made narrower than that; none of this is saved as the layout.
 
+## Open items hygiene
+
+`items add` takes an optional `worker` (kept as `worker` in `items.json`). `worker_stop` lists the open items linked to the stopped worker (that field, the item's session, or the worker's name as a word of its text) as `ITEM_LINKED` lines, for the master to close or keep; nothing is closed by itself. A `job` worker that closes by itself sends the same lines in the message that has its `WORKER_STOPPED`. `master_status` adds one `ITEMS_STALE` line when items with no due date are older than 3 days (it names them) or more than 30 are open (it names all).
+
 ## Columns
 
 | Column | Holds |

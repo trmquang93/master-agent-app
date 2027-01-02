@@ -44,7 +44,7 @@ Callable by: master.
 
 ## master_status
 
-Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items, pending events. Stopped workers are one STOPPED_WORKERS line (count, latest names). Read-only.
+Focus, workers and their state (busy/idle/dialog/dead/gone), claims, open items (ITEMS_STALE when they likely need closing), pending events. Stopped workers are one STOPPED_WORKERS line (count, latest names). Read-only.
 
 Callable by: master.
 
@@ -120,7 +120,7 @@ Callable by: master.
 
 ## worker_stop
 
-Stop a worker's pane for good (pass summary: what it did and the result, which the window's Done column shows), or just disown a running one (keep).
+Stop a worker's pane for good (pass summary: what it did and the result, which the window's Done column shows), or just disown a running one (keep). A stop lists the open items linked to the worker (ITEM_LINKED): close or keep each.
 
 Callable by: master.
 
@@ -183,6 +183,7 @@ Callable by: master.
 | `due` | string | no | due time, ISO 8601 (add) |
 | `id` | string | no | item id (done) |
 | `text` | string | no | the item (add) |
+| `worker` | string | no | name of the worker the item is about (add): worker_stop then lists it to close or keep |
 
 ## focus
 

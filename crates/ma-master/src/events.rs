@@ -1808,8 +1808,11 @@ impl WorkerEvents for EventsLayer {
     }
 
     /// Pushed right after the report, so both go to the master in one message.
-    fn job_closed(&self, name: &str, session: &str) {
+    fn job_closed(&self, name: &str, session: &str, linked: &[(String, String, String)]) {
         self.0.push("WORKER_STOPPED", &[name.into(), session.into()]);
+        for (id, kind, text) in linked {
+            self.0.push("ITEM_LINKED", &[id.clone(), kind.clone(), excerpt(&redact(text), self.0.cfg.text_chars)]);
+        }
     }
 }
 
