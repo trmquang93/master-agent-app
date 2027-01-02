@@ -348,6 +348,7 @@ pub fn dispatch(n: &Notes, me: &Me, argv: &[&str]) -> ma_notes::Result<Vec<Strin
             &opt(rest, "--kind").unwrap(),
             opt(rest, "--session").as_deref(),
             opt(rest, "--due").as_deref(),
+            None,
             rest.last().unwrap(),
         ),
         ("items", "done") => {

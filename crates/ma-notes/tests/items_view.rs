@@ -38,7 +38,7 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn row(id: &str, kind: &str, text: &str, session: &str, due: &str) -> ItemRow {
-    ItemRow { id: id.into(), kind: kind.into(), text: text.into(), session: session.into(), since: "2026-12-18T10:00:00+07:00".into(), due: due.into() }
+    ItemRow { id: id.into(), kind: kind.into(), text: text.into(), session: session.into(), since: "2026-12-18T10:00:00+07:00".into(), due: due.into(), worker: String::new() }
 }
 
 #[test]

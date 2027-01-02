@@ -144,7 +144,7 @@ pub fn board(notes: &Notes, fid: &str) -> BoardItems {
         .items
         .into_iter()
         .map(|i| {
-            let worker = v.workers.iter().find(|(id, _)| !i.session.is_empty() && *id == i.session).map(|(_, n)| n.clone()).unwrap_or_default();
+            let worker = v.workers.iter().find(|(id, _)| !i.session.is_empty() && *id == i.session).map(|(_, n)| n.clone()).unwrap_or(i.worker);
             OpenItem { id: i.id, kind: i.kind, text: i.text, session: i.session, worker, since: i.since, due: i.due }
         })
         .collect();

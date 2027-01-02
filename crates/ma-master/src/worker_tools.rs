@@ -1267,8 +1267,17 @@ impl Inner {
         self.kill_pane(&meta);
         update_meta(&d, &[("stopped", json!(true))])?;
         o.out(&["WORKER_STOPPED", name, sid]);
+        self.linked_items(ctx, o, name, sid);
         self.disown(ctx, o, &meta);
         Ok(())
+    }
+
+    /// `ITEM_LINKED` per open item of the caller's focus about a stopped worker: the master closes or keeps each. Silent without a focus.
+    fn linked_items(&self, ctx: &CallCtx, o: &mut Out, name: &str, sid: &str) {
+        let (Ok(fid), Ok(notes)) = (self.my_focus(ctx), ma_notes::Notes::open(&self.root().display().to_string())) else { return };
+        for i in notes.items_view(&fid).items.iter().filter(|i| i.is_linked(name, sid)) {
+            o.out(&["ITEM_LINKED", &i.id, &i.kind, &i.text]);
+        }
     }
 
     /// The focus a worker's ended record is kept in: the one it was started in, else the caller's.
