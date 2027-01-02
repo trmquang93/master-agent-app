@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.22.0] - 2027-01-02
+
 ### Added
 - Open items no longer pile up unnoticed. `items add` takes an optional `worker`; `worker_stop` then lists the open items linked to that worker (that field, or the worker's name in the text) as `ITEM_LINKED` lines, for the master to close or keep; a `job` worker that closes by itself sends the same lines with its `WORKER_STOPPED` event. `master_status` adds one `ITEMS_STALE` line, naming ids, when items with no due date are older than 3 days or more than 30 are open. Needs a window restart.
 
@@ -483,6 +485,7 @@ First public release.
 ### Known limits
 - macOS only; Claude Code only. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+[0.22.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.22.0
 [0.21.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.21.1
 [0.21.0]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.21.0
 [0.20.1]: https://github.com/trmquang93/master-agent-app/releases/tag/v0.20.1
