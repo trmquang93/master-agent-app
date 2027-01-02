@@ -183,6 +183,28 @@ fn a_jobs_report_and_its_closing_reach_the_master_in_one_message_with_the_cleanu
     e.until("the report and the closing", || envelopes(&e).iter().any(both));
 }
 
+/// Pass: a job stops by itself and nobody calls worker_stop, so the message that says it closed also names the open items about it
+/// (by field or by name), and no others; a job that is kept runs on and lists none.
+#[test]
+fn a_closed_job_lists_the_open_items_linked_to_it() {
+    let e = E::new();
+    let focus = e.notes_dir().join("focus/web-aaaa");
+    std::fs::create_dir_all(&focus).unwrap();
+    let item = |id: &str, text: &str, worker: &str| json!({"id": id, "kind": "wait", "text": text, "session": "", "since": "2026-12-16T10:00:00+00:00", "due": "", "worker": worker});
+    let items = json!({"next": 5, "items": [item("i1", "ship the parser", "jobby"), item("i2", "ask: did jobby see password=hunter2hunter2", ""), item("i3", "unrelated", "other"), item("i4", "watch keeper", "")]});
+    std::fs::write(focus.join("items.json"), items.to_string()).unwrap();
+    e.events.start();
+    let o = e.workers.call(&e.mctx(), "worker_start", &json!({"name": "keeper", "cwd": e.repo, "brief": "report please", "job": true, "keep": true}));
+    assert!(!o.is_error, "{}", o.text);
+    e.start_job("jobby", "report please");
+    let both = |m: &String| m.contains("WORKER_STOPPED\tjobby\t") && m.contains("ITEM_LINKED\ti2\t");
+    e.until("the closing with its items", || envelopes(&e).iter().any(both) && e.bus_lines().iter().any(|l| l.starts_with("RESULT\tkeeper\t")));
+    let m = envelopes(&e).into_iter().find(both).unwrap();
+    assert!(m.contains("ITEM_LINKED\ti1\twait\tship the parser") && m.contains("\ndo ITEM_LINKED: open items linked to this worker"), "{m}");
+    assert!(!m.contains("hunter2"), "{m}");
+    let ids: Vec<String> = e.bus_lines().iter().filter_map(|l| l.strip_prefix("ITEM_LINKED\t")).map(|l| l.split('\t').next().unwrap().to_string()).collect();
+    assert_eq!(ids, ["i1", "i2"], "{m}");}
+
 /// Pass: a job whose `report` call was its last act gives the master that one RESULT and WORKER_STOPPED; a second RESULT (its final text)
 /// only when it used a tool after the report. The board's Done column keeps the final text either way.
 #[test]

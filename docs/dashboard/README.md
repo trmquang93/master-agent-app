@@ -12,7 +12,7 @@ With no worker and nothing under Done, the Workers column says so and offers thr
 
 ## Open items hygiene
 
-`items add` takes an optional `worker` (kept as `worker` in `items.json`). `worker_stop` lists the open items linked to the stopped worker (that field, the item's session, or the worker's name as a word of its text) as `ITEM_LINKED` lines, for the master to close or keep; nothing is closed by itself. `master_status` adds one `ITEMS_STALE` line when items with no due date are older than 3 days (it names them) or more than 30 are open (it names all).
+`items add` takes an optional `worker` (kept as `worker` in `items.json`). `worker_stop` lists the open items linked to the stopped worker (that field, the item's session, or the worker's name as a word of its text) as `ITEM_LINKED` lines, for the master to close or keep; nothing is closed by itself. A `job` worker that closes by itself sends the same lines in the message that has its `WORKER_STOPPED`. `master_status` adds one `ITEMS_STALE` line when items with no due date are older than 3 days (it names them) or more than 30 are open (it names all).
 
 ## Columns
 
